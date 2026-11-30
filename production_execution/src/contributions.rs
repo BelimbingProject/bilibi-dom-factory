@@ -20,15 +20,27 @@ pub(crate) const LABOUR_MANAGE: &str = "factory.production-execution.labour.mana
 pub(crate) const MEASUREMENT_RECORD: &str = "factory.production-execution.measurement.record";
 pub(crate) const MEASUREMENT_CORRECT: &str = "factory.production-execution.measurement.correct";
 
-// `tenant_owner` receives the floor, view and manage keys, as Bilimbi's role
-// map grants them; an administrator grants import and override explicitly.
+// `tenant_owner` and Staff receive the floor, view and manage keys, as
+// Bilimbi's role map grants them, and the shop floor's record and correct
+// keys; an administrator grants import and override explicitly.
+const EVERYDAY: &[&str] = &[
+    FLOOR_VIEW,
+    VIEW,
+    MANAGE,
+    WASTAGE_RECORD,
+    WASTAGE_CORRECT,
+    LABOUR_RECORD,
+    LABOUR_MANAGE,
+    MEASUREMENT_RECORD,
+    MEASUREMENT_CORRECT,
+];
 inventory::submit! { Contribution::new(VOCABULARY,"factory/production_execution",Provenance {
     module:"factory/production_execution",source:file!(),line:line!(),
 }, &VocabularyContribution {
     domains:&["factory"],verbs:&["import","override","record","correct"],
     capabilities:&[C::tenant(IMPORT),C::tenant(HOLD_OVERRIDE),C::tenant(FLOOR_VIEW),C::tenant(VIEW),C::tenant(MANAGE),
         C::tenant(WASTAGE_RECORD),C::tenant(WASTAGE_CORRECT),C::tenant(LABOUR_RECORD),C::tenant(LABOUR_MANAGE),C::tenant(MEASUREMENT_RECORD),C::tenant(MEASUREMENT_CORRECT)],
-    roles:&[RoleDefinition {code:"tenant_owner",name:"Tenant Owner",description:"Contributed system role; reconciled explicitly",grant_all:false,capabilities:&[FLOOR_VIEW,VIEW,MANAGE]}],
+    roles:&[RoleDefinition {code:"tenant_owner",name:"Tenant Owner",description:"Contributed system role; reconciled explicitly",grant_all:false,capabilities:EVERYDAY},RoleDefinition::staff(EVERYDAY)],
     system_principals:&[],
 }) }
 

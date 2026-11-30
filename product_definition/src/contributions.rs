@@ -13,7 +13,7 @@ inventory::submit! { Contribution::new(VOCABULARY,"factory/product_definition",P
     module:"factory/product_definition",source:file!(),line:line!(),
 }, &VocabularyContribution {
     domains:&["factory"],verbs:&[],capabilities:&[C::tenant(VIEW),C::tenant(MANAGE)],
-    roles:&[RoleDefinition {code:"tenant_owner",name:"Tenant Owner",description:"Contributed system role; reconciled explicitly",grant_all:false,capabilities:&[VIEW,MANAGE]}],
+    roles:&[RoleDefinition {code:"tenant_owner",name:"Tenant Owner",description:"Contributed system role; reconciled explicitly",grant_all:false,capabilities:&[VIEW,MANAGE]},RoleDefinition::staff(&[VIEW,MANAGE])],
     system_principals:&[],
 }) }
 

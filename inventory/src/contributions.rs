@@ -49,7 +49,7 @@ inventory::submit! { Contribution::new(VOCABULARY, "factory/inventory", provenan
     domains: &["commerce", "factory"],
     verbs: &[],
     capabilities: &[C::tenant(ITEM_CREATE), C::tenant(ITEM_LIST), C::tenant(ITEM_UPDATE), C::tenant(ITEM_VIEW), C::tenant(MANAGE_ALL), C::tenant(CONFIGURATION_VIEW), C::tenant(CONFIGURATION_MANAGE)],
-    roles: &[RoleDefinition { code: "tenant_owner", name: "Tenant Owner", description: "Contributed system role; reconciled explicitly", grant_all: false, capabilities: &CAPABILITIES }],
+    roles: &[RoleDefinition { code: "tenant_owner", name: "Tenant Owner", description: "Contributed system role; reconciled explicitly", grant_all: false, capabilities: &CAPABILITIES }, RoleDefinition::staff(&CAPABILITIES)],
     system_principals: &[],
 }) }
 

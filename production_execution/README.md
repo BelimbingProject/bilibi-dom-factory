@@ -11,8 +11,8 @@ Bilimbi `ProductionExecution` at `f39ed3dcf2ce2694d30c2b88e82212780f4f3b98`.
 Order and execution reads take a sealed scope and company, require
 `factory.production-execution.floor.view`, and check the live company. Every ordinary
 order/completion write rechecks `factory.production-execution.configuration.manage` and the
-authorized writable company inside `MutationBoundary`. `tenant_owner` holds
-`floor.view`, `configuration.view` and `configuration.manage`; an administrator
+authorized writable company inside `MutationBoundary`. `tenant_owner` and Staff hold
+`floor.view`, `configuration.view`, `configuration.manage` and the record and correct keys for wastage, labour and measurements; an administrator
 grants `import` and `material-hold.override` explicitly, as in Bilimbi.
 Bilimbi's order and execution reads had no capability (a live company only);
 Bilibi's facade-only writes and reads need the capabilities above, which a
