@@ -206,9 +206,27 @@ async fn main() -> Result<(), Error> {
         .services
         .get::<ProductDefinition>(bilibi_factory_product_definition::SERVICE)?;
     let manager = actor(db, app, "manager@example.test").await?;
-    let viewer = actor(db, app, "viewer@example.test").await?;
     let other = actor(db, app, "manager@other.example.test").await?;
     let admin = actor(db, app, "admin@example.test").await?;
+    let person = app
+        .services
+        .get::<bilibi_person::PersonService>(bilibi_person::SERVICE)?
+        .create(
+            db,
+            &admin.scope,
+            &bilibi_person::PersonInput {
+                name: "Factory proof viewer".into(),
+                kind: bilibi_person::PersonKind::Human,
+                email: None,
+                phone: None,
+            },
+        )
+        .await?;
+    app.user.link_person(db, &admin.scope, 2, person.id).await?;
+    app.user
+        .set_desk(db, &admin.scope, 1, person.id.get(), true)
+        .await?;
+    let viewer = actor(db, app, "viewer@example.test").await?;
 
     let client = db.get().await?;
     let found = registry
