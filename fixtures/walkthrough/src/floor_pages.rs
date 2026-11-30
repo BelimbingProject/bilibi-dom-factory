@@ -169,7 +169,7 @@ async fn main() -> Result<(), Error> {
     let boundary = app
         .services
         .get::<bilibi_database::MutationBoundary>("base/database.mutations")?;
-    let mut c = db.get_mut().await?;
+    let c = db.get_mut().await?;
     let mut tx = boundary
         .begin(
             c,
