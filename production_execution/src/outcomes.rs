@@ -196,7 +196,7 @@ impl ProductionExecution {
     // the same trace traversal, correction chains and PostgreSQL yield sums.
     async fn outcome_client<'db>(
         &self,
-        db: &Db,
+        db: &'db Db,
         scope: &Scope,
         company: i64,
         import: Option<&ProductionImport<'_>>,
