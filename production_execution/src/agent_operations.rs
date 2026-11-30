@@ -392,19 +392,19 @@ impl WriteHandler for Write {
     fn simulates_preview(&self) -> bool {
         true
     }
-    fn simulate_preview<'a>(
+    fn preflight_preview<'a>(
         &'a self,
-        tx: &'a mut MutationTransaction<'_>,
+        client: &'a dyn OperationClient,
         scope: &'a Scope,
         input: &'a Value,
-    ) -> OperationFuture<'a> {
+    ) -> OperationFuture<'a, ()> {
         Box::pin(async move {
             if let Self::Complete = self {
                 let (source, completion) = completion(input)?;
                 owner()?
                     .completer
                     .preflight(
-                        tx.sql(),
+                        client.sql_client().await?,
                         scope,
                         id(input, "company_id")?,
                         id(input, "order_id")?,
@@ -414,8 +414,16 @@ impl WriteHandler for Write {
                     .await
                     .map_err(refuse)?;
             }
-            Ok(self.execute(tx, scope, input, true).await?.into())
+            Ok(())
         })
+    }
+    fn simulate_preview<'a>(
+        &'a self,
+        tx: &'a mut MutationTransaction<'_>,
+        scope: &'a Scope,
+        input: &'a Value,
+    ) -> OperationFuture<'a> {
+        Box::pin(async move { Ok(self.execute(tx, scope, input, true).await?.into()) })
     }
     fn commit<'a>(
         &'a self,

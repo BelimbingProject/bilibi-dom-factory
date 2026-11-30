@@ -563,8 +563,8 @@ impl Completer {
         }
     }
 
-    /// Keep refusal decisions on an autocommit connection. The transaction
-    /// repeats these checks; this result never authorizes a later write.
+    /// Keep refusal decisions outside the scoped business write. The write
+    /// transaction repeats these checks before changing business records.
     pub(crate) async fn preflight(
         &self,
         client: &(impl tokio_postgres::GenericClient + Sync),
