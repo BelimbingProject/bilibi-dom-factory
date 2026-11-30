@@ -228,7 +228,7 @@ impl Download<Scope, Error> for TravellerDownload {
                 .ok_or(Error::NotFound)?;
             let client = self
                 .production
-                .read_client(scope, company.get())
+                .read_client(request.db, scope, company.get())
                 .await
                 .map_err(download_error)?;
             let (order, plan) = orders::get_traveller(&**client, scope, company.get(), id)
@@ -251,7 +251,7 @@ impl Download<Scope, Error> for TravellerDownload {
                 .await?;
             let pdf = self
                 .artifacts
-                .print_document(&client, document)
+                .print_document(request.db, document)
                 .await
                 .map_err(artifact_error)?;
             Ok(FileBody::inline(

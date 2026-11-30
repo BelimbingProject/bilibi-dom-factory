@@ -202,12 +202,13 @@ impl ReadHandler for Read {
     }
     fn call<'a>(
         &'a self,
-        _client: &'a dyn OperationClient,
+        client: &'a dyn OperationClient,
         scope: &'a Scope,
         input: &'a Value,
     ) -> OperationFuture<'a> {
         Box::pin(async move {
             let inventory = inventory()?;
+            let connection = client.sql_client().await?;
             let company = integer(input, "company_id")?;
             let transactions = |all: Vec<MaterialTransaction>| {
                 Value::Array(all.iter().map(transaction_json).collect())
@@ -215,7 +216,7 @@ impl ReadHandler for Read {
             let value = match self {
                 Self::LocationList => Value::Array(
                     inventory
-                        .list_locations(scope, company, limit(input)?)
+                        .list_locations_on(connection, scope, company, limit(input)?)
                         .await
                         .map_err(refuse)?
                         .iter()
@@ -224,14 +225,14 @@ impl ReadHandler for Read {
                 ),
                 Self::LocationGet => location_json(
                     &inventory
-                        .get_location(scope, company, integer(input, "location_id")?)
+                        .get_location_on(connection, scope, company, integer(input, "location_id")?)
                         .await
                         .map_err(refuse)?,
                 ),
                 Self::StockPosition => position_json(
                     &inventory
-                        .get_stock_position(
-                            scope,
+                        .get_stock_position_on(
+                            connection, scope,
                             company,
                             integer(input, "item_id")?,
                             integer(input, "location_id")?,
@@ -241,8 +242,8 @@ impl ReadHandler for Read {
                 ),
                 Self::TransactionList => transactions(
                     inventory
-                        .list_transactions(
-                            scope,
+                        .list_transactions_on(
+                            connection, scope,
                             company,
                             optional(input, "item_id")?,
                             limit(input)?,
@@ -252,31 +253,31 @@ impl ReadHandler for Read {
                 ),
                 Self::TransactionGet => transaction_json(
                     &inventory
-                        .get_transaction(scope, company, integer(input, "transaction_id")?)
+                        .get_transaction_on(connection, scope, company, integer(input, "transaction_id")?)
                         .await
                         .map_err(refuse)?,
                 ),
                 Self::TransactionCorrections => transactions(
                     inventory
-                        .list_corrections(scope, company, integer(input, "transaction_id")?)
+                        .list_corrections_on(connection, scope, company, integer(input, "transaction_id")?)
                         .await
                         .map_err(refuse)?,
                 ),
                 Self::TransactionBalance => balance_json(
                     &inventory
-                        .get_transaction_balance(scope, company, integer(input, "transaction_id")?)
+                        .get_transaction_balance_on(connection, scope, company, integer(input, "transaction_id")?)
                         .await
                         .map_err(refuse)?,
                 ),
                 Self::IdentityGet => identity_json(
                     &inventory
-                        .get_identity(scope, company, integer(input, "identity_id")?)
+                        .get_identity_on(connection, scope, company, integer(input, "identity_id")?)
                         .await
                         .map_err(refuse)?,
                 ),
                 Self::IdentityPositions => Value::Array(
                     inventory
-                        .get_identity_positions(scope, company, integer(input, "identity_id")?)
+                        .get_identity_positions_on(connection, scope, company, integer(input, "identity_id")?)
                         .await
                         .map_err(refuse)?
                         .iter()
@@ -286,15 +287,15 @@ impl ReadHandler for Read {
                 Self::IdentityTrace => {
                     let id = integer(input, "identity_id")?;
                     let trace = match input["direction"].as_str() {
-                        Some("backward") => inventory.trace_backward(scope, company, id).await,
-                        Some("forward") => inventory.trace_forward(scope, company, id).await,
+                        Some("backward") => inventory.trace_backward_on(connection, scope, company, id).await,
+                        Some("forward") => inventory.trace_forward_on(connection, scope, company, id).await,
                         _ => return Err(bilibi_agent_api::invalid("direction", "must be backward or forward")),
                     };
                     trace_json(&trace.map_err(refuse)?)
                 }
                 Self::IdentityDraws => transactions(
                     inventory
-                        .list_identity_draws(scope, company, integer(input, "identity_id")?)
+                        .list_identity_draws_on(connection, scope, company, integer(input, "identity_id")?)
                         .await
                         .map_err(refuse)?,
                 ),
@@ -360,25 +361,6 @@ async fn effective(
                 .get(0),
         )),
     }
-}
-
-/// Runs `$review` against a transaction that is always rolled back: the real
-/// code path decides, and nothing it did survives.
-macro_rules! rolled_back {
-    ($inventory:ident, $scope:ident, $action:literal, |$tx:ident| $review:expr) => {{
-        let mut client = $inventory
-            .db
-            .get()
-            .await
-            .map_err(bilibi_database::Error::from)?;
-        let mut $tx = $inventory
-            .mutations
-            .begin(&mut client, $scope.mutation_context($action))
-            .await?;
-        let outcome: Outcome<Value> = $review;
-        $tx.rollback().await?;
-        outcome
-    }};
 }
 
 /// The (item, location) pairs a posting touches, in a fixed order.
@@ -489,38 +471,33 @@ impl WriteHandler for Write {
     fn preview<'a>(
         &'a self,
         _client: &'a dyn OperationClient,
+        _scope: &'a Scope,
+        _input: &'a Value,
+    ) -> OperationFuture<'a> {
+        Box::pin(async { Err(bilibi_agent_api::Error::ChannelNotAllowed) })
+    }
+    fn simulates_preview(&self) -> bool {
+        true
+    }
+    fn simulate_preview<'a>(
+        &'a self,
+        tx: &'a mut MutationTransaction<'_>,
         scope: &'a Scope,
         input: &'a Value,
     ) -> OperationFuture<'a> {
         Box::pin(async move {
-            let inventory = inventory()?;
             let company = integer(input, "company_id")?;
             let value = match self {
                 Self::LocationCreate => {
-                    let new = new_location(input);
-                    rolled_back!(
-                        inventory,
-                        scope,
-                        "factory.inventory.preview_location",
-                        |tx| {
-                            locations::create(&mut tx, scope, company, &new)
-                            .await
-                            .map(|location| {
-                                json!({
-                                    "summary": format!("Create stock location {} ({})", location.code, location.name),
-                                    "location": {"code":location.code,"name":location.name},
-                                })
-                            })
-                            .map_err(refuse)
-                        }
-                    )?
+                    let location = locations::create(tx, scope, company, &new_location(input))
+                        .await
+                        .map_err(refuse)?;
+                    json!({
+                        "summary": format!("Create stock location {} ({})", location.code, location.name),
+                        "location": {"code":location.code,"name":location.name},
+                    })
                 }
-                Self::Post(kind) => rolled_back!(
-                    inventory,
-                    scope,
-                    "factory.inventory.preview_posting",
-                    |tx| { review_posting(&mut tx, scope, company, *kind, input).await }
-                )?,
+                Self::Post(kind) => review_posting(tx, scope, company, *kind, input).await?,
             };
             Ok(value.into())
         })

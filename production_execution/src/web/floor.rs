@@ -1,7 +1,7 @@
 //! Selection and capture intents of Bilimbi `FloorLive`; SQL stays in facades.
 use super::{shared as s, Pages};
 use crate::{contributions as caps, Execution, Order, RunYield};
-use bilibi_database::{Error, Result};
+use bilibi_database::{Db, Error, Result};
 use bilibi_datetime::DisplayContext;
 use bilibi_factory_inventory::Location;
 use bilibi_tenancy::Scope;
@@ -136,6 +136,7 @@ impl Floor {
     }
     pub(super) async fn select(
         &mut self,
+        db: &bilibi_database::Db,
         scope: &Scope,
         q: &HashMap<String, String>,
     ) -> Result<()> {
@@ -153,15 +154,20 @@ impl Floor {
             return Ok(());
         };
         if let Some(order) = bilibi_ui::params::positive_id(q.get("order").map(String::as_str)) {
-            match self.pages.execution.get_order(scope, company, order).await {
+            match self
+                .pages
+                .execution
+                .get_order(db, scope, company, order)
+                .await
+            {
                 Ok(order) => self.order = Some(order),
                 Err(e) => self.error = Some(e.to_string()),
             }
         }
-        self.load(scope).await?;
+        self.load(db, scope).await?;
         if let Some(run) = bilibi_ui::params::positive_id(q.get("run").map(String::as_str)) {
             self.run = self.runs.iter().find(|r| r.id == run).cloned();
-            self.load_run(scope, company).await?;
+            self.load_run(db, scope, company).await?;
         }
         self.waste_draft = Self::waste_draft();
         self.measure_draft = Self::measure_draft();
@@ -176,7 +182,7 @@ impl Floor {
         self.measurements.clear();
         self.run_yield = None;
     }
-    pub(super) async fn load(&mut self, scope: &Scope) -> Result<()> {
+    pub(super) async fn load(&mut self, db: &Db, scope: &Scope) -> Result<()> {
         self.allowed.clear();
         for cap in [
             caps::WASTAGE_RECORD,
@@ -186,7 +192,7 @@ impl Floor {
             caps::LABOUR_RECORD,
             caps::LABOUR_MANAGE,
         ] {
-            if s::can(&self.pages.db, scope, cap).await? {
+            if s::can(db, scope, cap).await? {
                 self.allowed.insert(cap);
             }
         }
@@ -199,15 +205,19 @@ impl Floor {
             self.error = Some("Company not found".into());
             return Ok(());
         };
-        let c = self.pages.db.get().await?;
+        let c = db.get().await?;
         let locale = self.pages.locales.resolve(&**c, scope, None).await?.locale;
         self.display = self
             .pages
             .display
             .display(&**c, scope, scope.current_company(), locale)
             .await?;
-        drop(c);
-        match self.pages.execution.list_orders(scope, company, None).await {
+        match self
+            .pages
+            .execution
+            .list_orders(db, scope, company, None)
+            .await
+        {
             Ok(v) => self.orders = v,
             Err(e) => {
                 self.orders.clear();
@@ -218,7 +228,7 @@ impl Floor {
             match self
                 .pages
                 .execution
-                .list_executions(scope, company, order.id, None)
+                .list_executions(db, scope, company, order.id, None)
                 .await
             {
                 Ok(v) => self.runs = v,
@@ -230,15 +240,20 @@ impl Floor {
                 }
             }
         }
-        self.load_labour(scope, company).await?;
-        self.load_run(scope, company).await
+        self.load_labour(db, scope, company).await?;
+        self.load_run(db, scope, company).await
     }
-    async fn load_run(&mut self, scope: &Scope, company: i64) -> Result<()> {
+    async fn load_run(
+        &mut self,
+        db: &bilibi_database::Db,
+        scope: &Scope,
+        company: i64,
+    ) -> Result<()> {
         let Some(run) = &self.run else {
             return Ok(());
         };
         let id = run.id;
-        let result = self.read_run(scope, company, id).await;
+        let result = self.read_run(db, scope, company, id).await;
         if let Err(e) = result {
             self.clear_run();
             self.error = Some(e.to_string());
@@ -251,6 +266,7 @@ impl Floor {
     }
     async fn read_run(
         &mut self,
+        db: &bilibi_database::Db,
         scope: &Scope,
         company: i64,
         id: i64,
@@ -258,11 +274,11 @@ impl Floor {
         let run = self
             .pages
             .execution
-            .get_execution(scope, company, id)
+            .get_execution(db, scope, company, id)
             .await?;
         let inv = &self.pages.inventory;
         let tx = inv
-            .get_transaction(scope, company, run.inventory_transaction_id)
+            .get_transaction(db, scope, company, run.inventory_transaction_id)
             .await?;
         let mut lines = vec![];
         let mut seen = HashSet::new();
@@ -279,15 +295,15 @@ impl Floor {
             if !seen.insert((item, e.identity_id)) {
                 continue;
             }
-            let item_row = inv.get_item(scope, company, item).await?;
+            let item_row = inv.get_item(db, scope, company, item).await?;
             let mut label = format!("{} · {}", item_row.sku, item_row.title);
             if let Some(identity) = e.identity_id {
                 label.push_str(&format!(
                     " · {}",
-                    inv.get_identity(scope, company, identity).await?.code
+                    inv.get_identity(db, scope, company, identity).await?.code
                 ));
             }
-            let unit = inv.get_unit(scope, company, e.native_unit_id).await?;
+            let unit = inv.get_unit(db, scope, company, e.native_unit_id).await?;
             lines.push(Line {
                 key: format!(
                     "{item}:{}",
@@ -303,42 +319,42 @@ impl Floor {
             });
         }
         self.lines = lines;
-        self.locations = inv.list_locations(scope, company, Some(500)).await?;
+        self.locations = inv.list_locations(db, scope, company, Some(500)).await?;
         self.reasons = self
             .pages
             .execution
-            .list_wastage_reasons(scope, company, None)
+            .list_wastage_reasons(db, scope, company, None)
             .await?;
         self.wastage = self
             .pages
             .execution
-            .list_wastage(scope, company, id)
+            .list_wastage(db, scope, company, id)
             .await?;
         self.run_yield = Some(
             self.pages
                 .execution
-                .get_run_yield(scope, company, id)
+                .get_run_yield(db, scope, company, id)
                 .await?,
         );
         self.types = self
             .pages
             .execution
-            .list_measurement_types(scope, company, None)
+            .list_measurement_types(db, scope, company, None)
             .await?;
         self.measurements = self
             .pages
             .execution
-            .list_measurements(scope, company, id)
+            .list_measurements(db, scope, company, id)
             .await?;
         Ok(())
     }
-    pub(super) async fn event(&mut self, scope: &Scope, p: &Value) -> Result<()> {
+    pub(super) async fn event(&mut self, db: &mut Db, scope: &Scope, p: &Value) -> Result<()> {
         self.success = None;
         // Shared flashes emit this on dismissal, including the success timer.
         if s::text(p, "type") == "clear-flash" {
             return Ok(());
         }
-        if self.labour_event(scope, p).await? {
+        if self.labour_event(db, scope, p).await? {
             return Ok(());
         }
         let kind = s::text(p, "type");
@@ -376,7 +392,7 @@ impl Floor {
                         q.remove("run");
                     }
                 }
-                return self.select(scope, &q).await;
+                return self.select(db, scope, &q).await;
             }
             "cancel_correction" => {
                 self.correction = None;
@@ -407,9 +423,9 @@ impl Floor {
             ),
             _ => return Err(Error::Invalid),
         };
-        if !s::can(&self.pages.db, scope, cap).await? {
+        if !s::can(db, scope, cap).await? {
             self.error = Some(denied.into());
-            return self.load(scope).await;
+            return self.load(db, scope).await;
         }
         self.error = None;
         match kind {
@@ -458,11 +474,17 @@ impl Floor {
                     self.error = Some("Measurement not found.".into());
                 }
             }
-            _ => self.save(scope, kind, p).await?,
+            _ => self.save(db, scope, kind, p).await?,
         }
         Ok(())
     }
-    async fn save(&mut self, scope: &Scope, kind: &str, p: &Value) -> Result<()> {
+    async fn save(
+        &mut self,
+        db: &mut bilibi_database::Db,
+        scope: &Scope,
+        kind: &str,
+        p: &Value,
+    ) -> Result<()> {
         let Ok(company) = s::company(scope) else {
             self.error = Some("Company not found".into());
             return Ok(());
@@ -487,7 +509,7 @@ impl Floor {
                 };
                 let attrs = json!({"request_id":s::get(d,"request_id"),"reason_id":reason,"item_id":line.item,"identity_id":line.identity,"location_id":bilibi_ui::params::positive_id(Some(s::get(d,"location_id"))).or(line.location),"quantity":s::get(d,"quantity"),"observation":s::get(d,"observation"),"note":s::get(d,"note")});
                 (
-                    pe.record_wastage(scope, company, run, &attrs).await,
+                    pe.record_wastage(db, scope, company, run, &attrs).await,
                     "Wastage recorded.",
                 )
             }
@@ -500,7 +522,7 @@ impl Floor {
                 };
                 let attrs = json!({"request_id":s::get(d,"request_id"),"quantity":s::get(d,"quantity"),"reason_id":bilibi_ui::params::positive_id(Some(s::get(d,"reason_id"))),"note":s::get(d,"note"),"correction_reason":s::get(d,"correction_reason")});
                 (
-                    pe.correct_wastage(scope, company, id, &attrs).await,
+                    pe.correct_wastage(db, scope, company, id, &attrs).await,
                     "Wastage corrected.",
                 )
             }
@@ -516,7 +538,7 @@ impl Floor {
                 };
                 let attrs = json!({"request_id":s::get(d,"request_id"),"measurement_type_id":ty["id"],"identity_id":bilibi_ui::params::positive_id(Some(s::get(d,"identity_id"))),"value":s::typed(s::text(ty,"value_type"),s::get(d,"value")),"note":s::get(d,"note")});
                 (
-                    pe.record_measurement(scope, company, run, &attrs).await,
+                    pe.record_measurement(db, scope, company, run, &attrs).await,
                     "Measurement recorded.",
                 )
             }
@@ -531,6 +553,7 @@ impl Floor {
                 let attrs = json!({"request_id":s::get(d,"request_id"),"value":s::typed(s::text(row,"value_type"),s::get(d,"value")),"note":s::get(d,"note"),"correction_reason":s::get(d,"correction_reason")});
                 (
                     pe.correct_measurement(
+                        db,
                         scope,
                         company,
                         s::id(row, "id").ok_or(Error::Invalid)?,
@@ -548,7 +571,7 @@ impl Floor {
                 self.measure_correction = None;
                 self.waste_draft = Self::waste_draft();
                 self.measure_draft = Self::measure_draft();
-                self.load(scope).await?;
+                self.load(db, scope).await?;
             }
             Err(e) => self.error = Some(e.to_string()),
         }

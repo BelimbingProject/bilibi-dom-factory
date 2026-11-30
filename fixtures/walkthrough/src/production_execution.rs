@@ -69,12 +69,16 @@ fn verify(label: &str, correct: bool) -> Result<(), Error> {
     println!("{label}: verified");
     Ok(())
 }
-async fn login(app: &bilibi_web::App, email: &str) -> Result<(Scope, String), Error> {
+async fn login(
+    db: &mut bilibi_database::Db,
+    app: &bilibi_web::App,
+    email: &str,
+) -> Result<(Scope, String), Error> {
     let login = app
         .user
-        .login(email, bilibi_walkthrough_fixture::PASSWORD)
+        .login(db, email, bilibi_walkthrough_fixture::PASSWORD)
         .await?;
-    Ok((app.security.guard(&login.token).await?, login.token))
+    Ok((app.security.guard(db, &login.token).await?, login.token))
 }
 fn decimal(value: &str) -> Decimal {
     value.parse().expect("decimal")
@@ -112,12 +116,14 @@ async fn main() -> Result<(), Error> {
     if std::env::var("BILIBI_FACTORY_FIXTURE").as_deref() != Ok("disposable") {
         return Err("set BILIBI_FACTORY_FIXTURE=disposable".into());
     }
-    let db = bilibi_database::pool(&std::env::var("DATABASE_URL")?)?;
-    bilibi_walkthrough_fixture::install(&db).await?;
-    let app = bilibi_web::App::new(db.clone(), "http://localhost:35591")?;
+    let pool = bilibi_database_pool::pool(&std::env::var("DATABASE_URL")?)?;
+    let mut unit = pool.open();
+    let db = &mut unit;
+    bilibi_walkthrough_fixture::install(db).await?;
+    let app = bilibi_web::App::new(&pool, "http://localhost:35591")?;
     app.services
         .get::<Grants>("base/authz.grants")?
-        .reconcile()
+        .reconcile(db)
         .await?;
     let inventory = app
         .services
@@ -142,15 +148,13 @@ async fn main() -> Result<(), Error> {
          UPDATE users SET person_id=5 WHERE tenant_id=1 AND id=4 AND person_id IS NULL;
          INSERT INTO user_desks(tenant_id,person_id,company_id) SELECT 1,person_id,1 FROM users WHERE tenant_id=1 AND id=4 ON CONFLICT DO NOTHING;",
     ).await?;
-    let (manager, _) = login(&app, "manager@example.test").await?;
-    let (viewer, _) = login(&app, "viewer@example.test").await?;
-    let (staff, _) = login(&app, "staff@example.test").await?;
-    let (admin, admin_token) = login(&app, "admin@example.test").await?;
-    let (other, _) = login(&app, "manager@other.example.test").await?;
+    let (manager, _) = login(db, &app, "manager@example.test").await?;
+    let (viewer, _) = login(db, &app, "viewer@example.test").await?;
+    let (staff, _) = login(db, &app, "staff@example.test").await?;
+    let (admin, admin_token) = login(db, &app, "admin@example.test").await?;
+    let (other, _) = login(db, &app, "manager@other.example.test").await?;
     // Observe committed owner writes on a connection outside their transactions.
-    let client = db
-        .try_get_detached("production walkthrough inspects committed rows")
-        .await?;
+    let client = bilibi_walkthrough_fixture::checking().await?;
     let count = |table: &'static str| {
         let client = &client;
         async move {
@@ -167,6 +171,7 @@ async fn main() -> Result<(), Error> {
     println!("== catalog and definitions");
     let kg = inventory
         .create_unit(
+            db,
             &manager,
             1,
             &NewUnit {
@@ -180,6 +185,7 @@ async fn main() -> Result<(), Error> {
         locations.push(
             inventory
                 .create_location(
+                    db,
                     &manager,
                     1,
                     &NewLocation {
@@ -196,6 +202,7 @@ async fn main() -> Result<(), Error> {
     for sku in ["XP-HELD", "XP-FREE", "XP-PRODUCT", "XP-TRIM", "XP-RULE"] {
         let material = inventory
             .create_material(
+                db,
                 &manager,
                 1,
                 &NewItem {
@@ -220,6 +227,7 @@ async fn main() -> Result<(), Error> {
     );
     let kind = pd
         .create_resource_type(
+            db,
             &manager,
             1,
             &NewResourceType {
@@ -233,6 +241,7 @@ async fn main() -> Result<(), Error> {
     for code in ["R1", "R2"] {
         resources.push(
             pd.create_resource(
+                db,
                 &manager,
                 1,
                 &NewResource {
@@ -249,6 +258,7 @@ async fn main() -> Result<(), Error> {
     let (r1, r2) = (resources[0], resources[1]);
     let product = pd
         .create_definition(
+            db,
             &manager,
             1,
             &NewDefinition {
@@ -258,7 +268,7 @@ async fn main() -> Result<(), Error> {
             },
         )
         .await?;
-    pd.publish_formula(
+    pd.publish_formula(db,
         &manager,
         1,
         product.product_id,
@@ -271,7 +281,7 @@ async fn main() -> Result<(), Error> {
         ]}),
     )
     .await?;
-    pd.publish_routing(
+    pd.publish_routing(db,
         &manager,
         1,
         product.product_id,
@@ -288,6 +298,7 @@ async fn main() -> Result<(), Error> {
     let _ = rule_product_item;
     let bad = pd
         .create_definition(
+            db,
             &manager,
             1,
             &NewDefinition {
@@ -303,6 +314,7 @@ async fn main() -> Result<(), Error> {
         )
         .await?;
     pd.publish_formula(
+        db,
         &manager,
         1,
         bad.product_id,
@@ -312,7 +324,7 @@ async fn main() -> Result<(), Error> {
         ],"process_config":{"material_hold_rules":{free.to_string():{"hours":0}}}}),
     )
     .await?;
-    pd.publish_routing(
+    pd.publish_routing(db,
         &manager,
         1,
         bad.product_id,
@@ -321,7 +333,7 @@ async fn main() -> Result<(), Error> {
     .await?;
 
     println!("== stock to produce from");
-    let receive = |id: &str, item, code: &str, at| {
+    let receive = async |db: &mut bilibi_database::Db, id: &str, item, code: &str, at| {
         let request = PostingRequest {
             request_id: id.into(),
             evidence: "walkthrough receipt".into(),
@@ -332,26 +344,25 @@ async fn main() -> Result<(), Error> {
             }],
             ..Default::default()
         };
-        let (inventory, manager) = (inventory.clone(), manager.clone());
-        async move { inventory.record_receipt(&manager, 1, &request).await }
+        inventory.record_receipt(db, &manager, 1, &request).await
     };
     let fresh = identity(
-        &receive("rc-held-fresh", held, "HELD-FRESH", ago(1)).await?,
+        &receive(db, "rc-held-fresh", held, "HELD-FRESH", ago(1)).await?,
         0,
     );
     let aged = identity(
-        &receive("rc-held-aged", held, "HELD-AGED", ago(3)).await?,
+        &receive(db, "rc-held-aged", held, "HELD-AGED", ago(3)).await?,
         0,
     );
     let aged_2 = identity(
-        &receive("rc-held-aged-2", held, "HELD-AGED-2", ago(3)).await?,
+        &receive(db, "rc-held-aged-2", held, "HELD-AGED-2", ago(3)).await?,
         0,
     );
     let aged_3 = identity(
-        &receive("rc-held-aged-3", held, "HELD-AGED-3", ago(3)).await?,
+        &receive(db, "rc-held-aged-3", held, "HELD-AGED-3", ago(3)).await?,
         0,
     );
-    let free_lot = identity(&receive("rc-free", free, "FREE-1", ago(1)).await?, 0);
+    let free_lot = identity(&receive(db, "rc-free", free, "FREE-1", ago(1)).await?, 0);
 
     println!("== orders");
     let new_order = NewOrder {
@@ -375,17 +386,18 @@ async fn main() -> Result<(), Error> {
         routing_version: 1,
         demand_ref: Some("demand-7".into()),
     };
-    let order = pe.create_order(&manager, 1, &new_order).await?;
+    let order = pe.create_order(db, &manager, 1, &new_order).await?;
     verify(
         "order keeps its exact revisions and demand reference",
         order.code == "ORD-1"
             && order.kind == OrderKind::Order
             && (order.formula_version, order.routing_version) == (1, 1)
             && order.demand_ref.as_deref() == Some("demand-7")
-            && pe.get_order(&viewer, 1, order.id).await? == order,
+            && pe.get_order(db, &viewer, 1, order.id).await? == order,
     )?;
     if let Ok(folder) = std::env::var("FACTORY_TRAVELLER_PROOF_DIR") {
         traveller_proof::run(
+            db,
             &app,
             &admin,
             &manager,
@@ -399,6 +411,7 @@ async fn main() -> Result<(), Error> {
     }
     let batch = pe
         .create_order(
+            db,
             &manager,
             1,
             &NewOrder {
@@ -412,7 +425,7 @@ async fn main() -> Result<(), Error> {
         .await?;
     verify(
         "orders list newest first",
-        pe.list_orders(&viewer, 1, None)
+        pe.list_orders(db, &viewer, 1, None)
             .await?
             .iter()
             .map(|o| o.id)
@@ -421,12 +434,13 @@ async fn main() -> Result<(), Error> {
     )?;
     refusal(
         "duplicate order code",
-        pe.create_order(&manager, 1, &new_order).await,
+        pe.create_order(db, &manager, 1, &new_order).await,
         "Code has already been taken",
     )?;
     refusal(
         "blank order code",
         pe.create_order(
+            db,
             &manager,
             1,
             &NewOrder {
@@ -441,6 +455,7 @@ async fn main() -> Result<(), Error> {
     refusal(
         "unpublished revision",
         pe.create_order(
+            db,
             &manager,
             1,
             &NewOrder {
@@ -456,6 +471,7 @@ async fn main() -> Result<(), Error> {
     refusal(
         "order creation without the manage capability",
         pe.create_order(
+            db,
             &viewer,
             1,
             &NewOrder {
@@ -469,17 +485,17 @@ async fn main() -> Result<(), Error> {
     )?;
     refusal(
         "reading without the view capability",
-        pe.get_order(&staff, 1, order.id).await,
+        pe.get_order(db, &staff, 1, order.id).await,
         "Access denied",
     )?;
     refusal(
         "another tenant's company",
-        pe.get_order(&other, 1, order.id).await,
+        pe.get_order(db, &other, 1, order.id).await,
         "Not found",
     )?;
     refusal(
         "an order that is not there",
-        pe.get_order(&manager, 1, 9999).await,
+        pe.get_order(db, &manager, 1, 9999).await,
         "Order not found",
     )?;
 
@@ -518,10 +534,17 @@ async fn main() -> Result<(), Error> {
         hold_override: None,
     };
     let first = pe
-        .complete_operation(&manager, 1, order.id, Source::Live, &blend("run-1", aged))
+        .complete_operation(
+            db,
+            &manager,
+            1,
+            order.id,
+            Source::Live,
+            &blend("run-1", aged),
+        )
         .await?;
     let posted = inventory
-        .get_transaction(&manager, 1, first.inventory_transaction_id)
+        .get_transaction(db, &manager, 1, first.inventory_transaction_id)
         .await?;
     verify(
         "a transform posted by Production Execution with the run's context",
@@ -543,30 +566,37 @@ async fn main() -> Result<(), Error> {
             && (first.formula_version, first.routing_version) == (1, 1)
             && first.inputs.len() == 2
             && first.outputs.len() == 2
-            && pe.get_execution(&viewer, 1, first.id).await?.id == first.id,
+            && pe.get_execution(db, &viewer, 1, first.id).await?.id == first.id,
     )?;
     verify(
         "the stock moved: 10 of the held material drawn, product at the floor",
         inventory
-            .get_stock_position(&manager, 1, held, store)
+            .get_stock_position(db, &manager, 1, held, store)
             .await?
             .quantity
             .starts_with("390")
             && inventory
-                .get_stock_position(&manager, 1, product_item, floor)
+                .get_stock_position(db, &manager, 1, product_item, floor)
                 .await?
                 .quantity
                 .starts_with("14"),
     )?;
     let retried = pe
-        .complete_operation(&manager, 1, order.id, Source::Live, &blend("run-1", aged))
+        .complete_operation(
+            db,
+            &manager,
+            1,
+            order.id,
+            Source::Live,
+            &blend("run-1", aged),
+        )
         .await?;
     verify(
         "an identical retry returns the original and posts nothing more",
         retried.id == first.id
             && count("factory_operation_executions").await? == 1
             && inventory
-                .list_transactions(&manager, 1, Some(product_item), None)
+                .list_transactions(db, &manager, 1, Some(product_item), None)
                 .await?
                 .len()
                 == 1,
@@ -574,6 +604,7 @@ async fn main() -> Result<(), Error> {
     refusal(
         "the same request id with different content",
         pe.complete_operation(
+            db,
             &manager,
             1,
             order.id,
@@ -587,32 +618,33 @@ async fn main() -> Result<(), Error> {
         "Request id conflict",
     )?;
     let race = blend("run-race", aged_2);
-    let other_live = {
-        let pe = pe.clone();
-        let scope = manager.clone();
-        let request = race.clone();
-        let order_id = order.id;
-        tokio::spawn(async move {
-            pe.complete_operation(&scope, 1, order_id, Source::Live, &request)
-                .await
-        })
+    let (a, b) = {
+        let attempt = || {
+            let owner = pe.clone();
+            let scope = manager.clone();
+            let request = race.clone();
+            let order_id = order.id;
+            move |mut db| async move {
+                owner
+                    .complete_operation(&mut db, &scope, 1, order_id, Source::Live, &request)
+                    .await
+            }
+        };
+        bilibi_walkthrough_fixture::race(&pool, attempt(), attempt()).await?
     };
-    let (a, b) = tokio::join!(
-        other_live,
-        pe.complete_operation(&manager, 1, order.id, Source::Live, &race),
-    );
-    let (a, b) = (a??, b?);
+    let (a, b) = (a?, b?);
     verify(
         "concurrent identical retries record one execution",
         a.id == b.id && count("factory_operation_executions").await? == 2,
     )?;
-    let listed = pe.list_executions(&viewer, 1, order.id, None).await?;
+    let listed = pe.list_executions(db, &viewer, 1, order.id, None).await?;
     verify(
         "executions list most recently completed first",
         listed.len() == 2 && listed[0].completed_at >= listed[1].completed_at,
     )?;
     let made = pe
         .complete_operation(
+            db,
             &manager,
             1,
             order.id,
@@ -633,13 +665,14 @@ async fn main() -> Result<(), Error> {
     verify(
         "an outputs-only completion posts an output",
         inventory
-            .get_transaction(&manager, 1, made.inventory_transaction_id)
+            .get_transaction(db, &manager, 1, made.inventory_transaction_id)
             .await?
             .kind
             == "output",
     )?;
     let drawn = pe
         .complete_operation(
+            db,
             &manager,
             1,
             order.id,
@@ -659,13 +692,14 @@ async fn main() -> Result<(), Error> {
     verify(
         "an inputs-only completion posts a production consumption",
         inventory
-            .get_transaction(&manager, 1, drawn.inventory_transaction_id)
+            .get_transaction(db, &manager, 1, drawn.inventory_transaction_id)
             .await?
             .kind
             == "consumption",
     )?;
     let mixed = pe
         .complete_operation(
+            db,
             &manager,
             1,
             order.id,
@@ -702,7 +736,7 @@ async fn main() -> Result<(), Error> {
         )
         .await?;
     let balance = inventory
-        .get_transaction_balance(&manager, 1, mixed.inventory_transaction_id)
+        .get_transaction_balance(db, &manager, 1, mixed.inventory_transaction_id)
         .await?;
     verify(
         "a short run records its variance through Inventory",
@@ -714,6 +748,7 @@ async fn main() -> Result<(), Error> {
     refusal(
         "a short run without variance evidence",
         pe.complete_operation(
+            db,
             &manager,
             1,
             order.id,
@@ -820,7 +855,7 @@ async fn main() -> Result<(), Error> {
     ] {
         refusal(
             label,
-            pe.complete_operation(&manager, 1, order.id, Source::Live, &completion)
+            pe.complete_operation(db, &manager, 1, order.id, Source::Live, &completion)
                 .await,
             reason,
         )?;
@@ -832,6 +867,7 @@ async fn main() -> Result<(), Error> {
     refusal(
         "Inventory refuses the posting (more than the lot holds)",
         pe.complete_operation(
+            db,
             &manager,
             1,
             order.id,
@@ -870,6 +906,7 @@ async fn main() -> Result<(), Error> {
     refusal(
         "the execution record fails after Inventory posted",
         pe.complete_operation(
+            db,
             &manager,
             1,
             order.id,
@@ -910,23 +947,26 @@ async fn main() -> Result<(), Error> {
                 .get::<_, i64>(0)
                 == 0,
     )?;
+    let rule_order = pe
+        .create_order(
+            db,
+            &manager,
+            1,
+            &NewOrder {
+                work_plan: Default::default(),
+                code: "ORD-RULE".into(),
+                product_id: bad.product_id,
+                ..new_order.clone()
+            },
+        )
+        .await?;
     refusal(
         "an invalid hold rule on the input",
         pe.complete_operation(
+            db,
             &manager,
             1,
-            pe.create_order(
-                &manager,
-                1,
-                &NewOrder {
-                    work_plan: Default::default(),
-                    code: "ORD-RULE".into(),
-                    product_id: bad.product_id,
-                    ..new_order.clone()
-                },
-            )
-            .await?
-            .id,
+            rule_order.id,
             Source::Live,
             &Completion {
                 request_id: "rule-1".into(),
@@ -948,6 +988,7 @@ async fn main() -> Result<(), Error> {
     refusal(
         "completion without the manage capability",
         pe.complete_operation(
+            db,
             &viewer,
             1,
             order.id,
@@ -962,6 +1003,7 @@ async fn main() -> Result<(), Error> {
     refusal(
         "a held input without an identity",
         pe.complete_operation(
+            db,
             &manager,
             1,
             order.id,
@@ -982,8 +1024,15 @@ async fn main() -> Result<(), Error> {
     )?;
     refusal(
         "a held input still inside its hold",
-        pe.complete_operation(&manager, 1, order.id, Source::Live, &blend("hold-2", fresh))
-            .await,
+        pe.complete_operation(
+            db,
+            &manager,
+            1,
+            order.id,
+            Source::Live,
+            &blend("hold-2", fresh),
+        )
+        .await,
         "Material held",
     )?;
     let override_request = |reason: &str| {
@@ -999,6 +1048,7 @@ async fn main() -> Result<(), Error> {
     refusal(
         "an override without the override capability",
         pe.complete_operation(
+            db,
             &manager,
             1,
             order.id,
@@ -1011,6 +1061,7 @@ async fn main() -> Result<(), Error> {
     refusal(
         "a live override carrying import evidence",
         pe.complete_operation(
+            db,
             &admin,
             1,
             order.id,
@@ -1030,6 +1081,7 @@ async fn main() -> Result<(), Error> {
     refusal(
         "a blank override reason",
         pe.complete_operation(
+            db,
             &admin,
             1,
             order.id,
@@ -1046,12 +1098,12 @@ async fn main() -> Result<(), Error> {
         let csrf = admin.csrf.clone();
         let staff_id = 1;
         app.user
-            .impersonate(&admin_token, &csrf, staff_id, &RequestInfo::default())
+            .impersonate(db, &admin_token, &csrf, staff_id, &RequestInfo::default())
             .await
             .map_err(|refusal| format!("impersonation: {refusal:?}"))?
     };
     let _ = impersonated_token;
-    let impersonated = app.security.guard(&admin_token).await?;
+    let impersonated = app.security.guard(db, &admin_token).await?;
     verify(
         "the session is impersonated",
         impersonated.impersonator().is_some(),
@@ -1059,6 +1111,7 @@ async fn main() -> Result<(), Error> {
     refusal(
         "an override under impersonation",
         pe.complete_operation(
+            db,
             &impersonated,
             1,
             order.id,
@@ -1069,9 +1122,16 @@ async fn main() -> Result<(), Error> {
         "Override refused under impersonation",
     )?;
     let early = pe
-        .complete_operation(&admin, 1, order.id, Source::Live, &with_override("hold-7"))
+        .complete_operation(
+            db,
+            &admin,
+            1,
+            order.id,
+            Source::Live,
+            &with_override("hold-7"),
+        )
         .await?;
-    let overrides = pe.list_hold_overrides(&viewer, 1, early.id).await?;
+    let overrides = pe.list_hold_overrides(db, &viewer, 1, early.id).await?;
     verify(
         "a live override records the user as approver and recorder",
         overrides.len() == 1
@@ -1087,7 +1147,7 @@ async fn main() -> Result<(), Error> {
     )?;
     verify(
         "an execution with no override lists none",
-        pe.list_hold_overrides(&viewer, 1, first.id)
+        pe.list_hold_overrides(db, &viewer, 1, first.id)
             .await?
             .is_empty(),
     )?;
@@ -1139,6 +1199,7 @@ async fn main() -> Result<(), Error> {
     refusal(
         "an import without the import capability",
         pe.complete_operation(
+            db,
             &manager,
             1,
             order.id,
@@ -1151,6 +1212,7 @@ async fn main() -> Result<(), Error> {
     refusal(
         "an import whose source postdates its completion",
         pe.complete_operation(
+            db,
             &admin,
             1,
             order.id,
@@ -1179,9 +1241,9 @@ async fn main() -> Result<(), Error> {
         ..historical("imp-3", fresh)
     };
     let imported = pe
-        .complete_operation(&admin, 1, order.id, Source::Import, &import_3)
+        .complete_operation(db, &admin, 1, order.id, Source::Import, &import_3)
         .await?;
-    let imported_overrides = pe.list_hold_overrides(&viewer, 1, imported.id).await?;
+    let imported_overrides = pe.list_hold_overrides(db, &viewer, 1, imported.id).await?;
     verify(
         "an import keeps its source approver apart from the recorder",
         imported.source == Source::Import
@@ -1194,6 +1256,7 @@ async fn main() -> Result<(), Error> {
     refusal(
         "an import override that postdates its completion",
         pe.complete_operation(
+            db,
             &admin,
             1,
             order.id,
@@ -1214,16 +1277,20 @@ async fn main() -> Result<(), Error> {
         "Invalid hold override",
     )?;
     let replayed = pe
-        .complete_operation(&admin, 1, order.id, Source::Import, &import_3)
+        .complete_operation(db, &admin, 1, order.id, Source::Import, &import_3)
         .await?;
     verify(
         "an identical import retry returns the original",
         replayed.id == imported.id
-            && pe.list_hold_overrides(&viewer, 1, imported.id).await?.len() == 1,
+            && pe
+                .list_hold_overrides(db, &viewer, 1, imported.id)
+                .await?
+                .len()
+                == 1,
     )?;
     refusal(
         "an import retry once the import grant is gone",
-        pe.complete_operation(&manager, 1, order.id, Source::Import, &import_3)
+        pe.complete_operation(db, &manager, 1, order.id, Source::Import, &import_3)
             .await,
         "Import not authorized",
     )?;
@@ -1245,22 +1312,23 @@ async fn main() -> Result<(), Error> {
     };
     refusal(
         "declaring a principal grants nothing",
-        importer.create_order(&import_order).await,
+        importer.create_order(db, &import_order).await,
         "Access denied",
     )?;
     grants
         .set_system(
+            db,
             &admin,
             "factory-import-fixture",
             "factory.production-execution.import",
             Some(true),
         )
         .await?;
-    let header = importer.create_order(&import_order).await?;
+    let header = importer.create_order(db, &import_order).await?;
     verify(
         "import-only principal creates and recovers its header",
         importer
-            .list_orders(Some(500))
+            .list_orders(db, Some(500))
             .await?
             .iter()
             .any(|order| order.id == header.id),
@@ -1268,6 +1336,7 @@ async fn main() -> Result<(), Error> {
     refusal(
         "ordinary order creation still requires manage",
         pe.create_order(
+            db,
             &principal,
             1,
             &NewOrder {
@@ -1281,17 +1350,17 @@ async fn main() -> Result<(), Error> {
     )?;
     refusal(
         "ordinary order reads still require floor view",
-        pe.list_orders(&principal, 1, None).await,
+        pe.list_orders(db, &principal, 1, None).await,
         "Access denied",
     )?;
     refusal(
         "ordinary inventory reads still require view",
-        inventory.get_identity(&principal, 1, aged).await,
+        inventory.get_identity(db, &principal, 1, aged).await,
         "Access denied",
     )?;
     refusal(
         "ordinary definition reads still require view",
-        pd.select_revisions(&principal, 1, product.product_id, 1, 1)
+        pd.select_revisions(db, &principal, 1, product.product_id, 1, 1)
             .await,
         "Access denied",
     )?;
@@ -1314,15 +1383,15 @@ async fn main() -> Result<(), Error> {
     };
     refusal(
         "import-only cannot record live work",
-        pe.complete_operation(&principal, 1, header.id, Source::Live, &imported_run)
+        pe.complete_operation(db, &principal, 1, header.id, Source::Live, &imported_run)
             .await,
         "Access denied",
     )?;
     let imported = importer
-        .complete_operation(header.id, &imported_run)
+        .complete_operation(db, header.id, &imported_run)
         .await?;
     let posted = importer
-        .get_transaction(imported.inventory_transaction_id)
+        .get_transaction(db, imported.inventory_transaction_id)
         .await?;
     let output_identity = posted
         .entries
@@ -1333,13 +1402,13 @@ async fn main() -> Result<(), Error> {
     verify(
         "import-only transforms mature held inputs and creates a lot",
         posted.kind == "transform"
-            && importer.get_identity(output_identity).await?.code == "IMPORT-ONLY-LOT"
-            && importer.get_execution(imported.id).await?.id == imported.id,
+            && importer.get_identity(db, output_identity).await?.code == "IMPORT-ONLY-LOT"
+            && importer.get_execution(db, imported.id).await?.id == imported.id,
     )?;
     verify(
         "import-only replay posts nothing twice",
         importer
-            .complete_operation(header.id, &imported_run)
+            .complete_operation(db, header.id, &imported_run)
             .await?
             .id
             == imported.id,
@@ -1348,6 +1417,7 @@ async fn main() -> Result<(), Error> {
         "changed import retry conflicts",
         importer
             .complete_operation(
+                db,
                 header.id,
                 &Completion {
                     evidence: "changed".into(),
@@ -1361,6 +1431,7 @@ async fn main() -> Result<(), Error> {
         "import does not grant a hold override",
         importer
             .complete_operation(
+                db,
                 header.id,
                 &Completion {
                     request_id: "import-only-held".into(),
@@ -1395,17 +1466,24 @@ async fn main() -> Result<(), Error> {
         }],
         ..imported_run.clone()
     };
-    let unit_execution = importer.complete_operation(header.id, &unit_run).await?;
+    let unit_execution = importer
+        .complete_operation(db, header.id, &unit_run)
+        .await?;
     let unit_post = importer
-        .get_transaction(unit_execution.inventory_transaction_id)
+        .get_transaction(db, unit_execution.inventory_transaction_id)
         .await?;
     verify(
         "import-only output creates an identified unit",
         unit_post.kind == "output"
-            && importer.get_identity(identity(&unit_post, 0)).await?.kind == IdentityKind::Unit,
+            && importer
+                .get_identity(db, identity(&unit_post, 0))
+                .await?
+                .kind
+                == IdentityKind::Unit,
     )?;
     let consumed = importer
         .complete_operation(
+            db,
             header.id,
             &Completion {
                 request_id: "import-only-consumption".into(),
@@ -1422,7 +1500,7 @@ async fn main() -> Result<(), Error> {
     verify(
         "import-only consumption posts through its authority",
         importer
-            .get_transaction(consumed.inventory_transaction_id)
+            .get_transaction(db, consumed.inventory_transaction_id)
             .await?
             .kind
             == "consumption",
@@ -1436,6 +1514,7 @@ async fn main() -> Result<(), Error> {
         "invalid import rolls back execution posting and identity",
         importer
             .complete_operation(
+                db,
                 header.id,
                 &Completion {
                     request_id: "import-only-invalid".into(),
@@ -1463,6 +1542,7 @@ async fn main() -> Result<(), Error> {
         "import cannot write ordinary inventory configuration",
         inventory
             .create_location(
+                db,
                 &principal,
                 1,
                 &NewLocation {
@@ -1477,6 +1557,7 @@ async fn main() -> Result<(), Error> {
         "import cannot post an ordinary inventory receipt",
         inventory
             .record_receipt(
+                db,
                 &principal,
                 1,
                 &PostingRequest {
@@ -1496,11 +1577,14 @@ async fn main() -> Result<(), Error> {
     refusal(
         "import stays in its tenant",
         pe.importer(&principal, foreign_company)?
-            .create_order(&NewOrder {
-                work_plan: Default::default(),
-                code: "FOREIGN-IMPORT".into(),
-                ..new_order.clone()
-            })
+            .create_order(
+                db,
+                &NewOrder {
+                    work_plan: Default::default(),
+                    code: "FOREIGN-IMPORT".into(),
+                    ..new_order.clone()
+                },
+            )
             .await,
         "Not found",
     )?;
@@ -1514,6 +1598,7 @@ async fn main() -> Result<(), Error> {
         "execution failure rolls back an imported output and its unit",
         importer
             .complete_operation(
+                db,
                 header.id,
                 &Completion {
                     request_id: "import-only-late-failure".into(),
@@ -1554,11 +1639,14 @@ async fn main() -> Result<(), Error> {
     refusal(
         "import cannot create in an archived company",
         importer
-            .create_order(&NewOrder {
-                work_plan: Default::default(),
-                code: "ARCHIVED-IMPORT".into(),
-                ..new_order.clone()
-            })
+            .create_order(
+                db,
+                &NewOrder {
+                    work_plan: Default::default(),
+                    code: "ARCHIVED-IMPORT".into(),
+                    ..new_order.clone()
+                },
+            )
             .await,
         "archived",
     )?;
@@ -1566,6 +1654,7 @@ async fn main() -> Result<(), Error> {
         "import cannot complete in an archived company",
         importer
             .complete_operation(
+                db,
                 header.id,
                 &Completion {
                     request_id: "import-only-archived".into(),
@@ -1583,6 +1672,7 @@ async fn main() -> Result<(), Error> {
         .await?;
     grants
         .set_system(
+            db,
             &admin,
             "factory-import-fixture",
             "factory.production-execution.import",
@@ -1591,22 +1681,27 @@ async fn main() -> Result<(), Error> {
         .await?;
     refusal(
         "retained import access cannot replay after revocation",
-        importer.complete_operation(header.id, &imported_run).await,
+        importer
+            .complete_operation(db, header.id, &imported_run)
+            .await,
         "Import not authorized",
     )?;
     refusal(
         "retained import access cannot read after revocation",
-        importer.get_identity(output_identity).await,
+        importer.get_identity(db, output_identity).await,
         "Access denied",
     )?;
     refusal(
         "retained import access cannot create after revocation",
         importer
-            .create_order(&NewOrder {
-                work_plan: Default::default(),
-                code: "AFTER-REVOKE".into(),
-                ..new_order.clone()
-            })
+            .create_order(
+                db,
+                &NewOrder {
+                    work_plan: Default::default(),
+                    code: "AFTER-REVOKE".into(),
+                    ..new_order.clone()
+                },
+            )
             .await,
         "Access denied",
     )?;
@@ -1625,7 +1720,7 @@ async fn main() -> Result<(), Error> {
     )?;
     refusal(
         "another tenant cannot read an execution",
-        pe.get_execution(&other, 1, first.id).await,
+        pe.get_execution(db, &other, 1, first.id).await,
         "Not found",
     )?;
     // Existing-output imports: keep this proof independent of earlier totals.
@@ -1641,13 +1736,13 @@ async fn main() -> Result<(), Error> {
         ..blend("existing-output-create", aged)
     };
     let original = pe
-        .complete_operation(&admin, 1, order.id, Source::Import, &create_output)
+        .complete_operation(db, &admin, 1, order.id, Source::Import, &create_output)
         .await?;
     let original_posting = inventory
-        .get_transaction(&manager, 1, original.inventory_transaction_id)
+        .get_transaction(db, &manager, 1, original.inventory_transaction_id)
         .await?;
     let output_lot = identity(&original_posting, 0);
-    let original_identity = inventory.get_identity(&manager, 1, output_lot).await?;
+    let original_identity = inventory.get_identity(db, &manager, 1, output_lot).await?;
     let identities_before = count("factory_inventory_identities").await?;
     let addition = Completion {
         request_id: "existing-output-transform".into(),
@@ -1662,26 +1757,26 @@ async fn main() -> Result<(), Error> {
         }],
         ..blend("existing-output-transform", aged)
     };
-    let other_import = {
-        let pe = pe.clone();
-        let scope = admin.clone();
-        let request = addition.clone();
-        let order_id = order.id;
-        tokio::spawn(async move {
-            pe.complete_operation(&scope, 1, order_id, Source::Import, &request)
-                .await
-        })
+    let (left, right) = {
+        let attempt = || {
+            let owner = pe.clone();
+            let scope = admin.clone();
+            let request = addition.clone();
+            let order_id = order.id;
+            move |mut db| async move {
+                owner
+                    .complete_operation(&mut db, &scope, 1, order_id, Source::Import, &request)
+                    .await
+            }
+        };
+        bilibi_walkthrough_fixture::race(&pool, attempt(), attempt()).await?
     };
-    let (left, right) = tokio::join!(
-        other_import,
-        pe.complete_operation(&admin, 1, order.id, Source::Import, &addition),
-    );
-    let (added, retried) = (left??, right?);
+    let (added, retried) = (left?, right?);
     let addition_posting = inventory
-        .get_transaction(&manager, 1, added.inventory_transaction_id)
+        .get_transaction(db, &manager, 1, added.inventory_transaction_id)
         .await?;
     let positions = inventory
-        .get_identity_positions(&manager, 1, output_lot)
+        .get_identity_positions(db, &manager, 1, output_lot)
         .await?;
     verify(
         "concurrent import corrections add to the existing lot exactly once",
@@ -1689,12 +1784,14 @@ async fn main() -> Result<(), Error> {
             && positions.len() == 1
             && positions[0].quantity == "3.000000000000"
             && count("factory_inventory_identities").await? == identities_before
-            && inventory.get_identity(&manager, 1, output_lot).await? == original_identity
+            && inventory.get_identity(db, &manager, 1, output_lot).await? == original_identity
             && addition_posting.kind == "transform"
             && identity(&addition_posting, 1) == output_lot
             && addition_posting.genealogy.len() == 1,
     )?;
-    let trace = inventory.trace_backward(&manager, 1, output_lot).await?;
+    let trace = inventory
+        .trace_backward(db, &manager, 1, output_lot)
+        .await?;
     verify(
         "the existing lot traces the additional transform input",
         trace.links.iter().any(|link| {
@@ -1714,17 +1811,17 @@ async fn main() -> Result<(), Error> {
         ..addition.clone()
     };
     let output_run = pe
-        .complete_operation(&admin, 1, order.id, Source::Import, &output_only)
+        .complete_operation(db, &admin, 1, order.id, Source::Import, &output_only)
         .await?;
     verify(
         "an output-only import also adds to the existing lot",
         inventory
-            .get_identity_positions(&manager, 1, output_lot)
+            .get_identity_positions(db, &manager, 1, output_lot)
             .await?[0]
             .quantity
             == "6.000000000000"
             && inventory
-                .get_transaction(&manager, 1, output_run.inventory_transaction_id)
+                .get_transaction(db, &manager, 1, output_run.inventory_transaction_id)
                 .await?
                 .kind
                 == "output",
@@ -1795,14 +1892,14 @@ async fn main() -> Result<(), Error> {
     ] {
         refusal(
             label,
-            pe.complete_operation(&admin, 1, order.id, Source::Import, &request)
+            pe.complete_operation(db, &admin, 1, order.id, Source::Import, &request)
                 .await,
             expected,
         )?;
     }
     refusal(
         "reuse still requires import authorization on replay",
-        pe.complete_operation(&manager, 1, order.id, Source::Import, &addition)
+        pe.complete_operation(db, &manager, 1, order.id, Source::Import, &addition)
             .await,
         "Import not authorized",
     )?;
@@ -1821,6 +1918,7 @@ async fn main() -> Result<(), Error> {
     refusal(
         "an execution failure rolls back an addition to an existing lot",
         pe.complete_operation(
+            db,
             &admin,
             1,
             order.id,
@@ -1839,7 +1937,7 @@ async fn main() -> Result<(), Error> {
     verify(
         "rollback retains the lot balance and all earlier audit history",
         inventory
-            .get_identity_positions(&manager, 1, output_lot)
+            .get_identity_positions(db, &manager, 1, output_lot)
             .await?[0]
             .quantity
             == "6.000000000000"
@@ -1868,7 +1966,7 @@ async fn main() -> Result<(), Error> {
     ] {
         refusal(
             label,
-            pe.complete_operation(&manager, 1, order.id, Source::Live, &request)
+            pe.complete_operation(db, &manager, 1, order.id, Source::Live, &request)
                 .await,
             "Invalid identity",
         )?;
@@ -1876,7 +1974,7 @@ async fn main() -> Result<(), Error> {
     verify(
         "refused live reuse leaves the lot balance unchanged",
         inventory
-            .get_identity_positions(&manager, 1, output_lot)
+            .get_identity_positions(db, &manager, 1, output_lot)
             .await?[0]
             .quantity
             == "6.000000000000",
@@ -1901,6 +1999,7 @@ async fn main() -> Result<(), Error> {
     };
     let held_origin = pe
         .complete_operation(
+            db,
             &admin,
             1,
             order.id,
@@ -1910,11 +2009,12 @@ async fn main() -> Result<(), Error> {
         .await?;
     let held_added = identity(
         &inventory
-            .get_transaction(&manager, 1, held_origin.inventory_transaction_id)
+            .get_transaction(db, &manager, 1, held_origin.inventory_transaction_id)
             .await?,
         0,
     );
     pe.complete_operation(
+        db,
         &admin,
         1,
         order.id,
@@ -1923,6 +2023,7 @@ async fn main() -> Result<(), Error> {
     )
     .await?;
     pe.complete_operation(
+        db,
         &manager,
         1,
         order.id,
@@ -1933,12 +2034,13 @@ async fn main() -> Result<(), Error> {
     verify(
         "a lot whose additions are all past the hold is drawn without an override",
         inventory
-            .get_identity_positions(&manager, 1, held_added)
+            .get_identity_positions(db, &manager, 1, held_added)
             .await?[0]
             .quantity
             == "15.000000000000",
     )?;
     pe.complete_operation(
+        db,
         &admin,
         1,
         order.id,
@@ -1953,6 +2055,7 @@ async fn main() -> Result<(), Error> {
     refusal(
         "an addition inside the hold window holds the whole lot again",
         pe.complete_operation(
+            db,
             &manager,
             1,
             order.id,
@@ -1970,8 +2073,9 @@ async fn main() -> Result<(), Error> {
     )?;
     drop(client);
     // The import caller holds the only pool slot during each connection check.
-    app.db.resize(1);
+    app.pool.resize(1);
     import_reads::run(
+        db,
         &app,
         &admin,
         &manager,

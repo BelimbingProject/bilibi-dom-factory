@@ -42,7 +42,6 @@ const ROWS: Option<i64> = Some(500);
 /// The module's page adapter; every field is shared by mounted states.
 #[derive(Clone)]
 pub(crate) struct Pages {
-    pub(crate) db: Db,
     pub(crate) inventory: Arc<Inventory>,
 }
 
@@ -68,19 +67,19 @@ impl<'a> Ctx<'a> {
         &self.pages.inventory
     }
 
-    async fn can(&self, capability: &str) -> Result<bool> {
-        let client = self.pages.db.get().await?;
+    async fn can(&self, db: &Db, capability: &str) -> Result<bool> {
+        let client = db.get().await?;
         Ok(bilibi_authz::decide(&**client, self.scope, capability)
             .await?
             .allowed)
     }
 
-    async fn can_view(&self) -> Result<bool> {
-        self.can(CONFIGURATION_VIEW).await
+    async fn can_view(&self, db: &bilibi_database::Db) -> Result<bool> {
+        self.can(db, CONFIGURATION_VIEW).await
     }
 
-    async fn can_manage(&self) -> Result<bool> {
-        self.can(CONFIGURATION_MANAGE).await
+    async fn can_manage(&self, db: &bilibi_database::Db) -> Result<bool> {
+        self.can(db, CONFIGURATION_MANAGE).await
     }
 }
 
@@ -365,46 +364,53 @@ enum Screen {
 }
 
 impl Screen {
-    async fn open(operation: &str, ctx: &Ctx<'_>) -> Result<Self> {
+    async fn open(db: &bilibi_database::Db, operation: &str, ctx: &Ctx<'_>) -> Result<Self> {
         Ok(match operation {
-            "units" => Self::Units(units::Units::open(ctx).await?),
+            "units" => Self::Units(units::Units::open(db, ctx).await?),
             "material_types" => {
-                Self::MaterialTypes(material_types::MaterialTypes::open(ctx).await?)
+                Self::MaterialTypes(material_types::MaterialTypes::open(db, ctx).await?)
             }
-            "materials" => Self::Materials(materials::Materials::open(ctx).await?),
-            "conversions" => Self::Conversions(conversions::Conversions::open(ctx).await?),
-            "item_settings" => Self::ItemSettings(item_settings::ItemSettings::open(ctx).await?),
+            "materials" => Self::Materials(materials::Materials::open(db, ctx).await?),
+            "conversions" => Self::Conversions(conversions::Conversions::open(db, ctx).await?),
+            "item_settings" => {
+                Self::ItemSettings(item_settings::ItemSettings::open(db, ctx).await?)
+            }
             _ => return Err(Error::NotFound),
         })
     }
 
-    async fn refresh(&mut self, ctx: &Ctx<'_>) -> Result<()> {
+    async fn refresh(&mut self, db: &bilibi_database::Db, ctx: &Ctx<'_>) -> Result<()> {
         match self {
-            Self::Units(page) => page.load(ctx).await,
-            Self::MaterialTypes(page) => page.load(ctx).await,
-            Self::Materials(page) => page.load(ctx).await,
-            Self::Conversions(page) => page.refresh(ctx).await,
-            Self::ItemSettings(page) => page.load(ctx).await,
+            Self::Units(page) => page.load(db, ctx).await,
+            Self::MaterialTypes(page) => page.load(db, ctx).await,
+            Self::Materials(page) => page.load(db, ctx).await,
+            Self::Conversions(page) => page.refresh(db, ctx).await,
+            Self::ItemSettings(page) => page.load(db, ctx).await,
         }
     }
 
-    async fn event(&mut self, ctx: &Ctx<'_>, value: &Value) -> Result<()> {
+    async fn event(
+        &mut self,
+        db: &mut bilibi_database::Db,
+        ctx: &Ctx<'_>,
+        value: &Value,
+    ) -> Result<()> {
         match self {
-            Self::Units(page) => page.event(ctx, value).await,
-            Self::MaterialTypes(page) => page.event(ctx, value).await,
-            Self::Materials(page) => page.event(ctx, value).await,
-            Self::Conversions(page) => page.event(ctx, value).await,
-            Self::ItemSettings(page) => page.event(ctx, value).await,
+            Self::Units(page) => page.event(db, ctx, value).await,
+            Self::MaterialTypes(page) => page.event(db, ctx, value).await,
+            Self::Materials(page) => page.event(db, ctx, value).await,
+            Self::Conversions(page) => page.event(db, ctx, value).await,
+            Self::ItemSettings(page) => page.event(db, ctx, value).await,
         }
     }
 
-    async fn render(&self, ctx: &Ctx<'_>) -> Result<String> {
+    async fn render(&self, db: &bilibi_database::Db, ctx: &Ctx<'_>) -> Result<String> {
         match self {
-            Self::Units(page) => page.render(ctx).await,
-            Self::MaterialTypes(page) => page.render(ctx).await,
-            Self::Materials(page) => page.render(ctx).await,
-            Self::Conversions(page) => page.render(ctx).await,
-            Self::ItemSettings(page) => page.render(ctx).await,
+            Self::Units(page) => page.render(db, ctx).await,
+            Self::MaterialTypes(page) => page.render(db, ctx).await,
+            Self::Materials(page) => page.render(db, ctx).await,
+            Self::Conversions(page) => page.render(db, ctx).await,
+            Self::ItemSettings(page) => page.render(db, ctx).await,
         }
     }
 }
@@ -419,12 +425,12 @@ impl LiveState<Scope, Error> for Mounted {
         Box::pin(async move {
             let ctx = Ctx::new(&self.pages, request.scope);
             match request.input {
-                LiveInput::Refresh => self.screen.refresh(&ctx).await?,
+                LiveInput::Refresh => self.screen.refresh(request.db, &ctx).await?,
                 LiveInput::Params(_) => {}
-                LiveInput::Event(value) => self.screen.event(&ctx, value).await?,
+                LiveInput::Event(value) => self.screen.event(request.db, &ctx, value).await?,
             }
             Ok(LiveBody {
-                html: self.screen.render(&ctx).await?,
+                html: self.screen.render(request.db, &ctx).await?,
                 ..LiveBody::default()
             })
         })
@@ -447,9 +453,9 @@ impl Page<Scope, Error> for Pages {
         Box::pin(async move {
             let scope = request.scope.ok_or(Error::Unauthorized)?;
             let ctx = Ctx::new(self, scope);
-            let screen = Screen::open(request.operation, &ctx).await?;
+            let screen = Screen::open(request.db, request.operation, &ctx).await?;
             Ok(PageBody {
-                html: screen.render(&ctx).await?,
+                html: screen.render(request.db, &ctx).await?,
                 live: true,
                 title: None,
             })
@@ -460,7 +466,7 @@ impl Page<Scope, Error> for Pages {
         Box::pin(async move {
             let scope = request.scope.ok_or(Error::Unauthorized)?;
             let ctx = Ctx::new(self, scope);
-            let screen = Screen::open(request.operation, &ctx).await?;
+            let screen = Screen::open(request.db, request.operation, &ctx).await?;
             let state: Box<dyn LiveState<Scope, Error>> = Box::new(Mounted {
                 pages: self.clone(),
                 screen,

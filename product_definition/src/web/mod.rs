@@ -9,7 +9,7 @@ mod shared;
 mod types;
 
 use crate::ProductDefinition;
-use bilibi_database::{Db, Error, Result};
+use bilibi_database::{Error, Result};
 use bilibi_factory_inventory::Inventory;
 use bilibi_tenancy::Scope;
 use bilibi_ui::page::{
@@ -21,7 +21,6 @@ use std::sync::Arc;
 /// The page adapter; every field is shared by the mounted screens.
 #[derive(Clone)]
 pub(crate) struct Pages {
-    pub(crate) db: Db,
     pub(crate) definitions: Arc<ProductDefinition>,
     pub(crate) inventory: Arc<Inventory>,
 }
@@ -51,19 +50,24 @@ impl Screen {
         }
     }
 
-    async fn refresh(&mut self, scope: &Scope) -> Result<()> {
+    async fn refresh(&mut self, db: &bilibi_database::Db, scope: &Scope) -> Result<()> {
         match self {
-            Self::Types(screen) => screen.refresh(scope).await,
-            Self::Resources(screen) => screen.refresh(scope).await,
-            Self::Product(screen) => screen.refresh(scope).await,
+            Self::Types(screen) => screen.refresh(db, scope).await,
+            Self::Resources(screen) => screen.refresh(db, scope).await,
+            Self::Product(screen) => screen.refresh(db, scope).await,
         }
     }
 
-    async fn event(&mut self, scope: &Scope, payload: &serde_json::Value) -> Result<()> {
+    async fn event(
+        &mut self,
+        db: &mut bilibi_database::Db,
+        scope: &Scope,
+        payload: &serde_json::Value,
+    ) -> Result<()> {
         match self {
-            Self::Types(screen) => screen.event(scope, payload).await,
-            Self::Resources(screen) => screen.event(scope, payload).await,
-            Self::Product(screen) => screen.event(scope, payload).await,
+            Self::Types(screen) => screen.event(db, scope, payload).await,
+            Self::Resources(screen) => screen.event(db, scope, payload).await,
+            Self::Product(screen) => screen.event(db, scope, payload).await,
         }
     }
 
@@ -90,7 +94,7 @@ impl Page<Scope, Error> for Pages {
         Box::pin(async move {
             let scope = request.scope.ok_or(Error::Unauthorized)?;
             let mut screen = Screen::open(self, &request)?;
-            screen.refresh(scope).await?;
+            screen.refresh(request.db, scope).await?;
             Ok(PageBody {
                 html: screen.view()?,
                 live: true,
@@ -114,8 +118,12 @@ impl LiveState<Scope, Error> for Live {
     fn update<'a>(&'a mut self, request: LiveRequest<'a, Scope>) -> LiveFuture<'a, Error> {
         Box::pin(async move {
             match request.input {
-                LiveInput::Refresh | LiveInput::Params(_) => self.0.refresh(request.scope).await?,
-                LiveInput::Event(payload) => self.0.event(request.scope, payload).await?,
+                LiveInput::Refresh | LiveInput::Params(_) => {
+                    self.0.refresh(request.db, request.scope).await?
+                }
+                LiveInput::Event(payload) => {
+                    self.0.event(request.db, request.scope, payload).await?
+                }
             }
             Ok(LiveBody {
                 html: self.0.view()?,

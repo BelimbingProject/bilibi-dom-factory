@@ -79,7 +79,6 @@ fn limit(requested: Option<i64>) -> Result<i64> {
 }
 
 pub struct Inventory {
-    db: Db,
     mutations: Arc<MutationBoundary>,
     settings: Arc<Settings>,
     /// The production posting authorities contributed at link time.
@@ -90,19 +89,19 @@ type Result<T> = std::result::Result<T, Error>;
 
 /// A pooled connection for a read, as `&tokio_postgres::Client`.
 macro_rules! connection {
-    ($self:ident, $name:ident) => {
-        let $name = $self.db.get().await.map_err(bilibi_database::Error::from)?;
-        let $name: &tokio_postgres::Client = &$name;
+    ($db:ident, $name:ident) => {
+        let $name = $db.get().await.map_err(bilibi_database::Error::from)?;
+        let $name: &tokio_postgres::Client = $name;
     };
 }
 /// An audited write: one `MutationBoundary` transaction around `$write`,
 /// committed only when it saved.
 macro_rules! audited {
-    ($self:ident, $scope:ident, $action:literal, |$tx:ident| $write:expr) => {{
-        let mut client = $self.db.get().await.map_err(bilibi_database::Error::from)?;
+    ($self:ident, $db:ident, $scope:ident, $action:literal, |$tx:ident| $write:expr) => {{
+        let client = $db.get_mut().await.map_err(bilibi_database::Error::from)?;
         let mut $tx = $self
             .mutations
-            .begin(&mut client, $scope.mutation_context($action))
+            .begin(client, $scope.mutation_context($action))
             .await?;
         let saved = $write;
         match saved {
@@ -123,6 +122,7 @@ impl Inventory {
     /// registered when present.
     async fn post(
         &self,
+        db: &mut Db,
         scope: &Scope,
         company_id: i64,
         kind: TransactionKind,
@@ -141,10 +141,10 @@ impl Inventory {
             (TransactionKind::Correction, true) => "factory.inventory.record_production_correction",
             (TransactionKind::Transform, _) => "factory.inventory.record_transform",
         };
-        let mut client = self.db.get().await.map_err(bilibi_database::Error::from)?;
+        let client = db.get_mut().await.map_err(bilibi_database::Error::from)?;
         let mut tx = self
             .mutations
-            .begin(&mut client, scope.mutation_context(action))
+            .begin(client, scope.mutation_context(action))
             .await?;
         match ledger::post(&mut tx, scope, company_id, kind, request, authority, None).await {
             Ok(saved) => {
@@ -282,24 +282,40 @@ impl Inventory {
     /// line may create a lot or unit identity (`identity`).
     pub async fn record_receipt(
         &self,
+        db: &mut bilibi_database::Db,
         scope: &Scope,
         company_id: i64,
         request: &PostingRequest,
     ) -> Result<MaterialTransaction> {
-        self.post(scope, company_id, TransactionKind::Receipt, request, None)
-            .await
+        self.post(
+            db,
+            scope,
+            company_id,
+            TransactionKind::Receipt,
+            request,
+            None,
+        )
+        .await
     }
 
     /// Moves stock between distinct locations, preserving its recorded basis
     /// and any identity a line cites.
     pub async fn record_transfer(
         &self,
+        db: &mut bilibi_database::Db,
         scope: &Scope,
         company_id: i64,
         request: &PostingRequest,
     ) -> Result<MaterialTransaction> {
-        self.post(scope, company_id, TransactionKind::Transfer, request, None)
-            .await
+        self.post(
+            db,
+            scope,
+            company_id,
+            TransactionKind::Transfer,
+            request,
+            None,
+        )
+        .await
     }
 
     /// Draws stock under locks; concurrent requests cannot spend it twice.
@@ -307,11 +323,13 @@ impl Inventory {
     /// [`Inventory::record_production_consumption`].
     pub async fn record_consumption(
         &self,
+        db: &mut bilibi_database::Db,
         scope: &Scope,
         company_id: i64,
         request: &PostingRequest,
     ) -> Result<MaterialTransaction> {
         self.post(
+            db,
             scope,
             company_id,
             TransactionKind::Consumption,
@@ -325,6 +343,7 @@ impl Inventory {
     /// registered `authority`.
     pub async fn record_production_consumption(
         &self,
+        db: &mut bilibi_database::Db,
         scope: &Scope,
         company_id: i64,
         request: &PostingRequest,
@@ -332,6 +351,7 @@ impl Inventory {
     ) -> Result<MaterialTransaction> {
         let authority = self.registered(authority)?;
         self.post(
+            db,
             scope,
             company_id,
             TransactionKind::Consumption,
@@ -345,6 +365,7 @@ impl Inventory {
     /// line may create a lot or unit identity.
     pub async fn record_output(
         &self,
+        db: &mut bilibi_database::Db,
         scope: &Scope,
         company_id: i64,
         request: &PostingRequest,
@@ -352,6 +373,7 @@ impl Inventory {
     ) -> Result<MaterialTransaction> {
         let authority = self.registered(authority)?;
         self.post(
+            db,
             scope,
             company_id,
             TransactionKind::Output,
@@ -367,11 +389,13 @@ impl Inventory {
     /// [`Inventory::record_production_correction`].
     pub async fn record_correction(
         &self,
+        db: &mut bilibi_database::Db,
         scope: &Scope,
         company_id: i64,
         request: &PostingRequest,
     ) -> Result<MaterialTransaction> {
         self.post(
+            db,
             scope,
             company_id,
             TransactionKind::Correction,
@@ -385,6 +409,7 @@ impl Inventory {
     /// posting authority, posted by a registered `authority`.
     pub async fn record_production_correction(
         &self,
+        db: &mut bilibi_database::Db,
         scope: &Scope,
         company_id: i64,
         request: &PostingRequest,
@@ -392,6 +417,7 @@ impl Inventory {
     ) -> Result<MaterialTransaction> {
         let authority = self.registered(authority)?;
         self.post(
+            db,
             scope,
             company_id,
             TransactionKind::Correction,
@@ -409,6 +435,7 @@ impl Inventory {
     /// and evidence no difference uses is `No variance`.
     pub async fn record_transform(
         &self,
+        db: &mut bilibi_database::Db,
         scope: &Scope,
         company_id: i64,
         request: &PostingRequest,
@@ -416,6 +443,7 @@ impl Inventory {
     ) -> Result<MaterialTransaction> {
         let authority = self.registered(authority)?;
         self.post(
+            db,
             scope,
             company_id,
             TransactionKind::Transform,
@@ -428,12 +456,14 @@ impl Inventory {
     /// One lot or unit identity inside the company.
     pub async fn get_identity(
         &self,
+        db: &Db,
         scope: &Scope,
         company_id: i64,
         identity_id: i64,
     ) -> Result<Identity> {
-        connection!(self, client);
-        genealogy::get(client, scope, company_id, identity_id).await
+        connection!(db, client);
+        self.get_identity_on(client, scope, company_id, identity_id)
+            .await
     }
 
     /// Reads an identity on a sibling's mutation connection, retaining scope
@@ -466,30 +496,37 @@ impl Inventory {
     /// remains in stock.
     pub async fn get_identity_positions(
         &self,
+        db: &Db,
         scope: &Scope,
         company_id: i64,
         identity_id: i64,
     ) -> Result<Vec<IdentityPosition>> {
-        connection!(self, client);
+        connection!(db, client);
+        self.get_identity_positions_on(client, scope, company_id, identity_id)
+            .await
+    }
+
+    async fn get_identity_positions_on(
+        &self,
+        client: &tokio_postgres::Client,
+        scope: &Scope,
+        company_id: i64,
+        identity_id: i64,
+    ) -> Result<Vec<IdentityPosition>> {
         genealogy::positions(client, scope, company_id, identity_id).await
     }
 
     /// Follows transform links from an output toward its source receipts.
     pub async fn trace_backward(
         &self,
+        db: &Db,
         scope: &Scope,
         company_id: i64,
         identity_id: i64,
     ) -> Result<Trace> {
-        connection!(self, client);
-        genealogy::trace(
-            client,
-            scope,
-            company_id,
-            identity_id,
-            genealogy::Direction::Backward,
-        )
-        .await
+        connection!(db, client);
+        self.trace_backward_on(client, scope, company_id, identity_id)
+            .await
     }
 
     /// Backward trace on the caller's connection, with ordinary read authorization.
@@ -513,11 +550,23 @@ impl Inventory {
     /// Follows transform links from a receipt toward descendant outputs.
     pub async fn trace_forward(
         &self,
+        db: &Db,
         scope: &Scope,
         company_id: i64,
         identity_id: i64,
     ) -> Result<Trace> {
-        connection!(self, client);
+        connection!(db, client);
+        self.trace_forward_on(client, scope, company_id, identity_id)
+            .await
+    }
+
+    async fn trace_forward_on(
+        &self,
+        client: &tokio_postgres::Client,
+        scope: &Scope,
+        company_id: i64,
+        identity_id: i64,
+    ) -> Result<Trace> {
         genealogy::trace(
             client,
             scope,
@@ -532,11 +581,23 @@ impl Inventory {
     /// including consumption that created no link.
     pub async fn list_identity_draws(
         &self,
+        db: &Db,
         scope: &Scope,
         company_id: i64,
         identity_id: i64,
     ) -> Result<Vec<MaterialTransaction>> {
-        connection!(self, client);
+        connection!(db, client);
+        self.list_identity_draws_on(client, scope, company_id, identity_id)
+            .await
+    }
+
+    async fn list_identity_draws_on(
+        &self,
+        client: &tokio_postgres::Client,
+        scope: &Scope,
+        company_id: i64,
+        identity_id: i64,
+    ) -> Result<Vec<MaterialTransaction>> {
         genealogy::draws(client, scope, company_id, identity_id).await
     }
 
@@ -544,11 +605,23 @@ impl Inventory {
     /// corrections, in ID order.
     pub async fn list_corrections(
         &self,
+        db: &Db,
         scope: &Scope,
         company_id: i64,
         transaction_id: i64,
     ) -> Result<Vec<MaterialTransaction>> {
-        connection!(self, client);
+        connection!(db, client);
+        self.list_corrections_on(client, scope, company_id, transaction_id)
+            .await
+    }
+
+    async fn list_corrections_on(
+        &self,
+        client: &tokio_postgres::Client,
+        scope: &Scope,
+        company_id: i64,
+        transaction_id: i64,
+    ) -> Result<Vec<MaterialTransaction>> {
         ledger::corrections(client, scope, company_id, transaction_id).await
     }
 
@@ -556,22 +629,36 @@ impl Inventory {
     /// unit and across units; see [`Balance`].
     pub async fn get_transaction_balance(
         &self,
+        db: &Db,
         scope: &Scope,
         company_id: i64,
         transaction_id: i64,
     ) -> Result<Balance> {
-        connection!(self, client);
+        connection!(db, client);
+        self.get_transaction_balance_on(client, scope, company_id, transaction_id)
+            .await
+    }
+
+    async fn get_transaction_balance_on(
+        &self,
+        client: &tokio_postgres::Client,
+        scope: &Scope,
+        company_id: i64,
+        transaction_id: i64,
+    ) -> Result<Balance> {
         balance::read(client, scope, company_id, transaction_id).await
     }
 
     pub async fn get_transaction(
         &self,
+        db: &Db,
         scope: &Scope,
         company_id: i64,
         transaction_id: i64,
     ) -> Result<MaterialTransaction> {
-        connection!(self, client);
-        ledger::get(client, scope, company_id, transaction_id).await
+        connection!(db, client);
+        self.get_transaction_on(client, scope, company_id, transaction_id)
+            .await
     }
 
     /// Reads immutable posting evidence on a sibling's mutation connection,
@@ -589,23 +676,49 @@ impl Inventory {
     /// Most recent IDs first, optionally containing one item (100, at most 500).
     pub async fn list_transactions(
         &self,
+        db: &Db,
         scope: &Scope,
         company_id: i64,
         item_id: Option<i64>,
         limit: Option<i64>,
     ) -> Result<Vec<MaterialTransaction>> {
-        connection!(self, client);
+        connection!(db, client);
+        self.list_transactions_on(client, scope, company_id, item_id, limit)
+            .await
+    }
+
+    async fn list_transactions_on(
+        &self,
+        client: &tokio_postgres::Client,
+        scope: &Scope,
+        company_id: i64,
+        item_id: Option<i64>,
+        limit: Option<i64>,
+    ) -> Result<Vec<MaterialTransaction>> {
         ledger::list(client, scope, company_id, item_id, limit).await
     }
 
     pub async fn get_stock_position(
         &self,
+        db: &Db,
         scope: &Scope,
         company_id: i64,
         item_id: i64,
         location_id: i64,
     ) -> Result<StockPosition> {
-        connection!(self, client);
+        connection!(db, client);
+        self.get_stock_position_on(client, scope, company_id, item_id, location_id)
+            .await
+    }
+
+    async fn get_stock_position_on(
+        &self,
+        client: &tokio_postgres::Client,
+        scope: &Scope,
+        company_id: i64,
+        item_id: i64,
+        location_id: i64,
+    ) -> Result<StockPosition> {
         ledger::position(client, scope, company_id, item_id, location_id).await
     }
 
@@ -659,18 +772,24 @@ impl Inventory {
     }
 
     /// The company's item settings: its own overrides, else its tenant's.
-    pub async fn item_settings(&self, scope: &Scope, company_id: i64) -> Result<ItemSettings> {
-        connection!(self, client);
+    pub async fn item_settings(
+        &self,
+        db: &Db,
+        scope: &Scope,
+        company_id: i64,
+    ) -> Result<ItemSettings> {
+        connection!(db, client);
         settings::read(client, &self.settings, scope, company_id).await
     }
 
     /// The company's own overrides; a field the company inherits is `None`.
     pub async fn item_setting_overrides(
         &self,
+        db: &Db,
         scope: &Scope,
         company_id: i64,
     ) -> Result<ItemSettings> {
-        connection!(self, client);
+        connection!(db, client);
         settings::overrides(client, &self.settings, scope, company_id).await
     }
 
@@ -678,12 +797,14 @@ impl Inventory {
     /// write. `None` removes an override.
     pub async fn configure_item_settings(
         &self,
+        db: &mut Db,
         scope: &Scope,
         company_id: i64,
         new: &ItemSettings,
     ) -> Result<ItemSettings> {
         audited!(
             self,
+            db,
             scope,
             "factory.inventory.configure_item_settings",
             |tx| { settings::configure(&mut tx, &self.settings, scope, company_id, new).await }
@@ -694,21 +815,34 @@ impl Inventory {
     /// maximum 500).
     pub async fn list_units(
         &self,
+        db: &Db,
         scope: &Scope,
         company_id: i64,
         limit: Option<i64>,
     ) -> Result<Vec<Unit>> {
-        connection!(self, client);
+        connection!(db, client);
         units::list(client, scope, company_id, limit).await
     }
 
-    pub async fn get_unit(&self, scope: &Scope, company_id: i64, unit_id: i64) -> Result<Unit> {
-        connection!(self, client);
+    pub async fn get_unit(
+        &self,
+        db: &Db,
+        scope: &Scope,
+        company_id: i64,
+        unit_id: i64,
+    ) -> Result<Unit> {
+        connection!(db, client);
         units::get(client, scope, company_id, unit_id).await
     }
 
-    pub async fn create_unit(&self, scope: &Scope, company_id: i64, new: &NewUnit) -> Result<Unit> {
-        audited!(self, scope, "factory.inventory.create_unit", |tx| {
+    pub async fn create_unit(
+        &self,
+        db: &mut Db,
+        scope: &Scope,
+        company_id: i64,
+        new: &NewUnit,
+    ) -> Result<Unit> {
+        audited!(self, db, scope, "factory.inventory.create_unit", |tx| {
             units::create(&mut tx, scope, company_id, new).await
         })
     }
@@ -716,19 +850,26 @@ impl Inventory {
     /// Renames a unit. Its code stays stable in conversion and posting history.
     pub async fn rename_unit(
         &self,
+        db: &mut Db,
         scope: &Scope,
         company_id: i64,
         unit_id: i64,
         name: &str,
     ) -> Result<Unit> {
-        audited!(self, scope, "factory.inventory.rename_unit", |tx| {
+        audited!(self, db, scope, "factory.inventory.rename_unit", |tx| {
             units::rename(&mut tx, scope, company_id, unit_id, name).await
         })
     }
 
     /// Retires a unit while preserving its id in conversions and postings.
-    pub async fn retire_unit(&self, scope: &Scope, company_id: i64, unit_id: i64) -> Result<Unit> {
-        audited!(self, scope, "factory.inventory.retire_unit", |tx| {
+    pub async fn retire_unit(
+        &self,
+        db: &mut Db,
+        scope: &Scope,
+        company_id: i64,
+        unit_id: i64,
+    ) -> Result<Unit> {
+        audited!(self, db, scope, "factory.inventory.retire_unit", |tx| {
             units::retire(&mut tx, scope, company_id, unit_id).await
         })
     }
@@ -737,31 +878,56 @@ impl Inventory {
     /// (default 100, maximum 500).
     pub async fn list_locations(
         &self,
+        db: &Db,
         scope: &Scope,
         company_id: i64,
         limit: Option<i64>,
     ) -> Result<Vec<Location>> {
-        connection!(self, client);
+        connection!(db, client);
+        self.list_locations_on(client, scope, company_id, limit)
+            .await
+    }
+
+    async fn list_locations_on(
+        &self,
+        client: &tokio_postgres::Client,
+        scope: &Scope,
+        company_id: i64,
+        limit: Option<i64>,
+    ) -> Result<Vec<Location>> {
         locations::list(client, scope, company_id, limit).await
     }
 
     pub async fn get_location(
         &self,
+        db: &Db,
         scope: &Scope,
         company_id: i64,
         location_id: i64,
     ) -> Result<Location> {
-        connection!(self, client);
+        connection!(db, client);
+        self.get_location_on(client, scope, company_id, location_id)
+            .await
+    }
+
+    async fn get_location_on(
+        &self,
+        client: &tokio_postgres::Client,
+        scope: &Scope,
+        company_id: i64,
+        location_id: i64,
+    ) -> Result<Location> {
         locations::get(client, scope, company_id, location_id).await
     }
 
     pub async fn create_location(
         &self,
+        db: &mut Db,
         scope: &Scope,
         company_id: i64,
         new: &NewLocation,
     ) -> Result<Location> {
-        audited!(self, scope, "factory.inventory.create_location", |tx| {
+        audited!(self, db, scope, "factory.inventory.create_location", |tx| {
             locations::create(&mut tx, scope, company_id, new).await
         })
     }
@@ -769,30 +935,49 @@ impl Inventory {
     /// most `limit` (default 100, maximum 500).
     pub async fn list_items(
         &self,
+        db: &Db,
         scope: &Scope,
         company_id: i64,
         status: Option<&str>,
         limit: Option<i64>,
     ) -> Result<Vec<Item>> {
-        connection!(self, client);
+        connection!(db, client);
         items::list(client, scope, company_id, status, limit).await
     }
 
-    pub async fn get_item(&self, scope: &Scope, company_id: i64, item_id: i64) -> Result<Item> {
-        connection!(self, client);
+    pub async fn get_item(
+        &self,
+        db: &Db,
+        scope: &Scope,
+        company_id: i64,
+        item_id: i64,
+    ) -> Result<Item> {
+        connection!(db, client);
         items::get(client, scope, company_id, item_id).await
     }
 
     /// Reads an item by SKU. SKUs are stored upper-case, so the lookup is too.
-    pub async fn get_item_by_sku(&self, scope: &Scope, company_id: i64, sku: &str) -> Result<Item> {
-        connection!(self, client);
+    pub async fn get_item_by_sku(
+        &self,
+        db: &Db,
+        scope: &Scope,
+        company_id: i64,
+        sku: &str,
+    ) -> Result<Item> {
+        connection!(db, client);
         items::get_by_sku(client, scope, company_id, sku).await
     }
 
     /// Creates an item master row with Belimbing's create rules and the
     /// company's item settings ([`Inventory::item_settings`]).
-    pub async fn create_item(&self, scope: &Scope, company_id: i64, new: &NewItem) -> Result<Item> {
-        audited!(self, scope, "factory.inventory.create_item", |tx| {
+    pub async fn create_item(
+        &self,
+        db: &mut Db,
+        scope: &Scope,
+        company_id: i64,
+        new: &NewItem,
+    ) -> Result<Item> {
+        audited!(self, db, scope, "factory.inventory.create_item", |tx| {
             items::create(&mut tx, &self.settings, scope, company_id, new).await
         })
     }
@@ -801,12 +986,14 @@ impl Inventory {
     /// changing once a material uses it, so recorded values keep their meaning.
     pub async fn create_material_type(
         &self,
+        db: &mut Db,
         scope: &Scope,
         company_id: i64,
         new: &NewMaterialType,
     ) -> Result<MaterialType> {
         audited!(
             self,
+            db,
             scope,
             "factory.inventory.create_material_type",
             |tx| { material_types::create(&mut tx, scope, company_id, new).await }
@@ -815,11 +1002,12 @@ impl Inventory {
 
     pub async fn get_material_type(
         &self,
+        db: &Db,
         scope: &Scope,
         company_id: i64,
         material_type_id: i64,
     ) -> Result<MaterialType> {
-        connection!(self, client);
+        connection!(db, client);
         material_types::get(client, scope, company_id, material_type_id).await
     }
 
@@ -827,11 +1015,12 @@ impl Inventory {
     /// (default 100, maximum 500).
     pub async fn list_material_types(
         &self,
+        db: &Db,
         scope: &Scope,
         company_id: i64,
         limit: Option<i64>,
     ) -> Result<Vec<MaterialType>> {
-        connection!(self, client);
+        connection!(db, client);
         material_types::list(client, scope, company_id, limit).await
     }
 
@@ -839,6 +1028,7 @@ impl Inventory {
     /// material uses the type; a retired type takes no edit.
     pub async fn update_material_type(
         &self,
+        db: &mut Db,
         scope: &Scope,
         company_id: i64,
         material_type_id: i64,
@@ -846,6 +1036,7 @@ impl Inventory {
     ) -> Result<MaterialType> {
         audited!(
             self,
+            db,
             scope,
             "factory.inventory.update_material_type",
             |tx| {
@@ -857,12 +1048,14 @@ impl Inventory {
     /// Retires a material type without removing historical references.
     pub async fn retire_material_type(
         &self,
+        db: &mut Db,
         scope: &Scope,
         company_id: i64,
         material_type_id: i64,
     ) -> Result<MaterialType> {
         audited!(
             self,
+            db,
             scope,
             "factory.inventory.retire_material_type",
             |tx| { material_types::retire(&mut tx, scope, company_id, material_type_id).await }
@@ -876,28 +1069,37 @@ impl Inventory {
     /// or a value of the wrong type are invalid properties.
     pub async fn register_material(
         &self,
+        db: &mut Db,
         scope: &Scope,
         company_id: i64,
         item_id: i64,
         native_unit_id: i64,
         typing: &MaterialTyping,
     ) -> Result<Material> {
-        audited!(self, scope, "factory.inventory.register_material", |tx| {
-            materials::register(&mut tx, scope, company_id, item_id, native_unit_id, typing).await
-        })
+        audited!(
+            self,
+            db,
+            scope,
+            "factory.inventory.register_material",
+            |tx| {
+                materials::register(&mut tx, scope, company_id, item_id, native_unit_id, typing)
+                    .await
+            }
+        )
     }
 
     /// Creates an item and registers it as a material atomically; needs
     /// `commerce.inventory.item.create` as well.
     pub async fn create_material(
         &self,
+        db: &mut Db,
         scope: &Scope,
         company_id: i64,
         item: &NewItem,
         native_unit_id: i64,
         typing: &MaterialTyping,
     ) -> Result<Material> {
-        audited!(self, scope, "factory.inventory.create_material", |tx| {
+        audited!(self, db, scope, "factory.inventory.create_material", |tx| {
             materials::create(
                 &mut tx,
                 &self.settings,
@@ -913,11 +1115,12 @@ impl Inventory {
 
     pub async fn get_material(
         &self,
+        db: &Db,
         scope: &Scope,
         company_id: i64,
         item_id: i64,
     ) -> Result<Material> {
-        connection!(self, client);
+        connection!(db, client);
         materials::get(client, scope, company_id, item_id).await
     }
 
@@ -925,11 +1128,12 @@ impl Inventory {
     /// maximum 500).
     pub async fn list_materials(
         &self,
+        db: &Db,
         scope: &Scope,
         company_id: i64,
         limit: Option<i64>,
     ) -> Result<Vec<Material>> {
-        connection!(self, client);
+        connection!(db, client);
         materials::list(client, scope, company_id, limit).await
     }
 
@@ -939,13 +1143,14 @@ impl Inventory {
     /// update.
     pub async fn update_material(
         &self,
+        db: &mut Db,
         scope: &Scope,
         company_id: i64,
         item_id: i64,
         item: &ItemUpdate,
         properties: &Map<String, Value>,
     ) -> Result<Material> {
-        audited!(self, scope, "factory.inventory.update_material", |tx| {
+        audited!(self, db, scope, "factory.inventory.update_material", |tx| {
             materials::update(
                 &mut tx,
                 &self.settings,
@@ -962,11 +1167,12 @@ impl Inventory {
     /// Retires a material, preserving its posting history.
     pub async fn retire_material(
         &self,
+        db: &mut Db,
         scope: &Scope,
         company_id: i64,
         item_id: i64,
     ) -> Result<Material> {
-        audited!(self, scope, "factory.inventory.retire_material", |tx| {
+        audited!(self, db, scope, "factory.inventory.retire_material", |tx| {
             materials::retire(&mut tx, scope, company_id, item_id).await
         })
     }
@@ -977,25 +1183,33 @@ impl Inventory {
     /// the new version becomes current.
     pub async fn define_conversion(
         &self,
+        db: &mut Db,
         scope: &Scope,
         company_id: i64,
         item_id: i64,
         unit_id: i64,
         factor: Decimal,
     ) -> Result<Conversion> {
-        audited!(self, scope, "factory.inventory.define_conversion", |tx| {
-            conversions::define(&mut tx, scope, company_id, item_id, unit_id, factor).await
-        })
+        audited!(
+            self,
+            db,
+            scope,
+            "factory.inventory.define_conversion",
+            |tx| {
+                conversions::define(&mut tx, scope, company_id, item_id, unit_id, factor).await
+            }
+        )
     }
 
     /// Every version of an item's conversions, by unit code then version.
     pub async fn list_conversions(
         &self,
+        db: &Db,
         scope: &Scope,
         company_id: i64,
         item_id: i64,
     ) -> Result<Vec<Conversion>> {
-        connection!(self, client);
+        connection!(db, client);
         conversions::list(client, scope, company_id, item_id).await
     }
 
@@ -1016,13 +1230,14 @@ impl Inventory {
     /// `version` names.
     pub async fn get_conversion(
         &self,
+        db: &Db,
         scope: &Scope,
         company_id: i64,
         item_id: i64,
         unit_id: i64,
         version: Option<i32>,
     ) -> Result<Conversion> {
-        connection!(self, client);
+        connection!(db, client);
         conversions::get(client, scope, company_id, item_id, unit_id, version).await
     }
 }
@@ -1057,7 +1272,6 @@ inventory::submit! {
             id: SERVICE,
             factory: |services| {
                 let inventory = Arc::new(Inventory {
-                    db: services.get::<Db>("base/database.pool")?.as_ref().clone(),
                     mutations: services.get("base/database.mutations")?,
                     settings: services.get("base/settings.store")?,
                     // Services.catalog is published after factories, as Settings notes.
@@ -1074,7 +1288,6 @@ inventory::submit! {
             factory: |services| {
                 Ok(Arc::new(bilibi_ui::page::PageService::<Scope, bilibi_database::Error>(
                     Arc::new(web::Pages {
-                        db: services.get::<Db>("base/database.pool")?.as_ref().clone(),
                         inventory: services.get(SERVICE)?,
                     }),
                 )))

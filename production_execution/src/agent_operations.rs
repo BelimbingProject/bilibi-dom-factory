@@ -183,17 +183,18 @@ impl ReadHandler for Read {
     }
     fn call<'a>(
         &'a self,
-        _client: &'a dyn OperationClient,
+        client: &'a dyn OperationClient,
         scope: &'a Scope,
         input: &'a Value,
     ) -> OperationFuture<'a> {
         Box::pin(async move {
             let owner = owner()?;
+            let connection = client.sql_client().await?;
             let company = id(input, "company_id")?;
             let limit = input.get("limit").map(|_| id(input, "limit")).transpose()?;
             let value = match self {
                 Self::Orders => json!(owner
-                    .list_orders(scope, company, limit)
+                    .list_orders_on(connection, scope, company, limit)
                     .await
                     .map_err(refuse)?
                     .iter()
@@ -201,12 +202,12 @@ impl ReadHandler for Read {
                     .collect::<Vec<_>>()),
                 Self::Order => order_json(
                     &owner
-                        .get_order(scope, company, id(input, "order_id")?)
+                        .get_order_on(connection, scope, company, id(input, "order_id")?)
                         .await
                         .map_err(refuse)?,
                 ),
                 Self::Executions => json!(owner
-                    .list_executions(scope, company, id(input, "order_id")?, limit)
+                    .list_executions_on(connection, scope, company, id(input, "order_id")?, limit)
                     .await
                     .map_err(refuse)?
                     .iter()
@@ -214,7 +215,8 @@ impl ReadHandler for Read {
                     .collect::<Vec<_>>()),
                 Self::ExecutionsInRange => {
                     let page = owner
-                        .list_executions_in_range(
+                        .list_executions_in_range_on(
+                            connection,
                             scope,
                             company,
                             time(input, "from")?,
@@ -231,12 +233,12 @@ impl ReadHandler for Read {
                 }
                 Self::Execution => execution_json(
                     &owner
-                        .get_execution(scope, company, id(input, "execution_id")?)
+                        .get_execution_on(connection, scope, company, id(input, "execution_id")?)
                         .await
                         .map_err(refuse)?,
                 ),
                 Self::Overrides => json!(owner
-                    .list_hold_overrides(scope, company, id(input, "execution_id")?)
+                    .list_hold_overrides_on(connection, scope, company, id(input, "execution_id")?)
                     .await
                     .map_err(refuse)?
                     .iter()
@@ -382,18 +384,27 @@ impl WriteHandler for Write {
     fn preview<'a>(
         &'a self,
         _client: &'a dyn OperationClient,
+        _scope: &'a Scope,
+        _input: &'a Value,
+    ) -> OperationFuture<'a> {
+        Box::pin(async { Err(bilibi_agent_api::Error::ChannelNotAllowed) })
+    }
+    fn simulates_preview(&self) -> bool {
+        true
+    }
+    fn preflight_preview<'a>(
+        &'a self,
+        client: &'a dyn OperationClient,
         scope: &'a Scope,
         input: &'a Value,
-    ) -> OperationFuture<'a> {
+    ) -> OperationFuture<'a, ()> {
         Box::pin(async move {
-            let owner = owner()?;
-            let mut client = owner.db.get().await.map_err(bilibi_database::Error::from)?;
             if let Self::Complete = self {
                 let (source, completion) = completion(input)?;
-                owner
+                owner()?
                     .completer
                     .preflight(
-                        &**client,
+                        client.sql_client().await?,
                         scope,
                         id(input, "company_id")?,
                         id(input, "order_id")?,
@@ -403,17 +414,16 @@ impl WriteHandler for Write {
                     .await
                     .map_err(refuse)?;
             }
-            let mut tx = owner
-                .mutations
-                .begin(
-                    &mut client,
-                    scope.mutation_context("factory.production_execution.preview"),
-                )
-                .await?;
-            let result = self.execute(&mut tx, scope, input, true).await;
-            tx.rollback().await?;
-            Ok(result?.into())
+            Ok(())
         })
+    }
+    fn simulate_preview<'a>(
+        &'a self,
+        tx: &'a mut MutationTransaction<'_>,
+        scope: &'a Scope,
+        input: &'a Value,
+    ) -> OperationFuture<'a> {
+        Box::pin(async move { Ok(self.execute(tx, scope, input, true).await?.into()) })
     }
     fn commit<'a>(
         &'a self,

@@ -52,7 +52,7 @@ fn properties(json: &str) -> std::result::Result<Map<String, Value>, crate::Erro
 }
 
 impl Materials {
-    pub(super) async fn open(ctx: &Ctx<'_>) -> Result<Self> {
+    pub(super) async fn open(db: &bilibi_database::Db, ctx: &Ctx<'_>) -> Result<Self> {
         let mut page = Self {
             notice: Notice::default(),
             edit: Edit::Closed,
@@ -73,27 +73,29 @@ impl Materials {
             )
             .map_err(|_| Error::Internal)?,
         };
-        page.load(ctx).await?;
+        page.load(db, ctx).await?;
         Ok(page)
     }
 
-    pub(super) async fn load(&mut self, ctx: &Ctx<'_>) -> Result<()> {
+    pub(super) async fn load(&mut self, db: &bilibi_database::Db, ctx: &Ctx<'_>) -> Result<()> {
         self.materials.clear();
         self.units.clear();
         self.types.clear();
         self.settings = ItemSettings::default();
-        if ctx.can_view().await? {
+        if ctx.can_view(db).await? {
             let inventory = ctx.inventory();
             let loaded = async {
                 Ok::<_, crate::Error>((
                     inventory
-                        .list_materials(ctx.scope, ctx.company, ROWS)
+                        .list_materials(db, ctx.scope, ctx.company, ROWS)
                         .await?,
-                    inventory.list_units(ctx.scope, ctx.company, ROWS).await?,
                     inventory
-                        .list_material_types(ctx.scope, ctx.company, ROWS)
+                        .list_units(db, ctx.scope, ctx.company, ROWS)
                         .await?,
-                    inventory.item_settings(ctx.scope, ctx.company).await?,
+                    inventory
+                        .list_material_types(db, ctx.scope, ctx.company, ROWS)
+                        .await?,
+                    inventory.item_settings(db, ctx.scope, ctx.company).await?,
                 ))
             }
             .await;
@@ -112,7 +114,12 @@ impl Materials {
         Ok(())
     }
 
-    pub(super) async fn event(&mut self, ctx: &Ctx<'_>, value: &Value) -> Result<()> {
+    pub(super) async fn event(
+        &mut self,
+        db: &mut bilibi_database::Db,
+        ctx: &Ctx<'_>,
+        value: &Value,
+    ) -> Result<()> {
         match event(value)? {
             "grid" => grid(&mut self.columns, value)?,
             "clear-flash" => self.notice.flash = None,
@@ -122,7 +129,7 @@ impl Materials {
             }
             "cancel_retire" => self.confirming = None,
             kind @ ("new" | "edit" | "save_material" | "retire" | "retire_confirmed") => {
-                if !ctx.can_manage().await? {
+                if !ctx.can_manage(db).await? {
                     self.confirming = None;
                     self.notice.denied("manage materials");
                     return Ok(());
@@ -133,13 +140,13 @@ impl Materials {
                         self.form = Form::default();
                         self.notice.error = None;
                     }
-                    "edit" => self.start_edit(ctx, value).await?,
-                    "save_material" => self.save(ctx, value).await?,
+                    "edit" => self.start_edit(db, ctx, value).await?,
+                    "save_material" => self.save(db, ctx, value).await?,
                     "retire" => match record_id(value) {
                         Some(id) => self.confirming = Some(id),
                         None => self.notice.say("Material not found."),
                     },
-                    _ => self.retire(ctx).await?,
+                    _ => self.retire(db, ctx).await?,
                 }
             }
             _ => return Err(Error::Invalid),
@@ -147,7 +154,12 @@ impl Materials {
         Ok(())
     }
 
-    async fn start_edit(&mut self, ctx: &Ctx<'_>, value: &Value) -> Result<()> {
+    async fn start_edit(
+        &mut self,
+        db: &bilibi_database::Db,
+        ctx: &Ctx<'_>,
+        value: &Value,
+    ) -> Result<()> {
         let Some(id) = record_id(value) else {
             self.notice.say("Material not found.");
             return Ok(());
@@ -155,8 +167,10 @@ impl Materials {
         let inventory = ctx.inventory();
         let found = async {
             Ok::<_, crate::Error>((
-                inventory.get_material(ctx.scope, ctx.company, id).await?,
-                inventory.get_item(ctx.scope, ctx.company, id).await?,
+                inventory
+                    .get_material(db, ctx.scope, ctx.company, id)
+                    .await?,
+                inventory.get_item(db, ctx.scope, ctx.company, id).await?,
             ))
         }
         .await;
@@ -181,7 +195,12 @@ impl Materials {
         Ok(())
     }
 
-    async fn save(&mut self, ctx: &Ctx<'_>, value: &Value) -> Result<()> {
+    async fn save(
+        &mut self,
+        db: &mut bilibi_database::Db,
+        ctx: &Ctx<'_>,
+        value: &Value,
+    ) -> Result<()> {
         let posted = params::form_values_checked(value, "material", params::FIELD_LIMIT)
             .map_err(bilibi_database::Error::refused)?;
         let get = |key: &str| posted.get(key).cloned().unwrap_or_default();
@@ -220,6 +239,7 @@ impl Materials {
                             };
                             inventory
                                 .create_material(
+                                    db,
                                     ctx.scope,
                                     ctx.company,
                                     &item,
@@ -250,7 +270,7 @@ impl Materials {
                         currency_code: bilibi_ui::params::blank_to_none(Some(&form.currency_code)),
                     };
                     inventory
-                        .update_material(ctx.scope, ctx.company, id, &item, &properties)
+                        .update_material(db, ctx.scope, ctx.company, id, &item, &properties)
                         .await
                 }
                 Err(error) => Err(error),
@@ -259,7 +279,7 @@ impl Materials {
         };
         if self.notice.take(saved)?.is_some() {
             self.edit = Edit::Closed;
-            self.load(ctx).await?;
+            self.load(db, ctx).await?;
             self.notice.saved("Material saved.");
         } else {
             self.form = form;
@@ -267,16 +287,16 @@ impl Materials {
         Ok(())
     }
 
-    async fn retire(&mut self, ctx: &Ctx<'_>) -> Result<()> {
+    async fn retire(&mut self, db: &mut bilibi_database::Db, ctx: &Ctx<'_>) -> Result<()> {
         let Some(id) = self.confirming.take() else {
             return Ok(());
         };
         let retired = ctx
             .inventory()
-            .retire_material(ctx.scope, ctx.company, id)
+            .retire_material(db, ctx.scope, ctx.company, id)
             .await;
         if self.notice.take(retired)?.is_some() {
-            self.load(ctx).await?;
+            self.load(db, ctx).await?;
             self.notice.saved("Material retired.");
         }
         Ok(())
@@ -373,8 +393,8 @@ impl Materials {
         ])
     }
 
-    pub(super) async fn render(&self, ctx: &Ctx<'_>) -> Result<String> {
-        let manage = ctx.can_manage().await?;
+    pub(super) async fn render(&self, db: &bilibi_database::Db, ctx: &Ctx<'_>) -> Result<String> {
+        let manage = ctx.can_manage(db).await?;
         let mut actions = link("Material types", "/factory/material-types")?;
         actions.push(&link("Conversions", "/factory/conversions")?);
         if manage {

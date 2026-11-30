@@ -31,7 +31,7 @@ pub(super) struct MaterialTypes {
 }
 
 impl MaterialTypes {
-    pub(super) async fn open(ctx: &Ctx<'_>) -> Result<Self> {
+    pub(super) async fn open(db: &bilibi_database::Db, ctx: &Ctx<'_>) -> Result<Self> {
         let mut page = Self {
             notice: Notice::default(),
             edit: Edit::Closed,
@@ -49,15 +49,15 @@ impl MaterialTypes {
             )
             .map_err(|_| Error::Internal)?,
         };
-        page.load(ctx).await?;
+        page.load(db, ctx).await?;
         Ok(page)
     }
 
-    pub(super) async fn load(&mut self, ctx: &Ctx<'_>) -> Result<()> {
-        if ctx.can_view().await? {
+    pub(super) async fn load(&mut self, db: &bilibi_database::Db, ctx: &Ctx<'_>) -> Result<()> {
+        if ctx.can_view(db).await? {
             let listed = ctx
                 .inventory()
-                .list_material_types(ctx.scope, ctx.company, ROWS)
+                .list_material_types(db, ctx.scope, ctx.company, ROWS)
                 .await;
             self.types = self.notice.take(listed)?.unwrap_or_default();
         } else {
@@ -69,7 +69,12 @@ impl MaterialTypes {
         Ok(())
     }
 
-    pub(super) async fn event(&mut self, ctx: &Ctx<'_>, value: &Value) -> Result<()> {
+    pub(super) async fn event(
+        &mut self,
+        db: &mut bilibi_database::Db,
+        ctx: &Ctx<'_>,
+        value: &Value,
+    ) -> Result<()> {
         match event(value)? {
             "grid" => grid(&mut self.columns, value)?,
             "clear-flash" => self.notice.flash = None,
@@ -79,7 +84,7 @@ impl MaterialTypes {
             }
             "cancel_retire" => self.confirming = None,
             kind @ ("new" | "edit" | "save_type" | "retire" | "retire_confirmed") => {
-                if !ctx.can_manage().await? {
+                if !ctx.can_manage(db).await? {
                     self.confirming = None;
                     self.notice.denied("manage material types");
                     return Ok(());
@@ -90,13 +95,13 @@ impl MaterialTypes {
                         self.form = Form::default();
                         self.notice.error = None;
                     }
-                    "edit" => self.start_edit(ctx, value).await?,
-                    "save_type" => self.save(ctx, value).await?,
+                    "edit" => self.start_edit(db, ctx, value).await?,
+                    "save_type" => self.save(db, ctx, value).await?,
                     "retire" => match record_id(value) {
                         Some(id) => self.confirming = Some(id),
                         None => self.notice.say("Material type not found."),
                     },
-                    _ => self.retire(ctx).await?,
+                    _ => self.retire(db, ctx).await?,
                 }
             }
             _ => return Err(Error::Invalid),
@@ -104,14 +109,19 @@ impl MaterialTypes {
         Ok(())
     }
 
-    async fn start_edit(&mut self, ctx: &Ctx<'_>, value: &Value) -> Result<()> {
+    async fn start_edit(
+        &mut self,
+        db: &bilibi_database::Db,
+        ctx: &Ctx<'_>,
+        value: &Value,
+    ) -> Result<()> {
         let Some(id) = record_id(value) else {
             self.notice.say("Material type not found.");
             return Ok(());
         };
         let found = ctx
             .inventory()
-            .get_material_type(ctx.scope, ctx.company, id)
+            .get_material_type(db, ctx.scope, ctx.company, id)
             .await;
         if let Some(kind) = self.notice.take(found)? {
             self.form = Form {
@@ -126,7 +136,12 @@ impl MaterialTypes {
         Ok(())
     }
 
-    async fn save(&mut self, ctx: &Ctx<'_>, value: &Value) -> Result<()> {
+    async fn save(
+        &mut self,
+        db: &mut bilibi_database::Db,
+        ctx: &Ctx<'_>,
+        value: &Value,
+    ) -> Result<()> {
         let posted = params::form_values_checked(value, "type", params::FIELD_LIMIT)
             .map_err(bilibi_database::Error::refused)?;
         let form = Form {
@@ -148,7 +163,7 @@ impl MaterialTypes {
                             property_definitions: definitions,
                         };
                         ctx.inventory()
-                            .create_material_type(ctx.scope, ctx.company, &new)
+                            .create_material_type(db, ctx.scope, ctx.company, &new)
                             .await
                     }
                     Edit::Record(id) => {
@@ -158,7 +173,7 @@ impl MaterialTypes {
                             property_definitions: Some(definitions),
                         };
                         ctx.inventory()
-                            .update_material_type(ctx.scope, ctx.company, id, &update)
+                            .update_material_type(db, ctx.scope, ctx.company, id, &update)
                             .await
                     }
                     Edit::Closed => Err(crate::Error::MaterialTypeNotFound),
@@ -166,7 +181,7 @@ impl MaterialTypes {
             };
         if self.notice.take(saved)?.is_some() {
             self.edit = Edit::Closed;
-            self.load(ctx).await?;
+            self.load(db, ctx).await?;
             self.notice.saved("Material type saved.");
         } else {
             self.form = form;
@@ -174,23 +189,23 @@ impl MaterialTypes {
         Ok(())
     }
 
-    async fn retire(&mut self, ctx: &Ctx<'_>) -> Result<()> {
+    async fn retire(&mut self, db: &mut bilibi_database::Db, ctx: &Ctx<'_>) -> Result<()> {
         let Some(id) = self.confirming.take() else {
             return Ok(());
         };
         let retired = ctx
             .inventory()
-            .retire_material_type(ctx.scope, ctx.company, id)
+            .retire_material_type(db, ctx.scope, ctx.company, id)
             .await;
         if self.notice.take(retired)?.is_some() {
-            self.load(ctx).await?;
+            self.load(db, ctx).await?;
             self.notice.saved("Material type retired.");
         }
         Ok(())
     }
 
-    pub(super) async fn render(&self, ctx: &Ctx<'_>) -> Result<String> {
-        let manage = ctx.can_manage().await?;
+    pub(super) async fn render(&self, db: &bilibi_database::Db, ctx: &Ctx<'_>) -> Result<String> {
+        let manage = ctx.can_manage(db).await?;
         let mut actions = Html::EMPTY;
         if manage {
             actions.push(&primary("new-material-type", "New type", "new")?);

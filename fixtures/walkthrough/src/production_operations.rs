@@ -59,13 +59,17 @@ struct Actor {
     scope: Scope,
     browser: Browser,
 }
-async fn actor(app: &'static bilibi_web::App, email: &str) -> Result<Actor, Error> {
+async fn actor(
+    db: &mut bilibi_database::Db,
+    app: &'static bilibi_web::App,
+    email: &str,
+) -> Result<Actor, Error> {
     let login = app
         .user
-        .login(email, bilibi_walkthrough_fixture::PASSWORD)
+        .login(db, email, bilibi_walkthrough_fixture::PASSWORD)
         .await?;
     Ok(Actor {
-        scope: app.security.guard(&login.token).await?,
+        scope: app.security.guard(db, &login.token).await?,
         browser: Browser {
             app,
             token: login.token,
@@ -85,34 +89,44 @@ fn op(key: &str, input: Value) -> PlannedOperation {
         input,
     }
 }
-async fn preview(plans: &Plans, who: &Actor, ops: &[PlannedOperation]) -> Result<Value, Error> {
-    let review = plans.preview(&who.browser, ops).await?;
+async fn preview(
+    db: &mut bilibi_database::Db,
+    plans: &Plans,
+    who: &Actor,
+    ops: &[PlannedOperation],
+) -> Result<Value, Error> {
+    let review = plans.preview(db, &who.browser, ops).await?;
     if review["valid"] != true {
         return Err(format!("unexpected invalid review: {}", review["results"]).into());
     }
     Ok(review)
 }
 async fn commit(
+    db: &mut bilibi_database::Db,
     plans: &Plans,
     who: &Actor,
     _review: &Value,
     ops: &[PlannedOperation],
 ) -> bilibi_agent_api::Result<Value> {
-    plans.commit(&who.scope, &who.browser, ops).await
+    plans.commit(db, &who.scope, &who.browser, ops).await
 }
-async fn run(plans: &Plans, who: &Actor, ops: &[PlannedOperation]) -> Result<Value, Error> {
-    let review = preview(plans, who, ops).await?;
-    Ok(commit(plans, who, &review, ops).await?["results"][0]["result"]["result"].clone())
+async fn run(
+    db: &mut bilibi_database::Db,
+    plans: &Plans,
+    who: &Actor,
+    ops: &[PlannedOperation],
+) -> Result<Value, Error> {
+    let review = preview(db, plans, who, ops).await?;
+    Ok(commit(db, plans, who, &review, ops).await?["results"][0]["result"]["result"].clone())
 }
 async fn read(
     registry: &Registry,
-    db: &bilibi_database::Db,
+    db: &mut bilibi_database::Db,
     who: &Actor,
     key: &str,
     input: Value,
 ) -> bilibi_agent_api::Result<Value> {
-    let client = db.get().await.map_err(bilibi_database::Error::from)?;
-    Ok(registry.call(&**client, &who.scope, key, &input).await?["result"].clone())
+    Ok(registry.read(db, &who.scope, key, &input).await?["result"].clone())
 }
 async fn counts(db: &bilibi_database::Db) -> Result<Vec<i64>, Error> {
     let client = db.get().await?;
@@ -147,13 +161,14 @@ async fn denials(db: &bilibi_database::Db, capability: &str) -> Result<i64, Erro
         .get(0))
 }
 async fn reject(
+    db: &mut bilibi_database::Db,
     plans: &Plans,
     who: &Actor,
     key: &str,
     input: Value,
     reason: &str,
 ) -> Result<(), Error> {
-    let review = plans.preview(&who.browser, &[op(key, input)]).await?;
+    let review = plans.preview(db, &who.browser, &[op(key, input)]).await?;
     verify(
         reason,
         review["valid"] == false
@@ -166,20 +181,22 @@ async fn main() -> Result<(), Error> {
     if std::env::var("BILIBI_FACTORY_FIXTURE").as_deref() != Ok("disposable") {
         return Err("set BILIBI_FACTORY_FIXTURE=disposable".into());
     }
-    let db = bilibi_database::pool(&std::env::var("DATABASE_URL")?)?;
-    if counts(&db).await?[0] != 0 {
+    let pool = bilibi_database_pool::pool(&std::env::var("DATABASE_URL")?)?;
+    let mut unit = pool.open();
+    let db = &mut unit;
+    if counts(db).await?[0] != 0 {
         return Err("use a freshly migrated disposable database".into());
     }
-    bilibi_walkthrough_fixture::install(&db).await?;
+    bilibi_walkthrough_fixture::install(db).await?;
     let app: &'static bilibi_web::App = Box::leak(Box::new(bilibi_web::App::new(
-        db.clone(),
+        &pool,
         "http://localhost:35762",
     )?));
     // Grants ask for Base Step-up and no fixture account enrolls an
     // authenticator: turn enforcement off, as `BILIBI_ENV=development` does.
     app.step_up.set_enforced(false);
     let grants = app.services.get::<Grants>("base/authz.grants")?;
-    grants.reconcile().await?;
+    grants.reconcile(db).await?;
     let registry = app.services.get::<Registry>("base/agent_api.registry")?;
     let plans = app.services.get::<Plans>("base/agent_api.plans")?;
     let inventory = app
@@ -188,10 +205,28 @@ async fn main() -> Result<(), Error> {
     let pd = app
         .services
         .get::<ProductDefinition>(bilibi_factory_product_definition::SERVICE)?;
-    let manager = actor(app, "manager@example.test").await?;
-    let viewer = actor(app, "viewer@example.test").await?;
-    let other = actor(app, "manager@other.example.test").await?;
-    let admin = actor(app, "admin@example.test").await?;
+    let manager = actor(db, app, "manager@example.test").await?;
+    let other = actor(db, app, "manager@other.example.test").await?;
+    let admin = actor(db, app, "admin@example.test").await?;
+    let person = app
+        .services
+        .get::<bilibi_person::PersonService>(bilibi_person::SERVICE)?
+        .create(
+            db,
+            &admin.scope,
+            &bilibi_person::PersonInput {
+                name: "Factory proof viewer".into(),
+                kind: bilibi_person::PersonKind::Human,
+                email: None,
+                phone: None,
+            },
+        )
+        .await?;
+    app.user.link_person(db, &admin.scope, 2, person.id).await?;
+    app.user
+        .set_desk(db, &admin.scope, 1, person.id.get(), true)
+        .await?;
+    let viewer = actor(db, app, "viewer@example.test").await?;
 
     let client = db.get().await?;
     let found = registry
@@ -224,13 +259,13 @@ async fn main() -> Result<(), Error> {
             .as_str()
             .is_some_and(|s| s.contains("conversion_version")),
     )?;
-    drop(client);
 
     let mut units = Vec::new();
     for code in ["native", "observed"] {
         units.push(
             inventory
                 .create_unit(
+                    db,
                     &manager.scope,
                     1,
                     &NewUnit {
@@ -244,6 +279,7 @@ async fn main() -> Result<(), Error> {
     }
     let location = inventory
         .create_location(
+            db,
             &manager.scope,
             1,
             &NewLocation {
@@ -258,6 +294,7 @@ async fn main() -> Result<(), Error> {
         items.push(
             inventory
                 .create_material(
+                    db,
                     &manager.scope,
                     1,
                     &NewItem {
@@ -276,6 +313,7 @@ async fn main() -> Result<(), Error> {
     }
     let conversion = inventory
         .define_conversion(
+            db,
             &manager.scope,
             1,
             items[0],
@@ -285,6 +323,7 @@ async fn main() -> Result<(), Error> {
         .await?;
     let resource_type = pd
         .create_resource_type(
+            db,
             &manager.scope,
             1,
             &NewResourceType {
@@ -296,6 +335,7 @@ async fn main() -> Result<(), Error> {
         .await?;
     let resource = pd
         .create_resource(
+            db,
             &manager.scope,
             1,
             &NewResource {
@@ -309,6 +349,7 @@ async fn main() -> Result<(), Error> {
         .id;
     let product = pd
         .create_definition(
+            db,
             &manager.scope,
             1,
             &NewDefinition {
@@ -324,12 +365,13 @@ async fn main() -> Result<(), Error> {
         )
         .await?
         .product_id;
-    pd.publish_formula(&manager.scope,1,product,&json!({"lines":[
+    pd.publish_formula(db, &manager.scope,1,product,&json!({"lines":[
         {"item_id":items[0],"unit_id":units[0],"role":"input","quantity":"3","material_hold_rule":{"hours":2}},
         {"item_id":items[1],"unit_id":units[0],"role":"output","quantity":"3"}]})).await?;
-    pd.publish_routing(&manager.scope,1,product,&json!({"operations":[{"code":"operate","sequence":1,"inputs":[items[0]],"outputs":[items[1]],"allowed_resource_ids":[resource]}]})).await?;
+    pd.publish_routing(db, &manager.scope,1,product,&json!({"operations":[{"code":"operate","sequence":1,"inputs":[items[0]],"outputs":[items[1]],"allowed_resource_ids":[resource]}]})).await?;
     let receipt = inventory
         .record_receipt(
+            db,
             &manager.scope,
             1,
             &PostingRequest {
@@ -359,19 +401,20 @@ async fn main() -> Result<(), Error> {
     let (started, completed): (String, String) = (times.get(0), times.get(1));
     let order_input = json!({"company_id":1,"code":"H6-ORDER","kind":"order","product_id":product,"formula_version":1,"routing_version":1,"demand_ref":"source ref"});
     let ops = [op(CREATE, order_input.clone())];
-    let before = counts(&db).await?;
-    let review = preview(&plans, &manager, &ops).await?;
+    let before = counts(db).await?;
+    let review = preview(db, &plans, &manager, &ops).await?;
     verify(
         "order preview leaves business and audit rows unchanged",
-        before == counts(&db).await?,
+        before == counts(db).await?,
     )?;
     verify(
         "direct write refused",
-        read(&registry, &db, &manager, CREATE, order_input.clone())
+        read(&registry, db, &manager, CREATE, order_input.clone())
             .await
             .is_err(),
     )?;
     reject(
+        db,
         &plans,
         &viewer,
         CREATE,
@@ -379,15 +422,16 @@ async fn main() -> Result<(), Error> {
         "missing_capability",
     )
     .await?;
-    let done = commit(&plans, &manager, &review, &ops).await?;
+    let done = commit(db, &plans, &manager, &review, &ops).await?;
     let order = done["results"][0]["result"]["result"]["order"]["id"]
         .as_i64()
         .ok_or("order id")?;
     verify(
         "single-use plan",
-        commit(&plans, &manager, &review, &ops).await.is_err(),
+        commit(db, &plans, &manager, &review, &ops).await.is_err(),
     )?;
     reject(
+        db,
         &plans,
         &manager,
         CREATE,
@@ -398,17 +442,26 @@ async fn main() -> Result<(), Error> {
     let mut bad = order_input.clone();
     bad["code"] = json!("BAD");
     bad["formula_version"] = json!(99);
-    reject(&plans, &manager, CREATE, bad, "revision").await?;
+    reject(db, &plans, &manager, CREATE, bad, "revision").await?;
     let base = json!({"company_id":1,"order_id":order,"source":"live","request_id":"h6-live","operation_code":"operate","resource_id":resource,
         "operator_type":"user","operator_id":99,"started_at":started,"completed_at":completed,"evidence":"operation observation",
         "inputs":[{"item_id":items[0],"location_id":location,"identity_id":identity,"quantity":"6","unit_id":units[1],"conversion_version":conversion.version,"observation":"measured"}],
         "outputs":[{"item_id":items[1],"location_id":location,"quantity":"3","observation":"counted","identity":{"kind":"lot","code":"H6-OUTPUT"}}]});
-    reject(&plans, &manager, COMPLETE, base.clone(), "Material held").await?;
+    reject(
+        db,
+        &plans,
+        &manager,
+        COMPLETE,
+        base.clone(),
+        "Material held",
+    )
+    .await?;
     let mut live = base.clone();
     live["hold_override"] = json!({"reason":"authorized early use"});
-    let before = counts(&db).await?;
-    let denied = denials(&db, OVERRIDE).await?;
+    let before = counts(db).await?;
+    let denied = denials(db, OVERRIDE).await?;
     reject(
+        db,
         &plans,
         &manager,
         COMPLETE,
@@ -418,10 +471,11 @@ async fn main() -> Result<(), Error> {
     .await?;
     verify(
         "refused hold override keeps its authorization decision, not business/audit effects",
-        denials(&db, OVERRIDE).await? == denied + 1 && before == counts(&db).await?,
+        denials(db, OVERRIDE).await? == denied + 1 && before == counts(db).await?,
     )?;
     grants
         .set_direct(
+            db,
             &admin.scope,
             manager.scope.user(),
             OVERRIDE,
@@ -431,12 +485,12 @@ async fn main() -> Result<(), Error> {
         )
         .await?;
     let ops = [op(COMPLETE, live.clone())];
-    let before = counts(&db).await?;
-    let review = preview(&plans, &manager, &ops).await?;
-    let repeat = preview(&plans, &manager, &ops).await?;
+    let before = counts(db).await?;
+    let review = preview(db, &plans, &manager, &ops).await?;
+    let repeat = preview(db, &plans, &manager, &ops).await?;
     verify(
         "live hold and generated identity reviews are stable and leave no business/audit rows",
-        review["results"] == repeat["results"] && before == counts(&db).await?,
+        review["results"] == repeat["results"] && before == counts(db).await?,
     )?;
     let reviewed = &review["results"][0]["preview"]["result"];
     verify(
@@ -451,6 +505,7 @@ async fn main() -> Result<(), Error> {
     // A newer conversion must not silently alter the reviewed completion.
     inventory
         .define_conversion(
+            db,
             &manager.scope,
             1,
             items[0],
@@ -458,7 +513,7 @@ async fn main() -> Result<(), Error> {
             "0.75".parse::<Decimal>()?,
         )
         .await?;
-    let done = commit(&plans, &manager, &review, &ops).await?;
+    let done = commit(db, &plans, &manager, &review, &ops).await?;
     let result = &done["results"][0]["result"]["result"];
     let execution = result["execution"]["id"].as_i64().ok_or("execution id")?;
     verify(
@@ -481,14 +536,14 @@ async fn main() -> Result<(), Error> {
     verify(
         "commit returns a resolvable generated identity",
         inventory
-            .get_identity(&manager.scope, 1, output_identity)
+            .get_identity(db, &manager.scope, 1, output_identity)
             .await?
             .code
             == "H6-OUTPUT",
     )?;
     let holds = read(
         &registry,
-        &db,
+        db,
         &viewer,
         OVERRIDES,
         json!({"company_id":1,"execution_id":execution}),
@@ -502,23 +557,33 @@ async fn main() -> Result<(), Error> {
     )?;
     grants
         .set_direct(
+            db,
             &admin.scope,
             manager.scope.user(),
             OVERRIDE,
             Some(bilibi_authz::grants::Direct::Deny),
         )
         .await?;
-    let before = counts(&db).await?;
-    let replay = run(&plans, &manager, &ops).await?;
+    let before = counts(db).await?;
+    let replay = run(db, &plans, &manager, &ops).await?;
     verify(
         "historical hold retry needs no new override grant and posts nothing",
-        replay["replay"] == true && before == counts(&db).await?,
+        replay["replay"] == true && before == counts(db).await?,
     )?;
     let mut conflict = live.clone();
     conflict["evidence"] = json!("different");
-    reject(&plans, &manager, COMPLETE, conflict, "Request id conflict").await?;
+    reject(
+        db,
+        &plans,
+        &manager,
+        COMPLETE,
+        conflict,
+        "Request id conflict",
+    )
+    .await?;
     grants
         .set_direct(
+            db,
             &admin.scope,
             manager.scope.user(),
             OVERRIDE,
@@ -534,6 +599,7 @@ async fn main() -> Result<(), Error> {
         .unwrap()
         .remove("conversion_version");
     reject(
+        db,
         &plans,
         &manager,
         COMPLETE,
@@ -546,9 +612,10 @@ async fn main() -> Result<(), Error> {
     imported["source"] = json!("import");
     imported["outputs"][0]["identity"]["code"] = json!("H6-IMPORTED");
     imported["hold_override"] = json!({"reason":"historical authorization","evidence":"source log","occurred_at":started,"approver":{"kind":"user","id":42}});
-    let before = counts(&db).await?;
-    let denied = denials(&db, IMPORT).await?;
+    let before = counts(db).await?;
+    let denied = denials(db, IMPORT).await?;
     reject(
+        db,
         &plans,
         &manager,
         COMPLETE,
@@ -558,11 +625,12 @@ async fn main() -> Result<(), Error> {
     .await?;
     verify(
         "refused import keeps its authorization decision, not business/audit effects",
-        denials(&db, IMPORT).await? == denied + 1 && before == counts(&db).await?,
+        denials(db, IMPORT).await? == denied + 1 && before == counts(db).await?,
     )?;
     for cap in [IMPORT, OVERRIDE] {
         grants
             .set_direct(
+                db,
                 &admin.scope,
                 manager.scope.user(),
                 cap,
@@ -575,22 +643,25 @@ async fn main() -> Result<(), Error> {
     // Each grant is rechecked when committing an already reviewed new write.
     for cap in [IMPORT, OVERRIDE] {
         let ops = [op(COMPLETE, imported.clone())];
-        let review = preview(&plans, &manager, &ops).await?;
+        let review = preview(db, &plans, &manager, &ops).await?;
         grants
             .set_direct(
+                db,
                 &admin.scope,
                 manager.scope.user(),
                 cap,
                 Some(bilibi_authz::grants::Direct::Deny),
             )
             .await?;
-        let before = counts(&db).await?;
+        let before = counts(db).await?;
         verify(
             "revoked additional grant refuses commit with no partial effects",
-            commit(&plans, &manager, &review, &ops).await.is_err() && before == counts(&db).await?,
+            commit(db, &plans, &manager, &review, &ops).await.is_err()
+                && before == counts(db).await?,
         )?;
         grants
             .set_direct(
+                db,
                 &admin.scope,
                 manager.scope.user(),
                 cap,
@@ -600,11 +671,11 @@ async fn main() -> Result<(), Error> {
             )
             .await?;
     }
-    let done = run(&plans, &manager, &[op(COMPLETE, imported.clone())]).await?;
+    let done = run(db, &plans, &manager, &[op(COMPLETE, imported.clone())]).await?;
     let imp_execution = done["execution"]["id"].as_i64().ok_or("import execution")?;
     let holds = read(
         &registry,
-        &db,
+        db,
         &viewer,
         OVERRIDES,
         json!({"company_id":1,"execution_id":imp_execution}),
@@ -618,15 +689,25 @@ async fn main() -> Result<(), Error> {
     )?;
     grants
         .set_direct(
+            db,
             &admin.scope,
             manager.scope.user(),
             IMPORT,
             Some(bilibi_authz::grants::Direct::Deny),
         )
         .await?;
-    reject(&plans, &manager, COMPLETE, imported, "missing_capability").await?;
+    reject(
+        db,
+        &plans,
+        &manager,
+        COMPLETE,
+        imported,
+        "missing_capability",
+    )
+    .await?;
     grants
         .set_direct(
+            db,
             &admin.scope,
             manager.scope.user(),
             IMPORT,
@@ -648,15 +729,16 @@ async fn main() -> Result<(), Error> {
         input["hold_override"] = json!({"reason":"authorized draw"});
         both.push(op(COMPLETE, input));
     }
-    let review = preview(&plans, &manager, &both).await?;
-    let before = counts(&db).await?;
+    let review = preview(db, &plans, &manager, &both).await?;
+    let before = counts(db).await?;
     verify(
         "second operation failure rolls back every business and audit row",
-        commit(&plans, &manager, &review, &both).await.is_err() && before == counts(&db).await?,
+        commit(db, &plans, &manager, &review, &both).await.is_err() && before == counts(db).await?,
     )?;
     // The same code was not consumed by failure (now both lines can be drawn).
     inventory
         .record_correction(
+            db,
             &manager.scope,
             1,
             &PostingRequest {
@@ -677,33 +759,49 @@ async fn main() -> Result<(), Error> {
         .await?;
     verify(
         "failed plan code remains usable after replenishment",
-        commit(&plans, &manager, &review, &both).await.is_ok(),
+        commit(db, &plans, &manager, &review, &both).await.is_ok(),
     )?;
     let mut malformed = base.clone();
     malformed["posting_authority"] = json!("factory/production_execution");
-    reject(&plans, &manager, COMPLETE, malformed, "posting_authority").await?;
+    reject(
+        db,
+        &plans,
+        &manager,
+        COMPLETE,
+        malformed,
+        "posting_authority",
+    )
+    .await?;
     let mut malformed = base.clone();
     malformed["hold_override"] = json!({"reason":"x","recorded_by_id":42});
-    reject(&plans, &manager, COMPLETE, malformed, "recorded_by_id").await?;
+    reject(db, &plans, &manager, COMPLETE, malformed, "recorded_by_id").await?;
     let mut malformed = base.clone();
     malformed["inputs"][0]["quantity"] = json!(6.5);
-    reject(&plans, &manager, COMPLETE, malformed, "quantity").await?;
+    reject(db, &plans, &manager, COMPLETE, malformed, "quantity").await?;
     let mut historical = base.clone();
     historical["request_id"] = json!("h6-pre-epoch");
     historical["started_at"] = json!("1969-12-31T23:59:59Z");
     historical["inputs"] = json!([]);
     historical["outputs"][0]["identity"]["code"] = json!("H6-HISTORICAL");
-    let before = counts(&db).await?;
-    reject(&plans, &manager, COMPLETE, historical, "Invalid execution").await?;
+    let before = counts(db).await?;
+    reject(
+        db,
+        &plans,
+        &manager,
+        COMPLETE,
+        historical,
+        "Invalid execution",
+    )
+    .await?;
     verify(
         "unserializable historical time refuses without effects or panic",
-        before == counts(&db).await?,
+        before == counts(db).await?,
     )?;
     verify(
         "another tenant cannot read hold evidence",
         read(
             &registry,
-            &db,
+            db,
             &other,
             OVERRIDES,
             json!({"company_id":1,"execution_id":execution}),
@@ -711,14 +809,14 @@ async fn main() -> Result<(), Error> {
         .await
         .is_err(),
     )?;
-    let before = counts(&db).await?;
-    let review = plans.preview(&other.browser, &[op(CREATE,json!({"company_id":1,"code":"CROSS","kind":"order","product_id":product,"formula_version":1,"routing_version":1}))]).await?;
+    let before = counts(db).await?;
+    let review = plans.preview(db, &other.browser, &[op(CREATE,json!({"company_id":1,"code":"CROSS","kind":"order","product_id":product,"formula_version":1,"routing_version":1}))]).await?;
     verify(
         "another tenant's write is rejected without disclosing record existence or effects",
         review["valid"] == false
             && review["plan_code"].is_null()
             && review["results"][0]["error"]["code"] == "rejected"
-            && before == counts(&db).await?,
+            && before == counts(db).await?,
     )?;
     let client = db.get().await?;
     let rows = client.query_one("SELECT (SELECT count(*) FROM factory_operation_executions),(SELECT count(*) FROM base_audit_mutations WHERE auditable_type='factory_operation_executions')",&[]).await?;
@@ -726,13 +824,12 @@ async fn main() -> Result<(), Error> {
         "every execution has exactly one audit row",
         rows.get::<_, i64>(0) == rows.get::<_, i64>(1),
     )?;
-    drop(client);
     if let Ok(api) = std::env::var("BILIBI_FACTORY_API") {
-        over_http(app, &manager, &api, order_input, base).await?;
+        over_http(db, app, &manager, &api, order_input, base).await?;
     }
     println!(
         "production operations walkthrough complete; counts orders/executions/postings/entries/identities/overrides/audit={:?}",
-        counts(&db).await?
+        counts(db).await?
     );
     Ok(())
 }
@@ -765,6 +862,7 @@ fn curl(api: &str, token: &str, path: &str, body: &Value) -> Result<Value, Error
     Ok(result)
 }
 async fn over_http(
+    db: &mut bilibi_database::Db,
     app: &'static bilibi_web::App,
     manager: &Actor,
     api: &str,
@@ -777,14 +875,11 @@ async fn over_http(
         consume_line.as_object_mut().unwrap().remove(key);
     }
     let access = app.services.get::<AgentAccess>("core/agent.grants")?;
-    let start = access.start_device(CLIENT_ID, "H6 walkthrough").await?;
+    let start = access.start_device(db, CLIENT_ID, "H6 walkthrough").await?;
     access
-        .decide(&manager.scope, &start.user_code, Decision::Approve)
+        .decide(db, &manager.scope, &start.user_code, Decision::Approve)
         .await?;
-    let db = app
-        .services
-        .get::<bilibi_database::Db>("base/database.pool")?;
-    db.get()
+    bilibi_walkthrough_fixture::checking()
         .await?
         .execute(
             "UPDATE core_agent_devices SET next_poll_at=now() WHERE status='approved'",
@@ -792,7 +887,7 @@ async fn over_http(
         )
         .await?;
     let token = access
-        .exchange(CLIENT_ID, &start.device_code)
+        .exchange(db, CLIENT_ID, &start.device_code)
         .await?
         .access_token;
     order["code"] = json!("H6-HTTP");
@@ -844,10 +939,13 @@ async fn over_http(
     // MCP has a distinct resource audience and a public, dynamically registered
     // PKCE client, not the HTTP API's native-device token (Platform Agent Access).
     let registration = access
-        .register_client(&serde_json::from_value::<ClientRegistration>(json!({
-            "client_name": "H6 proof", "redirect_uris": ["https://proof.example.test/callback"],
-            "token_endpoint_auth_method": "none"
-        }))?)
+        .register_client(
+            db,
+            &serde_json::from_value::<ClientRegistration>(json!({
+                "client_name": "H6 proof", "redirect_uris": ["https://proof.example.test/callback"],
+                "token_endpoint_auth_method": "none"
+            }))?,
+        )
         .await?;
     let client_id = registration["client_id"]
         .as_str()
@@ -874,9 +972,12 @@ async fn over_http(
         code_challenge_method: "S256".into(),
         state: None,
     };
-    let code = access.authorize(&manager.scope, &params, resource).await?;
+    let code = access
+        .authorize(db, &manager.scope, &params, resource)
+        .await?;
     let token = access
         .exchange_code(
+            db,
             &CodeExchange {
                 code,
                 client_id: params.client_id,

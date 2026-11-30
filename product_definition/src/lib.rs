@@ -28,7 +28,6 @@ pub const SERVICE: &str = "factory/product_definition.product_definition";
 const PAGES: &str = "factory/product_definition.pages";
 type Result<T> = std::result::Result<T, Error>;
 pub struct ProductDefinition {
-    db: Db,
     mutations: Arc<MutationBoundary>,
     inventory: Arc<Inventory>,
     products: Arc<bilibi_product::Products>,
@@ -38,11 +37,11 @@ pub struct ProductDefinition {
 // The company lock is also Inventory's write lock, so publication cannot race
 // retirement, and no company can become archived between check and commit.
 macro_rules! audited {
-    ($self:ident,$scope:ident,$company:ident,$action:literal,|$tx:ident| $body:expr) => {{
-        let mut client = $self.db.get().await.map_err(bilibi_database::Error::from)?;
+    ($self:ident, $db:ident,$scope:ident,$company:ident,$action:literal,|$tx:ident| $body:expr) => {{
+        let client = $db.get_mut().await.map_err(bilibi_database::Error::from)?;
         let mut $tx = $self
             .mutations
-            .begin(&mut client, $scope.mutation_context($action))
+            .begin(client, $scope.mutation_context($action))
             .await?;
         bilibi_company::authorize_work_target($tx.sql(), $scope, $company, contributions::MANAGE)
             .await?;
@@ -62,28 +61,31 @@ macro_rules! audited {
 }
 
 impl ProductDefinition {
-    async fn read_client(
+    async fn read_client<'a>(
         &self,
+        db: &'a Db,
         scope: &Scope,
         company: i64,
-    ) -> Result<bilibi_database::Connection> {
-        let client = self.db.get().await.map_err(bilibi_database::Error::from)?;
+    ) -> Result<&'a bilibi_database::ClientWrapper> {
+        let client = db.get().await.map_err(bilibi_database::Error::from)?;
         bilibi_company::authorize_work_target(&**client, scope, company, contributions::VIEW)
             .await?;
         Ok(client)
     }
     async fn get<T: DeserializeOwned>(
         &self,
+        db: &bilibi_database::Db,
         scope: &Scope,
         company: i64,
         kind: Kind,
         id: i64,
     ) -> Result<T> {
-        let client = self.read_client(scope, company).await?;
+        let client = self.read_client(db, scope, company).await?;
         store::fetch(&**client, scope, company, kind, id).await
     }
     async fn list<T: DeserializeOwned>(
         &self,
+        db: &bilibi_database::Db,
         scope: &Scope,
         company: i64,
         kind: Kind,
@@ -94,7 +96,7 @@ impl ProductDefinition {
             n @ 1..=500 => n,
             _ => return Err(bilibi_database::Error::Invalid.into()),
         };
-        let client = self.read_client(scope, company).await?;
+        let client = self.read_client(db, scope, company).await?;
         if let Some(product) = product {
             let _: Definition =
                 store::fetch(&**client, scope, company, Kind::Definition, product).await?;
@@ -106,12 +108,14 @@ impl ProductDefinition {
     /// name and unit are read from Core, never copied.
     pub async fn create_definition(
         &self,
+        db: &mut Db,
         scope: &Scope,
         company: i64,
         new: &NewDefinition,
     ) -> Result<Definition> {
         audited!(
             self,
+            db,
             scope,
             company,
             "factory.product_definition.create_definition",
@@ -156,29 +160,34 @@ impl ProductDefinition {
     /// The definition of a Core product, by the product's ID.
     pub async fn get_definition(
         &self,
+        db: &bilibi_database::Db,
         scope: &Scope,
         company: i64,
         product: i64,
     ) -> Result<Definition> {
-        self.get(scope, company, Kind::Definition, product).await
+        self.get(db, scope, company, Kind::Definition, product)
+            .await
     }
     pub async fn list_definitions(
         &self,
+        db: &bilibi_database::Db,
         scope: &Scope,
         company: i64,
         limit: Option<i64>,
     ) -> Result<Vec<Definition>> {
-        self.list(scope, company, Kind::Definition, None, limit)
+        self.list(db, scope, company, Kind::Definition, None, limit)
             .await
     }
     pub async fn create_resource_type(
         &self,
+        db: &mut Db,
         scope: &Scope,
         company: i64,
         new: &NewResourceType,
     ) -> Result<ResourceType> {
         audited!(
             self,
+            db,
             scope,
             company,
             "factory.product_definition.create_resource_type",
@@ -187,6 +196,7 @@ impl ProductDefinition {
     }
     pub async fn update_resource_type(
         &self,
+        db: &mut Db,
         scope: &Scope,
         company: i64,
         id: i64,
@@ -194,6 +204,7 @@ impl ProductDefinition {
     ) -> Result<ResourceType> {
         audited!(
             self,
+            db,
             scope,
             company,
             "factory.product_definition.update_resource_type",
@@ -202,12 +213,14 @@ impl ProductDefinition {
     }
     pub async fn retire_resource_type(
         &self,
+        db: &mut Db,
         scope: &Scope,
         company: i64,
         id: i64,
     ) -> Result<ResourceType> {
         audited!(
             self,
+            db,
             scope,
             company,
             "factory.product_definition.retire_resource_type",
@@ -216,29 +229,33 @@ impl ProductDefinition {
     }
     pub async fn get_resource_type(
         &self,
+        db: &bilibi_database::Db,
         scope: &Scope,
         company: i64,
         id: i64,
     ) -> Result<ResourceType> {
-        self.get(scope, company, Kind::ResourceType, id).await
+        self.get(db, scope, company, Kind::ResourceType, id).await
     }
     pub async fn list_resource_types(
         &self,
+        db: &bilibi_database::Db,
         scope: &Scope,
         company: i64,
         limit: Option<i64>,
     ) -> Result<Vec<ResourceType>> {
-        self.list(scope, company, Kind::ResourceType, None, limit)
+        self.list(db, scope, company, Kind::ResourceType, None, limit)
             .await
     }
     pub async fn create_resource(
         &self,
+        db: &mut Db,
         scope: &Scope,
         company: i64,
         new: &NewResource,
     ) -> Result<Resource> {
         audited!(
             self,
+            db,
             scope,
             company,
             "factory.product_definition.create_resource",
@@ -247,6 +264,7 @@ impl ProductDefinition {
     }
     pub async fn update_resource(
         &self,
+        db: &mut Db,
         scope: &Scope,
         company: i64,
         id: i64,
@@ -254,23 +272,37 @@ impl ProductDefinition {
     ) -> Result<Resource> {
         audited!(
             self,
+            db,
             scope,
             company,
             "factory.product_definition.update_resource",
             |tx| resources::update(&mut tx, scope, company, id, update).await
         )
     }
-    pub async fn retire_resource(&self, scope: &Scope, company: i64, id: i64) -> Result<Resource> {
+    pub async fn retire_resource(
+        &self,
+        db: &mut Db,
+        scope: &Scope,
+        company: i64,
+        id: i64,
+    ) -> Result<Resource> {
         audited!(
             self,
+            db,
             scope,
             company,
             "factory.product_definition.retire_resource",
             |tx| resources::retire(&mut tx, scope, company, id).await
         )
     }
-    pub async fn get_resource(&self, scope: &Scope, company: i64, id: i64) -> Result<Resource> {
-        self.get(scope, company, Kind::Resource, id).await
+    pub async fn get_resource(
+        &self,
+        db: &bilibi_database::Db,
+        scope: &Scope,
+        company: i64,
+        id: i64,
+    ) -> Result<Resource> {
+        self.get(db, scope, company, Kind::Resource, id).await
     }
     /// Scoped resource read on a sibling's mutation connection.
     pub async fn get_resource_on(
@@ -285,15 +317,18 @@ impl ProductDefinition {
     }
     pub async fn list_resources(
         &self,
+        db: &bilibi_database::Db,
         scope: &Scope,
         company: i64,
         limit: Option<i64>,
     ) -> Result<Vec<Resource>> {
-        self.list(scope, company, Kind::Resource, None, limit).await
+        self.list(db, scope, company, Kind::Resource, None, limit)
+            .await
     }
     /// JSON attributes match Bilimbi: lines and optional process_config.
     pub async fn publish_formula(
         &self,
+        db: &mut Db,
         scope: &Scope,
         company: i64,
         product: i64,
@@ -301,6 +336,7 @@ impl ProductDefinition {
     ) -> Result<FormulaRevision> {
         audited!(
             self,
+            db,
             scope,
             company,
             "factory.product_definition.publish_formula",
@@ -310,6 +346,7 @@ impl ProductDefinition {
     /// JSON attributes match Bilimbi: operations and optional process_config.
     pub async fn publish_routing(
         &self,
+        db: &mut Db,
         scope: &Scope,
         company: i64,
         product: i64,
@@ -317,6 +354,7 @@ impl ProductDefinition {
     ) -> Result<RoutingRevision> {
         audited!(
             self,
+            db,
             scope,
             company,
             "factory.product_definition.publish_routing",
@@ -325,67 +363,73 @@ impl ProductDefinition {
     }
     async fn revision<T: DeserializeOwned>(
         &self,
+        db: &bilibi_database::Db,
         scope: &Scope,
         company: i64,
         product: i64,
         version: i32,
         kind: Kind,
     ) -> Result<T> {
-        let client = self.read_client(scope, company).await?;
+        let client = self.read_client(db, scope, company).await?;
         let _: Definition =
             store::fetch(&**client, scope, company, Kind::Definition, product).await?;
         store::revision(&**client, scope, company, kind, product, version).await
     }
     pub async fn get_formula_revision(
         &self,
+        db: &bilibi_database::Db,
         scope: &Scope,
         company: i64,
         product: i64,
         version: i32,
     ) -> Result<FormulaRevision> {
-        self.revision(scope, company, product, version, Kind::Formula)
+        self.revision(db, scope, company, product, version, Kind::Formula)
             .await
     }
     pub async fn get_routing_revision(
         &self,
+        db: &bilibi_database::Db,
         scope: &Scope,
         company: i64,
         product: i64,
         version: i32,
     ) -> Result<RoutingRevision> {
-        self.revision(scope, company, product, version, Kind::Routing)
+        self.revision(db, scope, company, product, version, Kind::Routing)
             .await
     }
     pub async fn list_formula_revisions(
         &self,
+        db: &bilibi_database::Db,
         scope: &Scope,
         company: i64,
         product: i64,
         limit: Option<i64>,
     ) -> Result<Vec<FormulaRevision>> {
-        self.list(scope, company, Kind::Formula, Some(product), limit)
+        self.list(db, scope, company, Kind::Formula, Some(product), limit)
             .await
     }
     pub async fn list_routing_revisions(
         &self,
+        db: &bilibi_database::Db,
         scope: &Scope,
         company: i64,
         product: i64,
         limit: Option<i64>,
     ) -> Result<Vec<RoutingRevision>> {
-        self.list(scope, company, Kind::Routing, Some(product), limit)
+        self.list(db, scope, company, Kind::Routing, Some(product), limit)
             .await
     }
     /// Exact versions, not latest. Retirement does not invalidate history.
     pub async fn select_revisions(
         &self,
+        db: &bilibi_database::Db,
         scope: &Scope,
         company: i64,
         product: i64,
         formula_version: i32,
         routing_version: i32,
     ) -> Result<SelectedRevisions> {
-        let client = self.read_client(scope, company).await?;
+        let client = self.read_client(db, scope, company).await?;
         self.select_revisions_on(
             &**client,
             scope,
@@ -498,13 +542,11 @@ inventory::submit! { Module {
     ],
     services: &[
         Service { id:SERVICE, factory: |services| Ok(Arc::new(ProductDefinition {
-            db:services.get::<Db>("base/database.pool")?.as_ref().clone(),
             mutations:services.get("base/database.mutations")?,
             inventory:services.get(bilibi_factory_inventory::SERVICE)?,
             products:services.get(bilibi_product::SERVICE)?,
         })) },
         Service { id:PAGES, factory: |services| Ok(Arc::new(bilibi_ui::page::PageService::<bilibi_tenancy::Scope, bilibi_database::Error>(Arc::new(web::Pages {
-            db:services.get::<Db>("base/database.pool")?.as_ref().clone(),
             definitions:services.get(SERVICE)?,
             inventory:services.get(bilibi_factory_inventory::SERVICE)?,
         })))) },

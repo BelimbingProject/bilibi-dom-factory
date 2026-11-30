@@ -2,7 +2,7 @@
 //! persistence. The public facade accepts JSON attributes just as Bilimbi
 //! accepts maps; only the owning capture copies its whitelisted fields.
 use crate::{Error, ProductionExecution, Result};
-use bilibi_database::{Change, MutationTransaction};
+use bilibi_database::{Change, Db, MutationTransaction};
 use bilibi_tenancy::Scope;
 use serde_json::{json, Value};
 use tokio_postgres::GenericClient;
@@ -301,12 +301,13 @@ pub(crate) fn intent(attrs: &Value, keys: &[&str]) -> Result<Value> {
 impl ProductionExecution {
     pub(crate) async fn capture_authorize(
         &self,
+        db: &Db,
         scope: &Scope,
         company: i64,
         cap: &str,
     ) -> Result<Value> {
         let recorder = recorded(scope)?;
-        let c = self.db.get().await.map_err(bilibi_database::Error::from)?;
+        let c = db.get().await.map_err(bilibi_database::Error::from)?;
         bilibi_company::authorize_work_target(&**c, scope, company, cap)
             .await
             .map_err(|_| Error::Capture("Capture not authorized"))?;
