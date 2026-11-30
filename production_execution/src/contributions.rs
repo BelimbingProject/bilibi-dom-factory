@@ -20,10 +20,12 @@ pub(crate) const LABOUR_MANAGE: &str = "factory.production-execution.labour.mana
 pub(crate) const MEASUREMENT_RECORD: &str = "factory.production-execution.measurement.record";
 pub(crate) const MEASUREMENT_CORRECT: &str = "factory.production-execution.measurement.correct";
 
-// `tenant_owner` and Staff receive the floor, view and manage keys, as
-// Bilimbi's role map grants them, and the shop floor's record and correct
-// keys; an administrator grants import and override explicitly.
+// `tenant_owner` and Staff receive every key: none opens a page under
+// Administration. (Bilimbi's role map left import and override to an
+// administrator; Bilibi's tenant owner narrows Staff by copying it.)
 const EVERYDAY: &[&str] = &[
+    IMPORT,
+    HOLD_OVERRIDE,
     FLOOR_VIEW,
     VIEW,
     MANAGE,
