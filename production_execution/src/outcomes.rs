@@ -74,9 +74,9 @@ pub struct UnitYield {
 }
 
 impl ProductionExecution {
-    pub async fn trace_backward<'db>(
+    pub async fn trace_backward(
         &self,
-        db: &'db Db,
+        db: &Db,
         scope: &Scope,
         company: i64,
         identity: i64,
@@ -196,7 +196,7 @@ impl ProductionExecution {
     // the same trace traversal, correction chains and PostgreSQL yield sums.
     async fn outcome_client<'db>(
         &self,
-        db: &'db Db,
+        db: &Db,
         scope: &Scope,
         company: i64,
         import: Option<&ProductionImport<'_>>,
