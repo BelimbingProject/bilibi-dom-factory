@@ -1,7 +1,7 @@
 //! Order/run labour panel from Bilimbi FloorLive. All writes use its facade.
 use super::{floor::Floor, shared as s, time, view};
 use crate::contributions as caps;
-use bilibi_database::{Error, Result};
+use bilibi_database::{Db, Error, Result};
 use bilibi_tenancy::Scope;
 use bilibi_ui::{
     BuiltinColumn, Cell, Choice, EmptyState, Field, FlexRow, Html, InputKind, ListColumns,
@@ -97,7 +97,7 @@ impl Labour {
     }
 }
 impl Floor {
-    pub(super) async fn load_labour(&mut self, scope: &Scope, company: i64) -> Result<()> {
+    pub(super) async fn load_labour(&mut self, db: &Db, scope: &Scope, company: i64) -> Result<()> {
         self.labour.rows.clear();
         self.labour.roles.clear();
         self.labour.users.clear();
@@ -108,9 +108,9 @@ impl Floor {
         };
         let pe = &self.pages.execution;
         let result = async {
-            let rows = pe.list_labour(scope, company, order.id).await?;
-            let summary = pe.labour_summary(scope, company, order.id).await?;
-            let roles = pe.list_labour_roles(scope, company, None).await?;
+            let rows = pe.list_labour(db, scope, company, order.id).await?;
+            let summary = pe.labour_summary(db, scope, company, order.id).await?;
+            let roles = pe.list_labour_roles(db, scope, company, None).await?;
             Ok::<_, crate::Error>((rows, summary, roles))
         }
         .await;
@@ -126,7 +126,7 @@ impl Floor {
             }
         }
         if self.allowed.contains(caps::LABOUR_MANAGE) {
-            let c = self.pages.db.get().await?;
+            let c = db.get().await?;
             match bilibi_user::UserService::list_company_accounts_on(&**c, scope, company).await {
                 Ok(users) => self.labour.users = users,
                 Err(e) => self.error = Some(e.to_string()),
@@ -137,7 +137,12 @@ impl Floor {
             .load(&self.labour.rows, |v| v["id"].to_string());
         Ok(())
     }
-    pub(super) async fn labour_event(&mut self, scope: &Scope, p: &Value) -> Result<bool> {
+    pub(super) async fn labour_event(
+        &mut self,
+        db: &mut Db,
+        scope: &Scope,
+        p: &Value,
+    ) -> Result<bool> {
         let kind = s::text(p, "type");
         if kind == "labour_grid" {
             let _ = self.labour.columns.handle(
@@ -156,10 +161,10 @@ impl Floor {
             _ => return Ok(false),
         };
         let allowed = if manage {
-            s::can(&self.pages.db, scope, caps::LABOUR_MANAGE).await?
+            s::can(db, scope, caps::LABOUR_MANAGE).await?
         } else {
-            s::can(&self.pages.db, scope, caps::LABOUR_RECORD).await?
-                || s::can(&self.pages.db, scope, caps::LABOUR_MANAGE).await?
+            s::can(db, scope, caps::LABOUR_RECORD).await?
+                || s::can(db, scope, caps::LABOUR_MANAGE).await?
         };
         if !allowed {
             self.error = Some(
@@ -170,7 +175,7 @@ impl Floor {
                 }
                 .into(),
             );
-            self.load(scope).await?;
+            self.load(db, scope).await?;
             return Ok(true);
         }
         self.error = None;
@@ -227,7 +232,7 @@ impl Floor {
                 };
                 let attrs = json!({"request_id":s::get(d,"request_id"),"role_id":role,"worker_user_id":bilibi_ui::params::positive_id(Some(s::get(d,"worker_user_id"))).unwrap_or(scope.user()),"execution_id":self.run.as_ref().map(|r|r.id)});
                 (
-                    pe.clock_in(scope, company, order, &attrs).await,
+                    pe.clock_in(db, scope, company, order, &attrs).await,
                     "Clocked in.",
                 )
             }
@@ -238,7 +243,7 @@ impl Floor {
                     self.error = Some("Labour entry not found.".into());
                     return Ok(true);
                 };
-                (pe.clock_out(scope, company, id).await, "Clocked out.")
+                (pe.clock_out(db, scope, company, id).await, "Clocked out.")
             }
             "save_labour_entry" => {
                 self.labour.entry.extend(s::form(p, "entry")?);
@@ -252,7 +257,7 @@ impl Floor {
                 };
                 let attrs = json!({"request_id":s::get(d,"request_id"),"worker_user_id":bilibi_ui::params::positive_id(Some(s::get(d,"worker_user_id"))),"role_id":bilibi_ui::params::positive_id(Some(s::get(d,"role_id"))),"execution_id":self.run.as_ref().map(|r|r.id),"started_at":start.to_string(),"stopped_at":stop.to_string(),"note":s::get(d,"note")});
                 (
-                    pe.record_labour(scope, company, order, &attrs).await,
+                    pe.record_labour(db, scope, company, order, &attrs).await,
                     "Labour recorded.",
                 )
             }
@@ -284,6 +289,7 @@ impl Floor {
                 }
                 (
                     pe.correct_labour(
+                        db,
                         scope,
                         company,
                         s::id(row, "id").ok_or(Error::Invalid)?,
@@ -304,7 +310,7 @@ impl Floor {
                     "save_labour_correction" => self.labour.correcting = None,
                     _ => {}
                 }
-                self.load(scope).await?;
+                self.load(db, scope).await?;
             }
             Err(e) => self.error = Some(e.to_string()),
         }

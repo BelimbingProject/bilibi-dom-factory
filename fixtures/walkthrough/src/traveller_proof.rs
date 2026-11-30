@@ -10,7 +10,23 @@ use bilibi_ui::download::{DownloadRequest, DownloadService};
 use serde_json::json;
 use std::{collections::HashMap, path::Path, process::Command};
 
+fn request<'a>(
+    db: &'a mut bilibi_database::Db,
+    scope: &'a Scope,
+    path: &'a HashMap<String, String>,
+    query: &'a HashMap<String, String>,
+) -> DownloadRequest<'a, Scope> {
+    DownloadRequest {
+        db,
+        operation: "work-order-traveller",
+        scope,
+        path,
+        query,
+    }
+}
+
 pub(super) async fn run(
+    db: &mut bilibi_database::Db,
     app: &bilibi_web::App,
     admin: &Scope,
     manager: &Scope,
@@ -23,12 +39,9 @@ pub(super) async fn run(
     let boundary = app
         .services
         .get::<MutationBoundary>("base/database.mutations")?;
-    let mut client = app.db.get().await?;
+    let client = db.get_mut().await?;
     let mut tx = boundary
-        .begin(
-            &mut client,
-            admin.mutation_context("walkthrough.work-traveller"),
-        )
+        .begin(client, admin.mutation_context("walkthrough.work-traveller"))
         .await?;
     settings
         .put(
@@ -40,26 +53,19 @@ pub(super) async fn run(
         )
         .await?;
     tx.commit().await?;
-    drop(client);
 
     let download = app
         .services
         .get::<DownloadService<Scope, Error>>("factory/production_execution.traveller_download")?;
     let path = HashMap::from([("id".into(), order.id.to_string())]);
     let query = HashMap::new();
-    let request = |scope| DownloadRequest {
-        operation: "work-order-traveller",
-        scope,
-        path: &path,
-        query: &query,
-    };
     if !matches!(
-        download.0.serve(request(outsider)).await,
+        download.0.serve(request(db, outsider, &path, &query)).await,
         Err(Error::Forbidden | Error::NotFound)
     ) {
         return Err("the original traveller did not refuse the other tenant".into());
     }
-    let original = download.0.serve(request(viewer)).await?;
+    let original = download.0.serve(request(db, viewer, &path, &query)).await?;
     let original_path = folder.join("work-traveller-en.pdf");
     std::fs::write(&original_path, &original.bytes)?;
     let original_text = check_pdf(
@@ -74,7 +80,7 @@ pub(super) async fn run(
         .services
         .get::<ProductDefinition>(bilibi_factory_product_definition::SERVICE)?;
     let earlier = definitions
-        .get_routing_revision(manager, 1, order.product_id, order.routing_version)
+        .get_routing_revision(db, manager, 1, order.product_id, order.routing_version)
         .await?;
     let operations = earlier
         .operations
@@ -91,15 +97,16 @@ pub(super) async fn run(
         .collect::<Vec<_>>();
     definitions
         .publish_routing(
+            db,
             manager,
             1,
             order.product_id,
             &json!({"operations":operations}),
         )
         .await?;
-    let reprint = download.0.serve(request(viewer)).await?;
+    let reprint = download.0.serve(request(db, viewer, &path, &query)).await?;
     if !matches!(
-        download.0.serve(request(outsider)).await,
+        download.0.serve(request(db, outsider, &path, &query)).await,
         Err(Error::Forbidden | Error::NotFound)
     ) {
         return Err("the reprint did not refuse the other tenant".into());
@@ -120,7 +127,7 @@ pub(super) async fn run(
     let key = "factory.production_execution.traveller";
     let current = registry
         .read(
-            &app.db,
+            db,
             admin,
             "base.templates.print.get",
             &json!({"key":key,"company_id":1,"language":"ms"}),
@@ -140,9 +147,9 @@ pub(super) async fn run(
     let Handler::SafeWrite(publish) = registry.operations[operation].definition.handler else {
         return Err("print publication did not use a reviewed write".into());
     };
-    let mut client = app.db.get().await?;
+    let client = db.get_mut().await?;
     let mut tx = boundary
-        .begin(&mut client, admin.mutation_context(operation))
+        .begin(client, admin.mutation_context(operation))
         .await?;
     publish.preview(tx.sql(), admin, &input).await?;
     publish.commit(&mut tx, admin, &input).await?;
@@ -157,8 +164,7 @@ pub(super) async fn run(
         )
         .await?;
     tx.commit().await?;
-    drop(client);
-    let malay = download.0.serve(request(viewer)).await?;
+    let malay = download.0.serve(request(db, viewer, &path, &query)).await?;
     let malay_path = folder.join("work-traveller-ms.pdf");
     std::fs::write(&malay_path, &malay.bytes)?;
     check_pdf(
@@ -191,6 +197,7 @@ pub(super) async fn run(
         .collect();
     let large_routing = definitions
         .publish_routing(
+            db,
             manager,
             1,
             order.product_id,
@@ -200,7 +207,7 @@ pub(super) async fn run(
 
     let current = registry
         .read(
-            &app.db,
+            db,
             admin,
             "base.templates.print.get",
             &json!({"key":key,"company_id":1,"language":"ms"}),
@@ -215,9 +222,9 @@ pub(super) async fn run(
         "key":key, "company_id":1, "language":"ms", "layout":layout.to_string(),
         "review":current["result"]["print"]["review"],
     });
-    let mut client = app.db.get().await?;
+    let client = db.get_mut().await?;
     let mut tx = boundary
-        .begin(&mut client, admin.mutation_context(operation))
+        .begin(client, admin.mutation_context(operation))
         .await?;
     publish.preview(tx.sql(), admin, &input).await?;
     publish.commit(&mut tx, admin, &input).await?;
@@ -231,13 +238,13 @@ pub(super) async fn run(
         )
         .await?;
     tx.commit().await?;
-    drop(client);
 
     let production = app
         .services
         .get::<ProductionExecution>(bilibi_factory_production_execution::SERVICE)?;
     let large_order = production
         .create_order(
+            db,
             manager,
             1,
             &NewOrder {
@@ -266,10 +273,7 @@ pub(super) async fn run(
     let large_path = HashMap::from([("id".into(), large_order.id.to_string())]);
     let large = download
         .0
-        .serve(DownloadRequest {
-            path: &large_path,
-            ..request(viewer)
-        })
+        .serve(request(db, viewer, &large_path, &query))
         .await?;
     let fallback_path = folder.join("work-traveller-fallback.pdf");
     std::fs::write(&fallback_path, &large.bytes)?;

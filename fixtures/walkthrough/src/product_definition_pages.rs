@@ -24,8 +24,10 @@ async fn main() -> Result<(), Error> {
     if std::env::var("BILIBI_FACTORY_FIXTURE").as_deref() != Ok("disposable") {
         return Err("set BILIBI_FACTORY_FIXTURE=disposable".into());
     }
-    let db = bilibi_database::pool(&std::env::var("DATABASE_URL")?)?;
-    bilibi_walkthrough_fixture::install(&db).await?;
+    let pool = bilibi_database_pool::pool(&std::env::var("DATABASE_URL")?)?;
+    let mut unit = pool.open();
+    let db = &mut unit;
+    bilibi_walkthrough_fixture::install(db).await?;
     // The viewer is affiliated with Company 001 like the manager; the
     // fixture leaves every other account unlinked on purpose.
     db.get()
@@ -37,22 +39,31 @@ async fn main() -> Result<(), Error> {
         )
         .await?;
     let origin = std::env::var("APP_ORIGIN")?;
-    let app = bilibi_web::App::new(db.clone(), &origin)?;
+    let app = bilibi_web::App::new(&pool, &origin)?;
     app.services
         .get::<Grants>("base/authz.grants")?
-        .reconcile()
+        .reconcile(db)
         .await?;
     let inventory = app
         .services
         .get::<Inventory>(bilibi_factory_inventory::SERVICE)?;
     let login = app
         .user
-        .login("manager@example.test", bilibi_walkthrough_fixture::PASSWORD)
+        .login(
+            db,
+            "manager@example.test",
+            bilibi_walkthrough_fixture::PASSWORD,
+        )
         .await?;
-    let manager = app.security.guard(&login.token).await?;
-    if inventory.list_units(&manager, 1, None).await?.is_empty() {
+    let manager = app.security.guard(db, &login.token).await?;
+    if inventory
+        .list_units(db, &manager, 1, None)
+        .await?
+        .is_empty()
+    {
         let unit = inventory
             .create_unit(
+                db,
                 &manager,
                 1,
                 &NewUnit {
@@ -64,6 +75,7 @@ async fn main() -> Result<(), Error> {
         for sku in ["XD-INPUT", "XD-OUTPUT"] {
             let item = inventory
                 .create_item(
+                    db,
                     &manager,
                     1,
                     &NewItem {
@@ -76,7 +88,14 @@ async fn main() -> Result<(), Error> {
                 )
                 .await?;
             inventory
-                .register_material(&manager, 1, item.id, unit.id, &MaterialTyping::default())
+                .register_material(
+                    db,
+                    &manager,
+                    1,
+                    item.id,
+                    unit.id,
+                    &MaterialTyping::default(),
+                )
                 .await?;
             println!("item {} = {} (unit {} = each)", item.id, sku, unit.id);
         }

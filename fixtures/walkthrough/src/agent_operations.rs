@@ -49,13 +49,17 @@ struct Actor {
     scope: Scope,
     browser: Browser,
 }
-async fn actor(app: &'static bilibi_web::App, email: &str) -> Result<Actor, Error> {
+async fn actor(
+    db: &mut bilibi_database::Db,
+    app: &'static bilibi_web::App,
+    email: &str,
+) -> Result<Actor, Error> {
     let login = app
         .user
-        .login(email, bilibi_walkthrough_fixture::PASSWORD)
+        .login(db, email, bilibi_walkthrough_fixture::PASSWORD)
         .await?;
     Ok(Actor {
-        scope: app.security.guard(&login.token).await?,
+        scope: app.security.guard(db, &login.token).await?,
         browser: Browser {
             app,
             token: login.token,
@@ -77,8 +81,13 @@ fn op(key: &str, input: Value) -> PlannedOperation {
     }
 }
 /// A review with its plan code withheld from the printout.
-async fn preview(plans: &Plans, who: &Actor, ops: &[PlannedOperation]) -> Result<Value, Error> {
-    let review = plans.preview(&who.browser, ops).await?;
+async fn preview(
+    db: &mut bilibi_database::Db,
+    plans: &Plans,
+    who: &Actor,
+    ops: &[PlannedOperation],
+) -> Result<Value, Error> {
+    let review = plans.preview(db, &who.browser, ops).await?;
     let mut shown = review.clone();
     if let Some(object) = shown.as_object_mut() {
         object.remove("plan_code");
@@ -90,22 +99,22 @@ async fn preview(plans: &Plans, who: &Actor, ops: &[PlannedOperation]) -> Result
     Ok(review)
 }
 async fn commit(
+    db: &mut bilibi_database::Db,
     plans: &Plans,
     who: &Actor,
     _review: &Value,
     ops: &[PlannedOperation],
 ) -> Result<Value, bilibi_agent_api::Error> {
-    plans.commit(&who.scope, &who.browser, ops).await
+    plans.commit(db, &who.scope, &who.browser, ops).await
 }
 async fn read(
     registry: &Registry,
-    db: &bilibi_database::Db,
+    db: &mut bilibi_database::Db,
     who: &Actor,
     key: &str,
     input: Value,
 ) -> Result<Value, Error> {
-    let client = db.get().await?;
-    let value = registry.call(&**client, &who.scope, key, &input).await?;
+    let value = registry.read(db, &who.scope, key, &input).await?;
     Ok(value["result"].clone())
 }
 async fn count(db: &bilibi_database::Db, sql: &str) -> Result<i64, Error> {
@@ -123,28 +132,30 @@ async fn main() -> Result<(), Error> {
     if std::env::var("BILIBI_FACTORY_FIXTURE").as_deref() != Ok("disposable") {
         return Err("set BILIBI_FACTORY_FIXTURE=disposable".into());
     }
-    let db = bilibi_database::pool(&std::env::var("DATABASE_URL")?)?;
-    bilibi_walkthrough_fixture::install(&db).await?;
+    let pool = bilibi_database_pool::pool(&std::env::var("DATABASE_URL")?)?;
+    let mut unit = pool.open();
+    let db = &mut unit;
+    bilibi_walkthrough_fixture::install(db).await?;
     // One App per process: its services bind module-wide singletons.
     let app: &'static bilibi_web::App = Box::leak(Box::new(bilibi_web::App::new(
-        db.clone(),
+        &pool,
         "http://localhost:35592",
     )?));
     // Grants ask for Base Step-up and no fixture account enrolls an
     // authenticator: turn enforcement off, as `BILIBI_ENV=development` does.
     app.step_up.set_enforced(false);
     let grants = app.services.get::<Grants>("base/authz.grants")?;
-    grants.reconcile().await?;
+    grants.reconcile(db).await?;
     let plans = app.services.get::<Plans>("base/agent_api.plans")?;
     let registry = app.services.get::<Registry>("base/agent_api.registry")?;
     let inventory = app
         .services
         .get::<Inventory>(bilibi_factory_inventory::SERVICE)?;
-    let manager = actor(app, "manager@example.test").await?;
-    let viewer = actor(app, "viewer@example.test").await?;
-    let other = actor(app, "manager@other.example.test").await?;
-    let admin = actor(app, "admin@example.test").await?;
-    if count(&db, "SELECT count(*) FROM factory_inventory_transactions").await? != 0 {
+    let manager = actor(db, app, "manager@example.test").await?;
+    let viewer = actor(db, app, "viewer@example.test").await?;
+    let other = actor(db, app, "manager@other.example.test").await?;
+    let admin = actor(db, app, "admin@example.test").await?;
+    if count(db, "SELECT count(*) FROM factory_inventory_transactions").await? != 0 {
         return Err("use a fresh disposable database".into());
     }
 
@@ -229,7 +240,6 @@ async fn main() -> Result<(), Error> {
         guide["title"],
         guide["body"].as_str().map_or(0, str::len)
     );
-    drop(client);
 
     println!("== catalog (Materials page territory, set up through the facade)");
     let mut units = Vec::new();
@@ -237,6 +247,7 @@ async fn main() -> Result<(), Error> {
         units.push(
             inventory
                 .create_unit(
+                    db,
                     &manager.scope,
                     1,
                     &NewUnit {
@@ -253,6 +264,7 @@ async fn main() -> Result<(), Error> {
         items.push(
             inventory
                 .create_material(
+                    db,
                     &manager.scope,
                     1,
                     &NewItem {
@@ -272,6 +284,7 @@ async fn main() -> Result<(), Error> {
     let (alpha, beta) = (items[0], items[1]);
     inventory
         .define_conversion(
+            db,
             &manager.scope,
             1,
             alpha,
@@ -282,10 +295,9 @@ async fn main() -> Result<(), Error> {
 
     println!("== locations");
     let direct = {
-        let client = db.get().await?;
         registry
-            .call(
-                &**client,
+            .read(
+                db,
                 &manager.scope,
                 "factory.inventory.location.create",
                 &json!({"company_id":1,"code":"store","name":"Store"}),
@@ -298,7 +310,7 @@ async fn main() -> Result<(), Error> {
         "factory.inventory.location.create",
         json!({"company_id":1,"code":"  ","name":"Blank"}),
     )];
-    let review = preview(&plans, &manager, &bad).await?;
+    let review = preview(db, &plans, &manager, &bad).await?;
     verify(
         "a blank code is refused in review, no code issued",
         review["valid"] == false && review["plan_code"].is_null(),
@@ -313,44 +325,46 @@ async fn main() -> Result<(), Error> {
             json!({"company_id":1,"code":"floor","name":"Shop floor"}),
         ),
     ];
-    let review = preview(&plans, &manager, &ops).await?;
+    let review = preview(db, &plans, &manager, &ops).await?;
     verify(
         "review made no location",
         review["valid"] == true
-            && count(&db, "SELECT count(*) FROM factory_inventory_locations").await? == 0,
+            && count(db, "SELECT count(*) FROM factory_inventory_locations").await? == 0,
     )?;
-    let viewer_try = plans.preview(&viewer.browser, &ops).await?;
+    let viewer_try = plans.preview(db, &viewer.browser, &ops).await?;
     verify(
         "a viewer's review of the same write is invalid",
         viewer_try["valid"] == false,
     )?;
-    let done = commit(&plans, &manager, &review, &ops).await?;
+    let done = commit(db, &plans, &manager, &review, &ops).await?;
     println!("committed: {done}");
     verify(
         "commit made both locations, audited under the table",
-        count(&db, "SELECT count(*) FROM factory_inventory_locations").await? == 2
-            && count(&db, "SELECT count(*) FROM base_audit_mutations WHERE auditable_type='factory_inventory_locations'").await? == 2,
+        count(db, "SELECT count(*) FROM factory_inventory_locations").await? == 2
+            && count(db, "SELECT count(*) FROM base_audit_mutations WHERE auditable_type='factory_inventory_locations'").await? == 2,
     )?;
     println!(
         "replay of the code: {:?}",
-        commit(&plans, &manager, &review, &ops).await.map(|_| ())
+        commit(db, &plans, &manager, &review, &ops)
+            .await
+            .map(|_| ())
     );
     verify(
         "a used code cannot be replayed",
-        commit(&plans, &manager, &review, &ops).await.is_err(),
+        commit(db, &plans, &manager, &review, &ops).await.is_err(),
     )?;
     let dup = [op(
         "factory.inventory.location.create",
         json!({"company_id":1,"code":"STORE","name":"Again"}),
     )];
-    let review = preview(&plans, &manager, &dup).await?;
+    let review = preview(db, &plans, &manager, &dup).await?;
     verify(
         "a taken code is refused in review",
         review["valid"] == false,
     )?;
     let listed = read(
         &registry,
-        &db,
+        db,
         &viewer,
         "factory.inventory.location.list",
         json!({"company_id":1}),
@@ -371,7 +385,7 @@ async fn main() -> Result<(), Error> {
         "one location: {}",
         read(
             &registry,
-            &db,
+            db,
             &viewer,
             "factory.inventory.location.get",
             json!({"company_id":1,"location_id":store_id})
@@ -392,38 +406,38 @@ async fn main() -> Result<(), Error> {
         )
     };
     let ops = [receipt("h5-receipt-1", "100")];
-    let review = preview(&plans, &manager, &ops).await?;
+    let review = preview(db, &plans, &manager, &ops).await?;
     verify(
         "review shows 100 + 500 g converted to 0.5 kg (100.5 kg after), writes nothing",
         review["valid"] == true
             && review["results"][0]["preview"]["result"]["stock"][0]["after"] == "100.500000000000"
-            && count(&db, "SELECT count(*) FROM factory_inventory_transactions").await? == 0
-            && count(&db, "SELECT count(*) FROM factory_inventory_identities").await? == 0,
+            && count(db, "SELECT count(*) FROM factory_inventory_transactions").await? == 0
+            && count(db, "SELECT count(*) FROM factory_inventory_identities").await? == 0,
     )?;
-    let done = commit(&plans, &manager, &review, &ops).await?;
+    let done = commit(db, &plans, &manager, &review, &ops).await?;
     let receipt_id = done["results"][0]["result"]["result"]["id"]
         .as_i64()
         .ok_or("receipt id")?;
     println!("committed transaction {receipt_id}");
     verify(
         "the receipt, its lot and the audit rows exist once",
-        count(&db, "SELECT count(*) FROM factory_inventory_transactions").await? == 1
-            && count(&db, "SELECT count(*) FROM factory_inventory_identities").await? == 1
-            && count(&db, "SELECT count(*) FROM base_audit_mutations WHERE auditable_type='factory_inventory_transactions'").await? == 1,
+        count(db, "SELECT count(*) FROM factory_inventory_transactions").await? == 1
+            && count(db, "SELECT count(*) FROM factory_inventory_identities").await? == 1
+            && count(db, "SELECT count(*) FROM base_audit_mutations WHERE auditable_type='factory_inventory_transactions'").await? == 1,
     )?;
-    let again = preview(&plans, &manager, &ops).await?;
+    let again = preview(db, &plans, &manager, &ops).await?;
     verify(
         "the same request again reviews as a replay that changes nothing",
         again["results"][0]["preview"]["result"]["replay"] == true,
     )?;
-    let replayed = commit(&plans, &manager, &again, &ops).await?;
+    let replayed = commit(db, &plans, &manager, &again, &ops).await?;
     verify(
         "its commit returns the original transaction and adds no rows",
         replayed["results"][0]["result"]["result"]["id"] == receipt_id
-            && count(&db, "SELECT count(*) FROM factory_inventory_transactions").await? == 1,
+            && count(db, "SELECT count(*) FROM factory_inventory_transactions").await? == 1,
     )?;
     let conflict = [receipt("h5-receipt-1", "7")];
-    let review = preview(&plans, &manager, &conflict).await?;
+    let review = preview(db, &plans, &manager, &conflict).await?;
     verify(
         "the request id with other content is refused",
         review["valid"] == false && review.to_string().contains("Request id conflict"),
@@ -434,8 +448,8 @@ async fn main() -> Result<(), Error> {
             "receipt_measurement":{"supplier_declared":"50","measured_gross":"52.5","tare":"2.5","net":"50","unit_id":units[0],"weighing_point_ref":"SCALE-1"},
             "lines":[{"item_id":beta,"location_id":store_id,"quantity":"50","unit_id":units[0],"observation":"measured"}]}),
     )];
-    let review = preview(&plans, &manager, &weighed).await?;
-    commit(&plans, &manager, &review, &weighed).await?;
+    let review = preview(db, &plans, &manager, &weighed).await?;
+    commit(db, &plans, &manager, &review, &weighed).await?;
     let wrong = [op(
         "factory.inventory.receipt.record",
         json!({"company_id":1,"request_id":"h5-weighed-bad","evidence":"weigh ticket 8",
@@ -444,7 +458,7 @@ async fn main() -> Result<(), Error> {
     )];
     verify(
         "a weigh ticket whose gross less tare is not net is refused",
-        preview(&plans, &manager, &wrong).await?["valid"] == false,
+        preview(db, &plans, &manager, &wrong).await?["valid"] == false,
     )?;
     let production = [op(
         "factory.inventory.receipt.record",
@@ -453,13 +467,13 @@ async fn main() -> Result<(), Error> {
     )];
     verify(
         "production context is not accepted from an agent",
-        preview(&plans, &manager, &production).await?["valid"] == false,
+        preview(db, &plans, &manager, &production).await?["valid"] == false,
     )?;
 
     println!("== transfers, consumption, stock");
     let lot = read(
         &registry,
-        &db,
+        db,
         &viewer,
         "factory.inventory.transaction.get",
         json!({"company_id":1,"transaction_id":receipt_id}),
@@ -478,18 +492,19 @@ async fn main() -> Result<(), Error> {
         json!({"company_id":1,"request_id":"h5-transfer","evidence":"move to the floor",
             "lines":[{"item_id":alpha,"from_location_id":store_id,"to_location_id":floor_id,"quantity":"30","observation":"counted","identity_id":lot_id}]}),
     )];
-    let review = preview(&plans, &manager, &transfer).await?;
-    commit(&plans, &manager, &review, &transfer).await?;
-    let position = |location: i64| {
+    let review = preview(db, &plans, &manager, &transfer).await?;
+    commit(db, &plans, &manager, &review, &transfer).await?;
+    let position = async |db: &mut bilibi_database::Db, location: i64| {
         read(
             &registry,
-            &db,
+            db,
             &viewer,
             "factory.inventory.stock.position",
             json!({"company_id":1,"item_id":alpha,"location_id":location}),
         )
+        .await
     };
-    let (store, floor) = (position(store_id).await?, position(floor_id).await?);
+    let (store, floor) = (position(db, store_id).await?, position(db, floor_id).await?);
     println!("store {store}; floor {floor}");
     verify(
         "stock moved exactly: store 70.5, floor 30",
@@ -501,13 +516,13 @@ async fn main() -> Result<(), Error> {
     )];
     verify(
         "a transfer to the same location is refused",
-        preview(&plans, &manager, &same).await?["valid"] == false,
+        preview(db, &plans, &manager, &same).await?["valid"] == false,
     )?;
     let too_much = [op(
         "factory.inventory.consumption.record",
         json!({"company_id":1,"request_id":"h5-too-much","evidence":"issue","lines":[{"item_id":alpha,"location_id":floor_id,"quantity":"80","observation":"measured"}]}),
     )];
-    let review = preview(&plans, &manager, &too_much).await?;
+    let review = preview(db, &plans, &manager, &too_much).await?;
     verify(
         "consuming more than the location holds is refused",
         review["valid"] == false && review.to_string().contains("Insufficient"),
@@ -519,11 +534,11 @@ async fn main() -> Result<(), Error> {
         )
     };
     let first = [consume("h5-consume-a", "60", store_id)];
-    let stale = preview(&plans, &manager, &first).await?;
+    let stale = preview(db, &plans, &manager, &first).await?;
     let second = [consume("h5-consume-b", "20", store_id)];
-    let review = preview(&plans, &manager, &second).await?;
-    commit(&plans, &manager, &review, &second).await?;
-    let late = commit(&plans, &manager, &stale, &first).await;
+    let review = preview(db, &plans, &manager, &second).await?;
+    commit(db, &plans, &manager, &review, &second).await?;
+    let late = commit(db, &plans, &manager, &stale, &first).await;
     println!(
         "commit of a review made before the stock changed: {:?}",
         late.as_ref().map_err(error_text).map(|_| ())
@@ -535,7 +550,7 @@ async fn main() -> Result<(), Error> {
     verify(
         "and left no transaction behind",
         count(
-            &db,
+            db,
             "SELECT count(*) FROM factory_inventory_transactions WHERE request_id='h5-consume-a'",
         )
         .await?
@@ -544,23 +559,25 @@ async fn main() -> Result<(), Error> {
 
     println!("== a grant revoked between review and commit");
     let ops = [consume("h5-consume-c", "1", store_id)];
-    let review = preview(&plans, &manager, &ops).await?;
+    let review = preview(db, &plans, &manager, &ops).await?;
     grants
         .set_direct(
+            db,
             &admin.scope,
             manager.scope.user(),
             "factory.inventory.configuration.manage",
             Some(bilibi_authz::grants::Direct::Deny),
         )
         .await?;
-    let revoked = commit(&plans, &manager, &review, &ops).await;
+    let revoked = commit(db, &plans, &manager, &review, &ops).await;
     println!(
         "commit after revocation: {:?}",
         revoked.as_ref().map_err(error_text).map(|_| ())
     );
-    verify("the commit is refused and writes nothing", revoked.is_err() && count(&db, "SELECT count(*) FROM factory_inventory_transactions WHERE request_id='h5-consume-c'").await? == 0)?;
+    verify("the commit is refused and writes nothing", revoked.is_err() && count(db, "SELECT count(*) FROM factory_inventory_transactions WHERE request_id='h5-consume-c'").await? == 0)?;
     grants
         .set_direct(
+            db,
             &admin.scope,
             manager.scope.user(),
             "factory.inventory.configuration.manage",
@@ -574,9 +591,9 @@ async fn main() -> Result<(), Error> {
         json!({"company_id":1,"request_id":"h5-correction","evidence":"cycle count","reason":"short by 5 on recount","corrects_transaction_id":receipt_id,
             "lines":[{"item_id":alpha,"location_id":store_id,"quantity":"-5","observation":"counted","identity_id":lot_id}]}),
     )];
-    let review = preview(&plans, &manager, &correction).await?;
-    commit(&plans, &manager, &review, &correction).await?;
-    let store = position(store_id).await?;
+    let review = preview(db, &plans, &manager, &correction).await?;
+    commit(db, &plans, &manager, &review, &correction).await?;
+    let store = position(db, store_id).await?;
     verify(
         "the signed correction lowers the store to 45.5",
         store["quantity"] == "45.500000000000",
@@ -588,13 +605,13 @@ async fn main() -> Result<(), Error> {
     )];
     verify(
         "a correction without a reason is refused",
-        preview(&plans, &manager, &unreasoned).await?["valid"] == false,
+        preview(db, &plans, &manager, &unreasoned).await?["valid"] == false,
     )?;
 
     println!("== transaction and genealogy reads");
     let listed = read(
         &registry,
-        &db,
+        db,
         &viewer,
         "factory.inventory.transaction.list",
         json!({"company_id":1,"item_id":alpha,"limit":3}),
@@ -612,7 +629,7 @@ async fn main() -> Result<(), Error> {
     )?;
     let corrections = read(
         &registry,
-        &db,
+        db,
         &viewer,
         "factory.inventory.transaction.corrections",
         json!({"company_id":1,"transaction_id":receipt_id}),
@@ -626,7 +643,7 @@ async fn main() -> Result<(), Error> {
         "balance: {}",
         read(
             &registry,
-            &db,
+            db,
             &viewer,
             "factory.inventory.transaction.balance",
             json!({"company_id":1,"transaction_id":receipt_id})
@@ -637,7 +654,7 @@ async fn main() -> Result<(), Error> {
         "identity: {}",
         read(
             &registry,
-            &db,
+            db,
             &viewer,
             "factory.inventory.identity.get",
             json!({"company_id":1,"identity_id":lot_id})
@@ -646,7 +663,7 @@ async fn main() -> Result<(), Error> {
     );
     let positions = read(
         &registry,
-        &db,
+        db,
         &viewer,
         "factory.inventory.identity.positions",
         json!({"company_id":1,"identity_id":lot_id}),
@@ -663,7 +680,7 @@ async fn main() -> Result<(), Error> {
     )?;
     let trace = read(
         &registry,
-        &db,
+        db,
         &viewer,
         "factory.inventory.identity.trace",
         json!({"company_id":1,"identity_id":lot_id,"direction":"backward"}),
@@ -682,7 +699,7 @@ async fn main() -> Result<(), Error> {
         "draws: {}",
         read(
             &registry,
-            &db,
+            db,
             &viewer,
             "factory.inventory.identity.draws",
             json!({"company_id":1,"identity_id":lot_id})
@@ -692,10 +709,9 @@ async fn main() -> Result<(), Error> {
 
     println!("== another tenant");
     let hidden = {
-        let client = db.get().await?;
         registry
-            .call(
-                &**client,
+            .read(
+                db,
                 &other.scope,
                 "factory.inventory.location.list",
                 &json!({"company_id":1}),
@@ -711,18 +727,18 @@ async fn main() -> Result<(), Error> {
     );
     verify(
         "another tenant's account cannot read or review",
-        hidden.is_err() && preview(&plans, &other, &ops).await?["valid"] == false,
+        hidden.is_err() && preview(db, &plans, &other, &ops).await?["valid"] == false,
     )?;
 
     println!("== totals");
     println!(
         "transactions={} entries={} audited transaction rows={}",
-        count(&db, "SELECT count(*) FROM factory_inventory_transactions").await?,
-        count(&db, "SELECT count(*) FROM factory_inventory_transaction_entries").await?,
-        count(&db, "SELECT count(*) FROM base_audit_mutations WHERE auditable_type='factory_inventory_transactions'").await?,
+        count(db, "SELECT count(*) FROM factory_inventory_transactions").await?,
+        count(db, "SELECT count(*) FROM factory_inventory_transaction_entries").await?,
+        count(db, "SELECT count(*) FROM base_audit_mutations WHERE auditable_type='factory_inventory_transactions'").await?,
     );
     if let Ok(api) = std::env::var("BILIBI_FACTORY_API") {
-        over_http(app, &manager, &api, alpha, store_id, floor_id, lot_id).await?;
+        over_http(db, app, &manager, &api, alpha, store_id, floor_id, lot_id).await?;
     }
     Ok(())
 }
@@ -763,6 +779,7 @@ fn curl(
 /// The same operations through the running app's `/api/v1` edge, with a real
 /// OAuth device grant approved by the manager and redeemed for a bearer.
 async fn over_http(
+    db: &mut bilibi_database::Db,
     app: &'static bilibi_web::App,
     manager: &Actor,
     api: &str,
@@ -773,15 +790,12 @@ async fn over_http(
 ) -> Result<(), Error> {
     println!("== over HTTP at {api}");
     let access = app.services.get::<AgentAccess>("core/agent.grants")?;
-    let start = access.start_device(CLIENT_ID, "H5 walkthrough").await?;
+    let start = access.start_device(db, CLIENT_ID, "H5 walkthrough").await?;
     access
-        .decide(&manager.scope, &start.user_code, Decision::Approve)
+        .decide(db, &manager.scope, &start.user_code, Decision::Approve)
         .await?;
     // Time travel on the disposable row: the client may poll now.
-    let db = app
-        .services
-        .get::<bilibi_database::Db>("base/database.pool")?;
-    db.get()
+    bilibi_walkthrough_fixture::checking()
         .await?
         .execute(
             "UPDATE core_agent_devices SET next_poll_at=now() WHERE status='approved'",
@@ -789,7 +803,7 @@ async fn over_http(
         )
         .await?;
     let token = access
-        .exchange(CLIENT_ID, &start.device_code)
+        .exchange(db, CLIENT_ID, &start.device_code)
         .await?
         .access_token;
     let found = curl(api, &token, "GET", "/api/v1/search?q=transfer", None)?;

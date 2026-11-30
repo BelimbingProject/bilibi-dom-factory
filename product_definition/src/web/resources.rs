@@ -3,6 +3,7 @@
 use super::shared::{self as s, Notice, PageView, Result};
 use super::Pages;
 use crate::{contributions::MANAGE, NewResource, Resource, ResourceType, ResourceUpdate};
+use bilibi_database::Db;
 use bilibi_tenancy::Scope;
 use bilibi_ui::{
     Button, ButtonVariant, Choice, ConfirmDialog, Field, FlexRow, Html, InputKind, ListColumns,
@@ -69,15 +70,15 @@ impl Resources {
         })
     }
 
-    async fn load(&mut self, scope: &Scope) -> Result<()> {
-        self.can_manage = s::can(&self.pages.db, scope, MANAGE).await?;
+    async fn load(&mut self, db: &Db, scope: &Scope) -> Result<()> {
+        self.can_manage = s::can(db, scope, MANAGE).await?;
         self.resources = Vec::new();
         self.types = Vec::new();
         match s::company(scope) {
             Some(company) => {
                 let facade = &self.pages.definitions;
-                let resources = facade.list_resources(scope, company, None).await;
-                let types = facade.list_resource_types(scope, company, None).await;
+                let resources = facade.list_resources(db, scope, company, None).await;
+                let types = facade.list_resource_types(db, scope, company, None).await;
                 match (s::refusal(resources)?, s::refusal(types)?) {
                     (Ok(resources), Ok(types)) => {
                         self.resources = resources;
@@ -92,11 +93,16 @@ impl Resources {
         Ok(())
     }
 
-    pub(super) async fn refresh(&mut self, scope: &Scope) -> Result<()> {
-        self.load(scope).await
+    pub(super) async fn refresh(&mut self, db: &bilibi_database::Db, scope: &Scope) -> Result<()> {
+        self.load(db, scope).await
     }
 
-    pub(super) async fn event(&mut self, scope: &Scope, payload: &Value) -> Result<()> {
+    pub(super) async fn event(
+        &mut self,
+        db: &mut Db,
+        scope: &Scope,
+        payload: &Value,
+    ) -> Result<()> {
         self.notice.begin();
         let kind = s::text(payload, "type").ok_or(bilibi_database::Error::Invalid)?;
         match kind {
@@ -117,10 +123,10 @@ impl Resources {
             "new" | "edit" | "save_resource" | "request_retire" | "retire" => {}
             _ => return Err(bilibi_database::Error::Invalid),
         }
-        if !s::can(&self.pages.db, scope, MANAGE).await? {
+        if !s::can(db, scope, MANAGE).await? {
             self.pending_retire = None;
             self.notice.fail(DENIED);
-            return self.load(scope).await;
+            return self.load(db, scope).await;
         }
         let company = s::company(scope);
         match kind {
@@ -129,20 +135,26 @@ impl Resources {
                 self.draft = Draft::blank();
                 self.notice.error = None;
             }
-            "edit" => self.edit(scope, company, payload).await?,
-            "save_resource" => self.save(scope, company, payload).await?,
+            "edit" => self.edit(db, scope, company, payload).await?,
+            "save_resource" => self.save(db, scope, company, payload).await?,
             "request_retire" => match s::id(payload) {
                 Some(id) if self.resources.iter().any(|r| r.id == id && !r.retired) => {
                     self.pending_retire = Some(id);
                 }
                 _ => self.notice.fail("Resource not found"),
             },
-            _ => self.retire(scope, company).await?,
+            _ => self.retire(db, scope, company).await?,
         }
-        self.load(scope).await
+        self.load(db, scope).await
     }
 
-    async fn edit(&mut self, scope: &Scope, company: Option<i64>, payload: &Value) -> Result<()> {
+    async fn edit(
+        &mut self,
+        db: &bilibi_database::Db,
+        scope: &Scope,
+        company: Option<i64>,
+        payload: &Value,
+    ) -> Result<()> {
         let (Some(company), Some(id)) = (company, s::id(payload)) else {
             self.notice.fail("Resource not found");
             return Ok(());
@@ -150,7 +162,7 @@ impl Resources {
         let found = self
             .pages
             .definitions
-            .get_resource(scope, company, id)
+            .get_resource(db, scope, company, id)
             .await;
         match s::refusal(found)? {
             Ok(resource) => {
@@ -168,7 +180,13 @@ impl Resources {
         Ok(())
     }
 
-    async fn save(&mut self, scope: &Scope, company: Option<i64>, payload: &Value) -> Result<()> {
+    async fn save(
+        &mut self,
+        db: &mut bilibi_database::Db,
+        scope: &Scope,
+        company: Option<i64>,
+        payload: &Value,
+    ) -> Result<()> {
         let posted = s::form(payload, FORM)?;
         let draft = Draft {
             code: s::pick(&posted, "code"),
@@ -199,7 +217,7 @@ impl Resources {
                         resource_type_id,
                         properties,
                     };
-                    facade.create_resource(scope, company, &new).await
+                    facade.create_resource(db, scope, company, &new).await
                 }
                 Err(_) => Err(crate::Error::ResourceTypeNotFound),
             },
@@ -209,7 +227,9 @@ impl Resources {
                     name: Some(draft.name.clone()),
                     properties: Some(properties),
                 };
-                facade.update_resource(scope, company, id, &update).await
+                facade
+                    .update_resource(db, scope, company, id, &update)
+                    .await
             }
             None => Err(crate::Error::ResourceNotFound),
         };
@@ -227,7 +247,12 @@ impl Resources {
         Ok(())
     }
 
-    async fn retire(&mut self, scope: &Scope, company: Option<i64>) -> Result<()> {
+    async fn retire(
+        &mut self,
+        db: &mut bilibi_database::Db,
+        scope: &Scope,
+        company: Option<i64>,
+    ) -> Result<()> {
         let (Some(company), Some(id)) = (company, self.pending_retire.take()) else {
             self.notice.fail("Resource not found");
             return Ok(());
@@ -235,7 +260,7 @@ impl Resources {
         let done = self
             .pages
             .definitions
-            .retire_resource(scope, company, id)
+            .retire_resource(db, scope, company, id)
             .await;
         match s::refusal(done)? {
             Ok(_) => self.notice.success("Resource retired."),

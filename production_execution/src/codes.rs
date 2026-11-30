@@ -6,6 +6,7 @@ use crate::{
     Error, ProductionExecution, Result,
 };
 use bilibi_database::Change;
+use bilibi_database::Db;
 use bilibi_tenancy::Scope;
 use serde_json::{json, Value};
 
@@ -104,35 +105,43 @@ macro_rules! code_facade {
     ($list:ident,$get:ident,$create:ident,$update:ident,$table:ident) => {
         pub async fn $list(
             &self,
+            db: &Db,
             scope: &Scope,
             company: i64,
             active: Option<bool>,
         ) -> Result<Vec<Value>> {
-            let c = self.db.get().await.map_err(bilibi_database::Error::from)?;
+            let c = db.get().await.map_err(bilibi_database::Error::from)?;
             bilibi_company::authorize_work_target(&**c, scope, company, VIEW).await?;
             bilibi_company::require_live(&**c, scope, company).await?;
             capture::list(&**c, scope, company, Table::$table, None, active).await
         }
-        pub async fn $get(&self, scope: &Scope, company: i64, id: i64) -> Result<Value> {
-            let c = self.db.get().await.map_err(bilibi_database::Error::from)?;
+        pub async fn $get(&self, db: &Db, scope: &Scope, company: i64, id: i64) -> Result<Value> {
+            let c = db.get().await.map_err(bilibi_database::Error::from)?;
             bilibi_company::authorize_work_target(&**c, scope, company, VIEW).await?;
             bilibi_company::require_live(&**c, scope, company).await?;
             Ok(capture::public(
                 capture::get(&**c, scope, company, Table::$table, id).await?,
             ))
         }
-        pub async fn $create(&self, scope: &Scope, company: i64, attrs: &Value) -> Result<Value> {
-            self.save_code(scope, company, Table::$table, None, attrs)
+        pub async fn $create(
+            &self,
+            db: &mut Db,
+            scope: &Scope,
+            company: i64,
+            attrs: &Value,
+        ) -> Result<Value> {
+            self.save_code(db, scope, company, Table::$table, None, attrs)
                 .await
         }
         pub async fn $update(
             &self,
+            db: &mut Db,
             scope: &Scope,
             company: i64,
             id: i64,
             attrs: &Value,
         ) -> Result<Value> {
-            self.save_code(scope, company, Table::$table, Some(id), attrs)
+            self.save_code(db, scope, company, Table::$table, Some(id), attrs)
                 .await
         }
     };
@@ -162,17 +171,18 @@ impl ProductionExecution {
 
     async fn save_code(
         &self,
+        db: &mut Db,
         scope: &Scope,
         company: i64,
         table: Table,
         key: Option<i64>,
         attrs: &Value,
     ) -> Result<Value> {
-        let mut c = self.db.get().await.map_err(bilibi_database::Error::from)?;
+        let c = db.get_mut().await.map_err(bilibi_database::Error::from)?;
         let mut tx = self
             .mutations
             .begin(
-                &mut c,
+                c,
                 scope.mutation_context("factory.production_execution.configure_capture"),
             )
             .await?;

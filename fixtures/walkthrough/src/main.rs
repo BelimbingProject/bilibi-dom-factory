@@ -8,7 +8,6 @@
 use bilibi_authz::{
     grants::Grants, CapabilityDefinition, RoleDefinition, VocabularyContribution, VOCABULARY,
 };
-use bilibi_database::pool;
 use bilibi_factory_inventory::{
     Decimal, Inventory, ItemSettings, ItemUpdate, Map, MaterialTypeUpdate, MaterialTyping, NewItem,
     NewLocation, NewMaterialType, NewUnit, PropertyDefinition, Value, SERVICE,
@@ -58,27 +57,33 @@ async fn main() -> Result<(), Error> {
     if std::env::var("BILIBI_FACTORY_FIXTURE").as_deref() != Ok("disposable") {
         return Err("set BILIBI_FACTORY_FIXTURE=disposable for this walkthrough".into());
     }
-    let db = pool(&std::env::var("DATABASE_URL")?)?;
-    bilibi_walkthrough_fixture::install(&db).await?;
-    let app = bilibi_web::App::new(db.clone(), "http://localhost:35591")?;
+    let pool = bilibi_database_pool::pool(&std::env::var("DATABASE_URL")?)?;
+    let mut unit = pool.open();
+    let db = &mut unit;
+    bilibi_walkthrough_fixture::install(db).await?;
+    let app = bilibi_web::App::new(&pool, "http://localhost:35591")?;
     app.services
         .get::<Grants>("base/authz.grants")?
-        .reconcile()
+        .reconcile(db)
         .await?;
     let inventory = app.services.get::<Inventory>(SERVICE)?;
-    async fn login(app: &bilibi_web::App, email: &str) -> Result<Scope, Error> {
+    async fn login(
+        db: &mut bilibi_database::Db,
+        app: &bilibi_web::App,
+        email: &str,
+    ) -> Result<Scope, Error> {
         let login = app
             .user
-            .login(email, bilibi_walkthrough_fixture::PASSWORD)
+            .login(db, email, bilibi_walkthrough_fixture::PASSWORD)
             .await?;
-        Ok(app.security.guard(&login.token).await?)
+        Ok(app.security.guard(db, &login.token).await?)
     }
-    let manager = login(&app, "manager@example.test").await?;
-    let viewer = login(&app, "viewer@example.test").await?;
-    let staff = login(&app, "staff@example.test").await?;
-    let other = login(&app, "manager@other.example.test").await?;
+    let manager = login(db, &app, "manager@example.test").await?;
+    let viewer = login(db, &app, "viewer@example.test").await?;
+    let staff = login(db, &app, "staff@example.test").await?;
+    let other = login(db, &app, "manager@other.example.test").await?;
 
-    let client = db.get().await?;
+    let client = bilibi_walkthrough_fixture::checking().await?;
     let audited_before: i64 = client
         .query_one("SELECT COALESCE(max(id),0) FROM base_audit_mutations", &[])
         .await?
@@ -110,13 +115,14 @@ async fn main() -> Result<(), Error> {
     println!("== item settings (company 1)");
     show(
         "effective at first",
-        inventory.item_settings(&manager, 1).await,
+        inventory.item_settings(db, &manager, 1).await,
     );
     let statuses = vec!["draft".to_owned(), "active".into(), "retired".into()];
     show(
         "configure",
         inventory
             .configure_item_settings(
+                db,
                 &manager,
                 1,
                 &ItemSettings {
@@ -128,12 +134,13 @@ async fn main() -> Result<(), Error> {
     );
     show(
         "overrides",
-        inventory.item_setting_overrides(&manager, 1).await,
+        inventory.item_setting_overrides(db, &manager, 1).await,
     );
     refused(
         "duplicate statuses",
         inventory
             .configure_item_settings(
+                db,
                 &manager,
                 1,
                 &ItemSettings {
@@ -147,6 +154,7 @@ async fn main() -> Result<(), Error> {
         "padded status",
         inventory
             .configure_item_settings(
+                db,
                 &manager,
                 1,
                 &ItemSettings {
@@ -160,6 +168,7 @@ async fn main() -> Result<(), Error> {
         "lower-case currency",
         inventory
             .configure_item_settings(
+                db,
                 &manager,
                 1,
                 &ItemSettings {
@@ -171,12 +180,13 @@ async fn main() -> Result<(), Error> {
     );
     show(
         "company 2 inherits nothing",
-        inventory.item_settings(&manager, 2).await,
+        inventory.item_settings(db, &manager, 2).await,
     );
     show(
         "clear the currency override",
         inventory
             .configure_item_settings(
+                db,
                 &manager,
                 1,
                 &ItemSettings {
@@ -193,6 +203,7 @@ async fn main() -> Result<(), Error> {
             &format!("create {code}"),
             inventory
                 .create_unit(
+                    db,
                     &manager,
                     1,
                     &NewUnit {
@@ -207,6 +218,7 @@ async fn main() -> Result<(), Error> {
         "duplicate code",
         inventory
             .create_unit(
+                db,
                 &manager,
                 1,
                 &NewUnit {
@@ -219,13 +231,14 @@ async fn main() -> Result<(), Error> {
     refused(
         "blank code and name",
         inventory
-            .create_unit(&manager, 1, &NewUnit::default())
+            .create_unit(db, &manager, 1, &NewUnit::default())
             .await,
     );
     refused(
         "code over 32",
         inventory
             .create_unit(
+                db,
                 &manager,
                 1,
                 &NewUnit {
@@ -235,7 +248,7 @@ async fn main() -> Result<(), Error> {
             )
             .await,
     );
-    let units = inventory.list_units(&manager, 1, None).await?;
+    let units = inventory.list_units(db, &manager, 1, None).await?;
     show("list", &units);
     let pcs = units
         .iter()
@@ -244,25 +257,29 @@ async fn main() -> Result<(), Error> {
         .unwrap_or_default();
     show(
         "rename pcs",
-        inventory.rename_unit(&manager, 1, pcs, "Each").await,
+        inventory.rename_unit(db, &manager, 1, pcs, "Each").await,
     );
-    show("retire pcs", inventory.retire_unit(&manager, 1, pcs).await);
+    show(
+        "retire pcs",
+        inventory.retire_unit(db, &manager, 1, pcs).await,
+    );
     refused(
         "rename a retired unit",
-        inventory.rename_unit(&manager, 1, pcs, "Again").await,
+        inventory.rename_unit(db, &manager, 1, pcs, "Again").await,
     );
     refused(
         "retire it twice",
-        inventory.retire_unit(&manager, 1, pcs).await,
+        inventory.retire_unit(db, &manager, 1, pcs).await,
     );
     refused(
         "limit 501",
-        inventory.list_units(&manager, 1, Some(501)).await,
+        inventory.list_units(db, &manager, 1, Some(501)).await,
     );
     show(
         "company 2 unit",
         inventory
             .create_unit(
+                db,
                 &manager,
                 2,
                 &NewUnit {
@@ -274,7 +291,7 @@ async fn main() -> Result<(), Error> {
     );
     refused(
         "a company 2 unit read through company 1",
-        inventory.get_unit(&manager, 1, pcs + 1000).await,
+        inventory.get_unit(db, &manager, 1, pcs + 1000).await,
     );
 
     println!("== locations");
@@ -282,6 +299,7 @@ async fn main() -> Result<(), Error> {
         "create",
         inventory
             .create_location(
+                db,
                 &manager,
                 1,
                 &NewLocation {
@@ -295,6 +313,7 @@ async fn main() -> Result<(), Error> {
         "same code, other case",
         inventory
             .create_location(
+                db,
                 &manager,
                 1,
                 &NewLocation {
@@ -304,13 +323,17 @@ async fn main() -> Result<(), Error> {
             )
             .await,
     );
-    show("list", inventory.list_locations(&manager, 1, None).await);
+    show(
+        "list",
+        inventory.list_locations(db, &manager, 1, None).await,
+    );
 
     println!("== items (company 1 statuses: draft, active, retired; no default currency)");
     show(
         "create with the default status",
         inventory
             .create_item(
+                db,
                 &manager,
                 1,
                 &NewItem {
@@ -327,6 +350,7 @@ async fn main() -> Result<(), Error> {
         "duplicate SKU, other case",
         inventory
             .create_item(
+                db,
                 &manager,
                 1,
                 &NewItem {
@@ -342,6 +366,7 @@ async fn main() -> Result<(), Error> {
         "status outside the vocabulary, no currency, negative quantity",
         inventory
             .create_item(
+                db,
                 &manager,
                 1,
                 &NewItem {
@@ -358,6 +383,7 @@ async fn main() -> Result<(), Error> {
         "company 2 has no vocabulary, so a status is required",
         inventory
             .create_item(
+                db,
                 &manager,
                 2,
                 &NewItem {
@@ -371,12 +397,14 @@ async fn main() -> Result<(), Error> {
     );
     show(
         "by SKU, lower case",
-        inventory.get_item_by_sku(&manager, 1, "sheet-001").await,
+        inventory
+            .get_item_by_sku(db, &manager, 1, "sheet-001")
+            .await,
     );
     show(
         "list status active",
         inventory
-            .list_items(&manager, 1, Some("active"), None)
+            .list_items(db, &manager, 1, Some("active"), None)
             .await
             .map(|items| items.len()),
     );
@@ -400,6 +428,7 @@ async fn main() -> Result<(), Error> {
     ];
     let sheet_type = inventory
         .create_material_type(
+            db,
             &manager,
             1,
             &NewMaterialType {
@@ -415,6 +444,7 @@ async fn main() -> Result<(), Error> {
         "duplicate key",
         inventory
             .create_material_type(
+                db,
                 &manager,
                 1,
                 &NewMaterialType {
@@ -429,6 +459,7 @@ async fn main() -> Result<(), Error> {
         "unit on a string property",
         inventory
             .create_material_type(
+                db,
                 &manager,
                 1,
                 &NewMaterialType {
@@ -446,6 +477,7 @@ async fn main() -> Result<(), Error> {
         "taken code",
         inventory
             .create_material_type(
+                db,
                 &manager,
                 1,
                 &NewMaterialType {
@@ -458,6 +490,7 @@ async fn main() -> Result<(), Error> {
     );
     let spare_type = inventory
         .create_material_type(
+            db,
             &manager,
             1,
             &NewMaterialType {
@@ -471,13 +504,14 @@ async fn main() -> Result<(), Error> {
     show(
         "retire type C",
         inventory
-            .retire_material_type(&manager, 1, spare_type)
+            .retire_material_type(db, &manager, 1, spare_type)
             .await,
     );
     refused(
         "edit a retired type",
         inventory
             .update_material_type(
+                db,
                 &manager,
                 1,
                 spare_type,
@@ -520,6 +554,7 @@ async fn main() -> Result<(), Error> {
         "create with a type and values",
         inventory
             .create_material(
+                db,
                 &manager,
                 1,
                 &new_item("mat-1"),
@@ -534,17 +569,18 @@ async fn main() -> Result<(), Error> {
     refused(
         "missing required value (and the item is not created)",
         inventory
-            .create_material(&manager, 1, &new_item("mat-2"), kg, &typed(Map::new()))
+            .create_material(db, &manager, 1, &new_item("mat-2"), kg, &typed(Map::new()))
             .await,
     );
     show(
         "item mat-2 after the refusal",
-        inventory.get_item_by_sku(&manager, 1, "mat-2").await,
+        inventory.get_item_by_sku(db, &manager, 1, "mat-2").await,
     );
     refused(
         "undefined key",
         inventory
             .create_material(
+                db,
                 &manager,
                 1,
                 &new_item("mat-2"),
@@ -560,6 +596,7 @@ async fn main() -> Result<(), Error> {
         "wrong value type",
         inventory
             .create_material(
+                db,
                 &manager,
                 1,
                 &new_item("mat-2"),
@@ -572,6 +609,7 @@ async fn main() -> Result<(), Error> {
         "values without a type",
         inventory
             .create_material(
+                db,
                 &manager,
                 1,
                 &new_item("mat-2"),
@@ -587,6 +625,7 @@ async fn main() -> Result<(), Error> {
         "a retired type",
         inventory
             .create_material(
+                db,
                 &manager,
                 1,
                 &new_item("mat-2"),
@@ -602,6 +641,7 @@ async fn main() -> Result<(), Error> {
         "a retired native unit",
         inventory
             .create_material(
+                db,
                 &manager,
                 1,
                 &new_item("mat-2"),
@@ -611,26 +651,30 @@ async fn main() -> Result<(), Error> {
             .await,
     );
     let sheet = inventory
-        .get_item_by_sku(&manager, 1, "SHEET-001")
+        .get_item_by_sku(db, &manager, 1, "SHEET-001")
         .await?
         .id;
     show(
         "register an existing item without a type",
         inventory
-            .register_material(&manager, 1, sheet, g, &MaterialTyping::default())
+            .register_material(db, &manager, 1, sheet, g, &MaterialTyping::default())
             .await,
     );
     refused(
         "register it twice",
         inventory
-            .register_material(&manager, 1, sheet, kg, &MaterialTyping::default())
+            .register_material(db, &manager, 1, sheet, kg, &MaterialTyping::default())
             .await,
     );
-    let mat = inventory.get_item_by_sku(&manager, 1, "MAT-1").await?.id;
+    let mat = inventory
+        .get_item_by_sku(db, &manager, 1, "MAT-1")
+        .await?
+        .id;
     show(
         "update details and values",
         inventory
             .update_material(
+                db,
                 &manager,
                 1,
                 mat,
@@ -648,6 +692,7 @@ async fn main() -> Result<(), Error> {
         "update with a status outside the vocabulary",
         inventory
             .update_material(
+                db,
                 &manager,
                 1,
                 mat,
@@ -663,6 +708,7 @@ async fn main() -> Result<(), Error> {
         "change definitions of a type in use",
         inventory
             .update_material_type(
+                db,
                 &manager,
                 1,
                 sheet_type,
@@ -677,6 +723,7 @@ async fn main() -> Result<(), Error> {
         "rename a type in use",
         inventory
             .update_material_type(
+                db,
                 &manager,
                 1,
                 sheet_type,
@@ -690,98 +737,101 @@ async fn main() -> Result<(), Error> {
     );
     refused(
         "retire kg, an active material's native unit",
-        inventory.retire_unit(&manager, 1, kg).await,
+        inventory.retire_unit(db, &manager, 1, kg).await,
     );
-    show("list", inventory.list_materials(&manager, 1, None).await);
+    show(
+        "list",
+        inventory.list_materials(db, &manager, 1, None).await,
+    );
 
     println!("== conversions (mat-1, native kg)");
     for factor in ["0.001", "0.0010"] {
         show(
             &format!("g at {factor}"),
             inventory
-                .define_conversion(&manager, 1, mat, g, factor.parse::<Decimal>()?)
+                .define_conversion(db, &manager, 1, mat, g, factor.parse::<Decimal>()?)
                 .await,
         );
     }
     refused(
         "the native unit",
         inventory
-            .define_conversion(&manager, 1, mat, kg, Decimal::ONE)
+            .define_conversion(db, &manager, 1, mat, kg, Decimal::ONE)
             .await,
     );
     refused(
         "a retired unit",
         inventory
-            .define_conversion(&manager, 1, mat, pcs, Decimal::ONE)
+            .define_conversion(db, &manager, 1, mat, pcs, Decimal::ONE)
             .await,
     );
     for factor in ["0", "0.0000000000001", "1000000000000"] {
         refused(
             &format!("factor {factor}"),
             inventory
-                .define_conversion(&manager, 1, mat, g, factor.parse::<Decimal>()?)
+                .define_conversion(db, &manager, 1, mat, g, factor.parse::<Decimal>()?)
                 .await,
         );
     }
     show(
         "every version",
-        inventory.list_conversions(&manager, 1, mat).await,
+        inventory.list_conversions(db, &manager, 1, mat).await,
     );
     show(
         "current",
-        inventory.get_conversion(&manager, 1, mat, g, None).await,
+        inventory
+            .get_conversion(db, &manager, 1, mat, g, None)
+            .await,
     );
     show(
         "version 1",
-        inventory.get_conversion(&manager, 1, mat, g, Some(1)).await,
+        inventory
+            .get_conversion(db, &manager, 1, mat, g, Some(1))
+            .await,
     );
     refused(
         "version 9",
-        inventory.get_conversion(&manager, 1, mat, g, Some(9)).await,
+        inventory
+            .get_conversion(db, &manager, 1, mat, g, Some(9))
+            .await,
     );
+    let plain = inventory
+        .create_item(db, &manager, 1, &new_item("plain"))
+        .await?;
     refused(
         "conversions of an item that is not a material",
-        inventory
-            .list_conversions(
-                &manager,
-                1,
-                inventory
-                    .create_item(&manager, 1, &new_item("plain"))
-                    .await?
-                    .id,
-            )
-            .await,
+        inventory.list_conversions(db, &manager, 1, plain.id).await,
     );
 
     println!("== retirement");
     show(
         "retire mat-1",
-        inventory.retire_material(&manager, 1, mat).await,
+        inventory.retire_material(db, &manager, 1, mat).await,
     );
     refused(
         "retire it twice",
-        inventory.retire_material(&manager, 1, mat).await,
+        inventory.retire_material(db, &manager, 1, mat).await,
     );
     refused(
         "update a retired material",
         inventory
-            .update_material(&manager, 1, mat, &ItemUpdate::default(), &Map::new())
+            .update_material(db, &manager, 1, mat, &ItemUpdate::default(), &Map::new())
             .await,
     );
     show(
         "retire kg once its only material is retired",
-        inventory.retire_unit(&manager, 1, kg).await,
+        inventory.retire_unit(db, &manager, 1, kg).await,
     );
     refused(
         "a company 1 material read through company 2",
-        inventory.get_material(&manager, 2, mat).await,
+        inventory.get_material(db, &manager, 2, mat).await,
     );
 
     println!("== who may do what");
     show(
         "viewer lists units",
         inventory
-            .list_units(&viewer, 1, None)
+            .list_units(db, &viewer, 1, None)
             .await
             .map(|u| u.len()),
     );
@@ -789,6 +839,7 @@ async fn main() -> Result<(), Error> {
         "viewer creates a unit",
         inventory
             .create_unit(
+                db,
                 &viewer,
                 1,
                 &NewUnit {
@@ -801,47 +852,47 @@ async fn main() -> Result<(), Error> {
     refused(
         "viewer configures",
         inventory
-            .configure_item_settings(&viewer, 1, &ItemSettings::default())
+            .configure_item_settings(db, &viewer, 1, &ItemSettings::default())
             .await,
     );
     show(
         "viewer lists items",
         inventory
-            .list_items(&viewer, 1, None, None)
+            .list_items(db, &viewer, 1, None, None)
             .await
             .map(|items| items.len()),
     );
     refused(
         "viewer creates an item",
         inventory
-            .create_item(&viewer, 1, &new_item("viewer-1"))
+            .create_item(db, &viewer, 1, &new_item("viewer-1"))
             .await,
     );
     refused(
         "viewer creates a material type",
         inventory
-            .create_material_type(&viewer, 1, &NewMaterialType::default())
+            .create_material_type(db, &viewer, 1, &NewMaterialType::default())
             .await,
     );
     refused(
         "staff (no capability) lists materials",
-        inventory.list_materials(&staff, 1, None).await,
+        inventory.list_materials(db, &staff, 1, None).await,
     );
     refused(
         "other tenant reads company 1 items",
-        inventory.list_items(&other, 1, None, None).await,
+        inventory.list_items(db, &other, 1, None, None).await,
     );
     refused(
         "staff (no capability) lists",
-        inventory.list_units(&staff, 1, None).await,
+        inventory.list_units(db, &staff, 1, None).await,
     );
     refused(
         "other tenant reads company 1",
-        inventory.list_units(&other, 1, None).await,
+        inventory.list_units(db, &other, 1, None).await,
     );
     refused(
         "missing company",
-        inventory.list_units(&manager, 9999, None).await,
+        inventory.list_units(db, &manager, 9999, None).await,
     );
 
     println!("== an archived company is read-only");
@@ -854,7 +905,7 @@ async fn main() -> Result<(), Error> {
     show(
         "read",
         inventory
-            .list_units(&manager, 3, None)
+            .list_units(db, &manager, 3, None)
             .await
             .map(|u| u.len()),
     );
@@ -862,6 +913,7 @@ async fn main() -> Result<(), Error> {
         "write",
         inventory
             .create_unit(
+                db,
                 &manager,
                 3,
                 &NewUnit {
@@ -899,7 +951,7 @@ async fn main() -> Result<(), Error> {
     ] {
         refused(sql, client.execute(sql, &[]).await);
     }
-    ledger::run(&inventory, &db, &manager, &viewer, &staff, &other).await?;
+    ledger::run(&inventory, &pool, db, &manager, &viewer, &staff, &other).await?;
 
     println!("== the audited changes");
     for row in client

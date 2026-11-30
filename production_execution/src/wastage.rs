@@ -6,6 +6,7 @@ use crate::{
     contributions::{WASTAGE_CORRECT, WASTAGE_RECORD},
     orders, Error, ProductionExecution, Result, AUTHORITY,
 };
+use bilibi_database::Db;
 use bilibi_factory_inventory::{Decimal, Observation, PostingRequest, StockLine};
 use bilibi_tenancy::Scope;
 use serde_json::{json, Value};
@@ -14,35 +15,40 @@ use std::collections::BTreeMap;
 impl ProductionExecution {
     pub async fn record_wastage(
         &self,
+        db: &mut bilibi_database::Db,
         scope: &Scope,
         company: i64,
         execution: i64,
         attrs: &Value,
     ) -> Result<Value> {
-        self.wastage(scope, company, execution, None, attrs).await
+        self.wastage(db, scope, company, execution, None, attrs)
+            .await
     }
     pub async fn correct_wastage(
         &self,
+        db: &mut bilibi_database::Db,
         scope: &Scope,
         company: i64,
         record: i64,
         attrs: &Value,
     ) -> Result<Value> {
-        self.wastage(scope, company, record, Some(record), attrs)
+        self.wastage(db, scope, company, record, Some(record), attrs)
             .await
     }
     pub async fn list_wastage(
         &self,
+        db: &bilibi_database::Db,
         scope: &Scope,
         company: i64,
         execution: i64,
     ) -> Result<Vec<Value>> {
-        let c = self.read_client(scope, company).await?;
+        let c = self.read_client(db, scope, company).await?;
         orders::get_execution(&**c, scope, company, execution).await?;
         capture::list(&**c, scope, company, Table::Wastage, Some(execution), None).await
     }
     async fn wastage(
         &self,
+        db: &mut Db,
         scope: &Scope,
         company: i64,
         target: i64,
@@ -54,17 +60,17 @@ impl ProductionExecution {
         } else {
             WASTAGE_RECORD
         };
-        let recorder = self.capture_authorize(scope, company, cap).await?;
+        let recorder = self.capture_authorize(db, scope, company, cap).await?;
         let request = capture::request(attrs)?.to_owned();
         let quantity = decimal(&attrs["quantity"], "Invalid quantity")?;
         if quantity < Decimal::ZERO || (correction.is_none() && quantity.is_zero()) {
             return Err(Error::Capture("Invalid quantity"));
         }
-        let mut c = self.db.get().await.map_err(bilibi_database::Error::from)?;
+        let c = db.get_mut().await.map_err(bilibi_database::Error::from)?;
         let mut tx = self
             .mutations
             .begin(
-                &mut c,
+                c,
                 scope.mutation_context(if correction.is_some() {
                     "factory.production_execution.correct_wastage"
                 } else {

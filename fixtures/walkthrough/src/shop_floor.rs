@@ -42,12 +42,16 @@ fn number(s: &str) -> Decimal {
 fn exact(v: &Value, key: &str, n: &str) -> bool {
     v[key].as_str().is_some_and(|s| number(s) == number(n))
 }
-async fn login(app: &bilibi_web::App, email: &str) -> Result<(Scope, String), Error> {
+async fn login(
+    db: &mut bilibi_database::Db,
+    app: &bilibi_web::App,
+    email: &str,
+) -> Result<(Scope, String), Error> {
     let l = app
         .user
-        .login(email, bilibi_walkthrough_fixture::PASSWORD)
+        .login(db, email, bilibi_walkthrough_fixture::PASSWORD)
         .await?;
-    Ok((app.security.guard(&l.token).await?, l.token))
+    Ok((app.security.guard(db, &l.token).await?, l.token))
 }
 async fn counts(c: &tokio_postgres::Client) -> Result<Vec<i64>, Error> {
     let row = c.query_one("SELECT (SELECT count(*) FROM factory_wastage_records),(SELECT count(*) FROM factory_inventory_transactions),(SELECT count(*) FROM base_audit_mutations),(SELECT count(*) FROM factory_measurements),(SELECT count(*) FROM factory_labour_entries)", &[]).await?;
@@ -59,8 +63,10 @@ async fn main() -> Result<(), Error> {
     if std::env::var("BILIBI_FACTORY_FIXTURE").as_deref() != Ok("disposable") {
         return Err("set BILIBI_FACTORY_FIXTURE=disposable".into());
     }
-    let db = bilibi_database::pool(&std::env::var("DATABASE_URL")?)?;
-    let app = bilibi_web::App::new(db.clone(), "http://localhost:35591")?;
+    let pool = bilibi_database_pool::pool(&std::env::var("DATABASE_URL")?)?;
+    let mut unit = pool.open();
+    let db = &mut unit;
+    let app = bilibi_web::App::new(&pool, "http://localhost:35591")?;
     // Grants ask for Base Step-up and no fixture account enrolls an
     // authenticator: turn enforcement off, as `BILIBI_ENV=development` does.
     app.step_up.set_enforced(false);
@@ -71,7 +77,7 @@ async fn main() -> Result<(), Error> {
         .services
         .get::<Inventory>(bilibi_factory_inventory::SERVICE)?;
     let grants = app.services.get::<Grants>("base/authz.grants")?;
-    let c = db.get().await?;
+    let c = bilibi_walkthrough_fixture::checking().await?;
     if c.query_opt("SELECT 1 FROM factory_operation_executions WHERE tenant_id=1 AND company_id=1 AND request_id='run-1'",&[]).await?.is_none(){return Err("run production-execution first on a disposable database".into());}
     // The shared fixture deliberately leaves these accounts unlinked. XP2
     // needs actual company-affiliated workers and a supervisor, not a bypass
@@ -80,11 +86,11 @@ async fn main() -> Result<(), Error> {
         c.execute("WITH p AS (INSERT INTO persons(tenant_id,name,kind,code) SELECT tenant_id,name,'human','factory_worker_'||id::text FROM users WHERE tenant_id=1 AND id=$1 RETURNING id,tenant_id), u AS (UPDATE users u SET person_id=p.id FROM p WHERE u.tenant_id=p.tenant_id AND u.id=$1 RETURNING u.tenant_id,u.person_id) INSERT INTO user_desks(tenant_id,person_id,company_id) SELECT tenant_id,person_id,1 FROM u ON CONFLICT DO NOTHING",&[&user]).await?;
     }
     // Do not reconcile XP1's roles away. Grants are real authenticated writes.
-    let (admin, token) = login(&app, "admin@example.test").await?;
-    let (manager, _) = login(&app, "manager@example.test").await?;
-    let (viewer, _) = login(&app, "viewer@example.test").await?;
-    let (staff, _) = login(&app, "staff@example.test").await?;
-    let (other, _) = login(&app, "manager@other.example.test").await?;
+    let (admin, token) = login(db, &app, "admin@example.test").await?;
+    let (manager, _) = login(db, &app, "manager@example.test").await?;
+    let (viewer, _) = login(db, &app, "viewer@example.test").await?;
+    let (staff, _) = login(db, &app, "staff@example.test").await?;
+    let (other, _) = login(db, &app, "manager@other.example.test").await?;
     for suffix in [
         "floor.view",
         "configuration.view",
@@ -97,6 +103,7 @@ async fn main() -> Result<(), Error> {
     ] {
         grants
             .set_direct(
+                db,
                 &admin,
                 manager.user(),
                 &format!("factory.production-execution.{suffix}"),
@@ -109,6 +116,7 @@ async fn main() -> Result<(), Error> {
     // Explicit deny demonstrates own-record versus manage, regardless of XP1 grants.
     grants
         .set_direct(
+            db,
             &admin,
             manager.user(),
             "factory.production-execution.labour.manage",
@@ -118,9 +126,9 @@ async fn main() -> Result<(), Error> {
     let order: i64 = c.query_one("SELECT id FROM factory_production_orders WHERE tenant_id=$1 AND company_id=1 AND code='ORD-1'", &[&admin.tenant()]).await?.get(0);
     let batch: i64 = c.query_one("SELECT id FROM factory_production_orders WHERE tenant_id=$1 AND company_id=1 AND code='BATCH-1'", &[&admin.tenant()]).await?.get(0);
     let run: i64 = c.query_one("SELECT id FROM factory_operation_executions WHERE tenant_id=$1 AND company_id=1 AND request_id='run-1'", &[&admin.tenant()]).await?.get(0);
-    let execution = pe.get_execution(&admin, 1, run).await?;
+    let execution = pe.get_execution(db, &admin, 1, run).await?;
     let tx = inv
-        .get_transaction(&admin, 1, execution.inventory_transaction_id)
+        .get_transaction(db, &admin, 1, execution.inventory_transaction_id)
         .await?;
     let output = tx
         .entries
@@ -139,21 +147,32 @@ async fn main() -> Result<(), Error> {
     verify(
         "XP1 data and empty XP2 captures",
         execution.order_id == order
-            && pe.list_wastage(&admin, 1, run).await?.is_empty()
-            && pe.list_measurements(&admin, 1, run).await?.is_empty()
-            && pe.list_labour(&admin, 1, order).await?.is_empty(),
+            && pe.list_wastage(db, &admin, 1, run).await?.is_empty()
+            && pe.list_measurements(db, &admin, 1, run).await?.is_empty()
+            && pe.list_labour(db, &admin, 1, order).await?.is_empty(),
     )?;
 
     println!("== capture configuration");
     let reason = pe
-        .create_wastage_reason(&manager, 1, &json!({"code":" xp2-loss ","label":" Loss "}))
+        .create_wastage_reason(
+            db,
+            &manager,
+            1,
+            &json!({"code":" xp2-loss ","label":" Loss "}),
+        )
         .await?;
     let role = pe
-        .create_labour_role(&manager, 1, &json!({"code":" xp2-work ","label":" Work "}))
+        .create_labour_role(
+            db,
+            &manager,
+            1,
+            &json!({"code":" xp2-work ","label":" Work "}),
+        )
         .await?;
-    let kind = pe.create_measurement_type(&manager,1,&json!({"code":" xp2-size ","label":" Size ","value_type":"decimal","unit":"mm","minimum":"2","maximum":"4","target":"3"})).await?;
+    let kind = pe.create_measurement_type(db, &manager, 1, &json!({"code":" xp2-size ","label":" Size ","value_type":"decimal","unit":"mm","minimum":"2","maximum":"4","target":"3"})).await?;
     let unbounded = pe
         .create_measurement_type(
+            db,
             &manager,
             1,
             &json!({"code":"XP2-FREE","label":"Unbounded","value_type":"integer"}),
@@ -169,18 +188,24 @@ async fn main() -> Result<(), Error> {
     )?;
     refusal(
         "normalized duplicate",
-        pe.create_wastage_reason(&manager, 1, &json!({"code":"xp2-loss","label":"duplicate"}))
-            .await,
+        pe.create_wastage_reason(
+            db,
+            &manager,
+            1,
+            &json!({"code":"xp2-loss","label":"duplicate"}),
+        )
+        .await,
         "Code has already been taken",
     )?;
     refusal(
         "configuration read-only viewer",
-        pe.create_labour_role(&viewer, 1, &json!({"code":"NO","label":"No"}))
+        pe.create_labour_role(db, &viewer, 1, &json!({"code":"NO","label":"No"}))
             .await,
         "Access denied",
     )?;
     let changed = pe
         .update_measurement_type(
+            db,
             &manager,
             1,
             id(&kind),
@@ -195,6 +220,7 @@ async fn main() -> Result<(), Error> {
     )?;
     let changed = pe
         .update_labour_role(
+            db,
             &manager,
             1,
             id(&role),
@@ -204,10 +230,11 @@ async fn main() -> Result<(), Error> {
     verify(
         "immutable role code",
         changed["code"] == role["code"]
-            && pe.get_labour_role(&manager, 1, id(&role)).await? == changed,
+            && pe.get_labour_role(db, &manager, 1, id(&role)).await? == changed,
     )?;
     let changed = pe
         .update_wastage_reason(
+            db,
             &manager,
             1,
             id(&reason),
@@ -217,14 +244,14 @@ async fn main() -> Result<(), Error> {
     verify(
         "immutable reason code and active filters",
         changed["code"] == reason["code"]
-            && pe.get_wastage_reason(&manager, 1, id(&reason)).await? == changed
+            && pe.get_wastage_reason(db, &manager, 1, id(&reason)).await? == changed
             && pe
-                .list_wastage_reasons(&manager, 1, Some(false))
+                .list_wastage_reasons(db, &manager, 1, Some(false))
                 .await?
                 .iter()
                 .any(|r| id(r) == id(&reason))
             && !pe
-                .list_wastage_reasons(&manager, 1, Some(true))
+                .list_wastage_reasons(db, &manager, 1, Some(true))
                 .await?
                 .iter()
                 .any(|r| id(r) == id(&reason)),
@@ -232,18 +259,20 @@ async fn main() -> Result<(), Error> {
     let waste = |request: &str, quantity: &str| json!({"request_id":request,"reason_id":id(&reason),"item_id":item,"location_id":location,"identity_id":identity,"quantity":quantity,"observation":"measured","note":"capture"});
     refusal(
         "inactive reason new capture",
-        pe.record_wastage(&manager, 1, run, &waste("xp2-inactive", "1"))
+        pe.record_wastage(db, &manager, 1, run, &waste("xp2-inactive", "1"))
             .await,
         "Wastage reason inactive",
     )?;
-    pe.update_wastage_reason(&manager, 1, id(&reason), &json!({"active":true}))
+    pe.update_wastage_reason(db, &manager, 1, id(&reason), &json!({"active":true}))
         .await?;
 
     println!("== wastage ledger and corrections");
-    let stock = inv.get_stock_position(&admin, 1, item, location).await?;
+    let stock = inv
+        .get_stock_position(db, &admin, 1, item, location)
+        .await?;
     let before = number(&stock.quantity);
     let root = pe
-        .record_wastage(&manager, 1, run, &waste("xp2-waste", "2"))
+        .record_wastage(db, &manager, 1, run, &waste("xp2-waste", "2"))
         .await?;
     verify(
         "consumption exact quantity and recorder",
@@ -255,7 +284,7 @@ async fn main() -> Result<(), Error> {
                 .as_str()
                 .is_some_and(|s| s.contains('T'))
             && number(
-                &inv.get_stock_position(&admin, 1, item, location)
+                &inv.get_stock_position(db, &admin, 1, item, location)
                     .await?
                     .quantity,
             ) == before - number("2"),
@@ -266,16 +295,16 @@ async fn main() -> Result<(), Error> {
     optional["identity_id"] = json!(identity);
     verify(
         "wastage replay no new audit",
-        pe.record_wastage(&manager, 1, run, &optional).await? == root
+        pe.record_wastage(db, &manager, 1, run, &optional).await? == root
             && counts(&c).await? == audit_before,
     )?;
     refusal(
         "wastage conflicting retry",
-        pe.record_wastage(&manager, 1, run, &waste("xp2-waste", "3"))
+        pe.record_wastage(db, &manager, 1, run, &waste("xp2-waste", "3"))
             .await,
         "Request id conflict",
     )?;
-    pe.update_wastage_reason(&manager, 1, id(&reason), &json!({"active":false}))
+    pe.update_wastage_reason(db, &manager, 1, id(&reason), &json!({"active":false}))
         .await?;
     let mut previous = root.clone();
     for (request, quantity, net, posted) in [
@@ -286,6 +315,7 @@ async fn main() -> Result<(), Error> {
     ] {
         let next = pe
             .correct_wastage(
+                db,
                 &manager,
                 1,
                 id(&previous),
@@ -297,7 +327,7 @@ async fn main() -> Result<(), Error> {
             next["corrects_id"] == id(&previous)
                 && next["inventory_transaction_id"].is_number() == posted
                 && number(
-                    &inv.get_stock_position(&admin, 1, item, location)
+                    &inv.get_stock_position(db, &admin, 1, item, location)
                         .await?
                         .quantity,
                 ) == before - number(net),
@@ -305,6 +335,7 @@ async fn main() -> Result<(), Error> {
         if posted {
             let posting = inv
                 .get_transaction(
+                    db,
                     &admin,
                     1,
                     next["inventory_transaction_id"].as_i64().unwrap(),
@@ -315,7 +346,7 @@ async fn main() -> Result<(), Error> {
                 posting.corrects_transaction_id == root["inventory_transaction_id"].as_i64(),
             )?;
         }
-        let y = pe.get_run_yield(&admin, 1, run).await?;
+        let y = pe.get_run_yield(db, &admin, 1, run).await?;
         let b = y
             .balances
             .iter()
@@ -332,6 +363,7 @@ async fn main() -> Result<(), Error> {
     refusal(
         "stale correction",
         pe.correct_wastage(
+            db,
             &manager,
             1,
             id(&root),
@@ -340,19 +372,19 @@ async fn main() -> Result<(), Error> {
         .await,
         "Wastage already corrected",
     )?;
-    let chain = pe.list_wastage(&manager, 1, run).await?;
+    let chain = pe.list_wastage(db, &manager, 1, run).await?;
     verify(
         "correction back links visible",
         chain.len() == 5
             && chain[0]["corrected_by_id"] == id(&chain[1])
             && chain.last().unwrap()["corrected_by_id"].is_null(),
     )?;
-    pe.update_wastage_reason(&manager, 1, id(&reason), &json!({"active":true}))
+    pe.update_wastage_reason(db, &manager, 1, id(&reason), &json!({"active":true}))
         .await?;
     let before_failure = counts(&c).await?;
     c.batch_execute("CREATE FUNCTION xp2_fail_capture() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN RAISE EXCEPTION 'XP2 injected capture failure'; END $$; CREATE TRIGGER xp2_fail_capture BEFORE INSERT ON factory_wastage_records FOR EACH ROW EXECUTE FUNCTION xp2_fail_capture()").await?;
     let failed = pe
-        .record_wastage(&manager, 1, run, &waste("xp2-rollback", "1"))
+        .record_wastage(db, &manager, 1, run, &waste("xp2-rollback", "1"))
         .await;
     c.batch_execute("DROP TRIGGER xp2_fail_capture ON factory_wastage_records; DROP FUNCTION xp2_fail_capture()").await?;
     refusal(
@@ -364,29 +396,47 @@ async fn main() -> Result<(), Error> {
         "atomic rollback capture posting audits and stock",
         counts(&c).await? == before_failure
             && number(
-                &inv.get_stock_position(&admin, 1, item, location)
+                &inv.get_stock_position(db, &admin, 1, item, location)
                     .await?
                     .quantity,
             ) == before,
     )?;
     let race = waste("xp2-race", "1");
-    let (a, b) = tokio::join!(
-        pe.record_wastage(&manager, 1, run, &race),
-        pe.record_wastage(&manager, 1, run, &race)
-    );
+    let (a, b) = {
+        let attempt = |request: &serde_json::Value| {
+            let owner = pe.clone();
+            let scope = manager.clone();
+            let request = request.clone();
+            move |mut db| async move {
+                owner
+                    .record_wastage(&mut db, &scope, 1, run, &request)
+                    .await
+            }
+        };
+        bilibi_walkthrough_fixture::race(&pool, attempt(&race), attempt(&race)).await?
+    };
     verify(
         "concurrent wastage one row",
-        id(&a?) == id(&b?) && pe.list_wastage(&manager, 1, run).await?.len() == 6,
+        id(&a?) == id(&b?) && pe.list_wastage(db, &manager, 1, run).await?.len() == 6,
     )?;
     let before_race = counts(&c).await?;
     let (small, large) = (
         waste("xp2-conflicting-race", "1"),
         waste("xp2-conflicting-race", "2"),
     );
-    let (a, b) = tokio::join!(
-        pe.record_wastage(&manager, 1, run, &small),
-        pe.record_wastage(&manager, 1, run, &large)
-    );
+    let (a, b) = {
+        let attempt = |request: &serde_json::Value| {
+            let owner = pe.clone();
+            let scope = manager.clone();
+            let request = request.clone();
+            move |mut db| async move {
+                owner
+                    .record_wastage(&mut db, &scope, 1, run, &request)
+                    .await
+            }
+        };
+        bilibi_walkthrough_fixture::race(&pool, attempt(&small), attempt(&large)).await?
+    };
     let winner = match (a, b) {
         (Ok(v), Err(e)) | (Err(e), Ok(v)) => {
             verify(
@@ -403,17 +453,17 @@ async fn main() -> Result<(), Error> {
         after_race[0] == before_race[0] + 1
             && after_race[1] == before_race[1] + 1
             && number(
-                &inv.get_stock_position(&admin, 1, item, location)
+                &inv.get_stock_position(db, &admin, 1, item, location)
                     .await?
                     .quantity,
             ) == before - number("1") - number(winner["quantity"].as_str().unwrap()),
     )?;
-    let unit_yield = pe.get_unit_yield(&admin, 1, identity).await?;
+    let unit_yield = pe.get_unit_yield(db, &admin, 1, identity).await?;
     verify(
         "identified output yield includes run",
         unit_yield.identity.id == identity && unit_yield.runs.iter().any(|r| r.execution_id == run),
     )?;
-    let trace = pe.trace_backward(&admin, 1, identity).await?;
+    let trace = pe.trace_backward(db, &admin, 1, identity).await?;
     verify(
         "production trace retains original run",
         trace
@@ -428,6 +478,7 @@ async fn main() -> Result<(), Error> {
         .expect("XP1 free input");
     let consumed = pe
         .complete_operation(
+            db,
             &admin,
             1,
             order,
@@ -455,21 +506,21 @@ async fn main() -> Result<(), Error> {
         )
         .await?;
     let forward = pe
-        .trace_forward(&admin, 1, free_input.identity_id.unwrap())
+        .trace_forward(db, &admin, 1, free_input.identity_id.unwrap())
         .await?;
     verify(
         "forward trace includes consuming run without outputs",
         forward.runs.iter().any(|r| r.id == consumed.id),
     )?;
-    let consumed_yield = pe.get_run_yield(&admin, 1, consumed.id).await?;
+    let consumed_yield = pe.get_run_yield(db, &admin, 1, consumed.id).await?;
     verify(
         "consumption-only yield",
         consumed_yield.balances.len() == 1
             && number(&consumed_yield.balances[0].input) == number("1")
             && number(&consumed_yield.balances[0].product) == Decimal::ZERO,
     )?;
-    let input_loss=pe.record_wastage(&manager,1,run,&json!({"request_id":"xp2-input-loss","reason_id":id(&reason),"item_id":input.item_id,"location_id":input.location_id,"identity_id":input.identity_id,"quantity":"0.25","observation":"measured"})).await?;
-    let y = pe.get_run_yield(&admin, 1, run).await?;
+    let input_loss=pe.record_wastage(db, &manager,1,run,&json!({"request_id":"xp2-input-loss","reason_id":id(&reason),"item_id":input.item_id,"location_id":input.location_id,"identity_id":input.identity_id,"quantity":"0.25","observation":"measured"})).await?;
+    let y = pe.get_run_yield(db, &admin, 1, run).await?;
     let b = y
         .balances
         .iter()
@@ -480,7 +531,7 @@ async fn main() -> Result<(), Error> {
         number(&b.input) == number("15.25") && number(&b.waste) == number(&b.wastage),
     )?;
     let u = pe
-        .get_unit_yield(&admin, 1, input.identity_id.unwrap())
+        .get_unit_yield(db, &admin, 1, input.identity_id.unwrap())
         .await?;
     let r = u.runs.iter().find(|r| r.execution_id == run).unwrap();
     let b = r
@@ -505,7 +556,13 @@ async fn main() -> Result<(), Error> {
         ("xp2-above", "4.001", true),
     ] {
         let row = pe
-            .record_measurement(&manager, 1, run, &measure(request, value, Some(identity)))
+            .record_measurement(
+                db,
+                &manager,
+                1,
+                run,
+                &measure(request, value, Some(identity)),
+            )
             .await?;
         verify(
             "inclusive measurement bounds and recorder",
@@ -519,6 +576,7 @@ async fn main() -> Result<(), Error> {
     }
     let unconstrained = pe
         .record_measurement(
+            db,
             &manager,
             1,
             run,
@@ -530,21 +588,31 @@ async fn main() -> Result<(), Error> {
         unconstrained["out_of_range"].is_null(),
     )?;
     let before_replay = counts(&c).await?;
-    let replay=pe.record_measurement(&manager,1,run,&json!({"request_id":"xp2-unbounded","measurement_type_id":id(&unbounded),"value":999,"note":null,"identity_id":null})).await?;
+    let replay=pe.record_measurement(db, &manager,1,run,&json!({"request_id":"xp2-unbounded","measurement_type_id":id(&unbounded),"value":999,"note":null,"identity_id":null})).await?;
     verify(
         "omitted and explicit null normalize before replay",
         id(&replay) == id(&unconstrained) && counts(&c).await? == before_replay,
     )?;
     let race =
         json!({"request_id":"xp2-measure-race","measurement_type_id":id(&unbounded),"value":7});
-    let (a, b) = tokio::join!(
-        pe.record_measurement(&manager, 1, run, &race),
-        pe.record_measurement(&manager, 1, run, &race)
-    );
+    let (a, b) = {
+        let attempt = |request: &serde_json::Value| {
+            let owner = pe.clone();
+            let scope = manager.clone();
+            let request = request.clone();
+            move |mut db| async move {
+                owner
+                    .record_measurement(&mut db, &scope, 1, run, &request)
+                    .await
+            }
+        };
+        bilibi_walkthrough_fixture::race(&pool, attempt(&race), attempt(&race)).await?
+    };
     verify("concurrent measurements one row", id(&a?) == id(&b?))?;
     refusal(
         "input identity not output",
         pe.record_measurement(
+            db,
             &manager,
             1,
             run,
@@ -556,6 +624,7 @@ async fn main() -> Result<(), Error> {
     refusal(
         "unknown output identity",
         pe.record_measurement(
+            db,
             &manager,
             1,
             run,
@@ -567,6 +636,7 @@ async fn main() -> Result<(), Error> {
     refusal(
         "invalid decimal",
         pe.record_measurement(
+            db,
             &manager,
             1,
             run,
@@ -576,6 +646,7 @@ async fn main() -> Result<(), Error> {
         "Invalid measurement value",
     )?;
     pe.update_measurement_type(
+        db,
         &manager,
         1,
         id(&kind),
@@ -584,11 +655,17 @@ async fn main() -> Result<(), Error> {
     .await?;
     refusal(
         "inactive measurement new capture",
-        pe.record_measurement(&manager, 1, run, &measure("xp2-type-inactive", "3", None))
-            .await,
+        pe.record_measurement(
+            db,
+            &manager,
+            1,
+            run,
+            &measure("xp2-type-inactive", "3", None),
+        )
+        .await,
         "Measurement type inactive",
     )?;
-    let corrected=pe.correct_measurement(&manager,1,id(&first),&json!({"request_id":"xp2-measure-correct","value":"3","correction_reason":"read again"})).await?;
+    let corrected=pe.correct_measurement(db, &manager,1,id(&first),&json!({"request_id":"xp2-measure-correct","value":"3","correction_reason":"read again"})).await?;
     verify(
         "correction retains original limit snapshot even inactive",
         exact(&corrected, "minimum", "2")
@@ -597,7 +674,7 @@ async fn main() -> Result<(), Error> {
             && corrected["corrects_id"] == id(&first),
     )?;
     let original = pe
-        .list_measurements(&manager, 1, run)
+        .list_measurements(db, &manager, 1, run)
         .await?
         .into_iter()
         .find(|r| id(r) == id(&first))
@@ -608,9 +685,9 @@ async fn main() -> Result<(), Error> {
     )?;
     verify(
         "measurement config getters and active filters",
-        pe.get_measurement_type(&manager, 1, id(&kind)).await?["active"] == false
+        pe.get_measurement_type(db, &manager, 1, id(&kind)).await?["active"] == false
             && pe
-                .list_measurement_types(&manager, 1, Some(false))
+                .list_measurement_types(db, &manager, 1, Some(false))
                 .await?
                 .iter()
                 .any(|r| id(r) == id(&kind)),
@@ -618,20 +695,32 @@ async fn main() -> Result<(), Error> {
     let before_replay = counts(&c).await?;
     refusal(
         "measurement replay validates retired type",
-        pe.record_measurement(&manager, 1, run, &measure("xp2-high", "4", Some(identity)))
-            .await,
+        pe.record_measurement(
+            db,
+            &manager,
+            1,
+            run,
+            &measure("xp2-high", "4", Some(identity)),
+        )
+        .await,
         "Measurement type inactive",
     )?;
     verify(
         "retired replay writes nothing",
         counts(&c).await? == before_replay,
     )?;
-    pe.update_measurement_type(&manager, 1, id(&kind), &json!({"active":true}))
+    pe.update_measurement_type(db, &manager, 1, id(&kind), &json!({"active":true}))
         .await?;
     refusal(
         "measurement conflicting replay",
-        pe.record_measurement(&manager, 1, run, &measure("xp2-high", "3", Some(identity)))
-            .await,
+        pe.record_measurement(
+            db,
+            &manager,
+            1,
+            run,
+            &measure("xp2-high", "3", Some(identity)),
+        )
+        .await,
         "Request id conflict",
     )?;
 
@@ -640,6 +729,7 @@ async fn main() -> Result<(), Error> {
     let manual = |request: &str, start: &str, stop: &str, worker: i64| json!({"request_id":request,"role_id":id(&role),"worker_user_id":worker,"started_at":start,"stopped_at":stop});
     let worked = pe
         .record_labour(
+            db,
             &manager,
             1,
             order,
@@ -660,6 +750,7 @@ async fn main() -> Result<(), Error> {
     refusal(
         "others require management",
         pe.record_labour(
+            db,
             &manager,
             1,
             order,
@@ -675,6 +766,7 @@ async fn main() -> Result<(), Error> {
     )?;
     let managed = pe
         .record_labour(
+            db,
             &admin,
             1,
             order,
@@ -693,6 +785,7 @@ async fn main() -> Result<(), Error> {
     refusal(
         "overlap across orders",
         pe.record_labour(
+            db,
             &manager,
             1,
             batch,
@@ -708,6 +801,7 @@ async fn main() -> Result<(), Error> {
     )?;
     let adjacent = pe
         .record_labour(
+            db,
             &manager,
             1,
             batch,
@@ -723,10 +817,11 @@ async fn main() -> Result<(), Error> {
         "adjacency across orders allowed",
         adjacent["seconds"] == 3600,
     )?;
-    refusal("manual requires stop",pe.record_labour(&manager,1,order,&json!({"request_id":"xp2-open-manual","role_id":id(&role),"started_at":"2026-01-02T00:00:00Z"})).await,"Invalid labour times")?;
+    refusal("manual requires stop",pe.record_labour(db, &manager,1,order,&json!({"request_id":"xp2-open-manual","role_id":id(&role),"started_at":"2026-01-02T00:00:00Z"})).await,"Invalid labour times")?;
     refusal(
         "own corrections require management",
         pe.correct_labour(
+            db,
             &manager,
             1,
             id(&worked),
@@ -735,14 +830,14 @@ async fn main() -> Result<(), Error> {
         .await,
         "Capture not authorized",
     )?;
-    pe.update_labour_role(&manager, 1, id(&role), &json!({"active":false}))
+    pe.update_labour_role(db, &manager, 1, id(&role), &json!({"active":false}))
         .await?;
-    let short=pe.correct_labour(&admin,1,id(&worked),&json!({"request_id":"xp2-short","correction_reason":"time corrected","stopped_at":"2026-01-01T01:15:00Z"})).await?;
-    let retained=pe.correct_labour(&admin,1,id(&short),&json!({"request_id":"xp2-retain-stop","correction_reason":"note corrected","note":"retained"})).await?;
-    refusal("nonfinite correction start",pe.correct_labour(&admin,1,id(&retained),&json!({"request_id":"xp2-nonfinite","correction_reason":"bad start","started_at":"-infinity","stopped_at":null})).await,"Invalid labour times")?;
-    refusal("relative correction time",pe.correct_labour(&admin,1,id(&retained),&json!({"request_id":"xp2-relative","correction_reason":"bad start","started_at":"yesterday","stopped_at":null})).await,"Invalid labour times")?;
+    let short=pe.correct_labour(db, &admin,1,id(&worked),&json!({"request_id":"xp2-short","correction_reason":"time corrected","stopped_at":"2026-01-01T01:15:00Z"})).await?;
+    let retained=pe.correct_labour(db, &admin,1,id(&short),&json!({"request_id":"xp2-retain-stop","correction_reason":"note corrected","note":"retained"})).await?;
+    refusal("nonfinite correction start",pe.correct_labour(db, &admin,1,id(&retained),&json!({"request_id":"xp2-nonfinite","correction_reason":"bad start","started_at":"-infinity","stopped_at":null})).await,"Invalid labour times")?;
+    refusal("relative correction time",pe.correct_labour(db, &admin,1,id(&retained),&json!({"request_id":"xp2-relative","correction_reason":"bad start","started_at":"yesterday","stopped_at":null})).await,"Invalid labour times")?;
     let before_replay = counts(&c).await?;
-    let replay=pe.correct_labour(&admin,1,id(&short),&json!({"request_id":"xp2-retain-stop","correction_reason":"note corrected","note":"retained","role_id":id(&role),"stopped_at":retained["stopped_at"]})).await?;
+    let replay=pe.correct_labour(db, &admin,1,id(&short),&json!({"request_id":"xp2-retain-stop","correction_reason":"note corrected","note":"retained","role_id":id(&role),"stopped_at":retained["stopped_at"]})).await?;
     verify(
         "correction defaults normalize before replay",
         id(&replay) == id(&retained) && counts(&c).await? == before_replay,
@@ -750,11 +845,12 @@ async fn main() -> Result<(), Error> {
     verify(
         "omitted stop retained; summary excludes predecessors",
         retained["seconds"] == 900
-            && pe.labour_summary(&admin, 1, order).await?["total_seconds"] == 2700,
+            && pe.labour_summary(db, &admin, 1, order).await?["total_seconds"] == 2700,
     )?;
     refusal(
         "inactive role new labour",
         pe.record_labour(
+            db,
             &manager,
             1,
             order,
@@ -770,15 +866,16 @@ async fn main() -> Result<(), Error> {
     )?;
     verify(
         "labour role active filter",
-        pe.list_labour_roles(&manager, 1, Some(false))
+        pe.list_labour_roles(db, &manager, 1, Some(false))
             .await?
             .iter()
             .any(|r| id(r) == id(&role)),
     )?;
-    pe.update_labour_role(&manager, 1, id(&role), &json!({"active":true}))
+    pe.update_labour_role(db, &manager, 1, id(&role), &json!({"active":true}))
         .await?;
     let clock = pe
         .clock_in(
+            db,
             &manager,
             1,
             order,
@@ -788,6 +885,7 @@ async fn main() -> Result<(), Error> {
     refusal(
         "second clock across orders",
         pe.clock_in(
+            db,
             &manager,
             1,
             batch,
@@ -798,32 +896,32 @@ async fn main() -> Result<(), Error> {
     )?;
     refusal(
         "others clock out requires management",
-        pe.clock_out(&manager, 1, id(&managed)).await,
+        pe.clock_out(db, &manager, 1, id(&managed)).await,
         "Capture not authorized",
     )?;
-    let closed = pe.clock_out(&manager, 1, id(&clock)).await?;
+    let closed = pe.clock_out(db, &manager, 1, id(&clock)).await?;
     verify(
         "clock out stamps stopper",
         closed["stopped_at"].is_string() && closed["stopped_by_id"] == manager.user(),
     )?;
     refusal(
         "double clock out",
-        pe.clock_out(&manager, 1, id(&clock)).await,
+        pe.clock_out(db, &manager, 1, id(&clock)).await,
         "Labour entry closed",
     )?;
-    let reopened=pe.correct_labour(&admin,1,id(&closed),&json!({"request_id":"xp2-reopen","correction_reason":"still working","stopped_at":null})).await?;
+    let reopened=pe.correct_labour(db, &admin,1,id(&closed),&json!({"request_id":"xp2-reopen","correction_reason":"still working","stopped_at":null})).await?;
     verify(
         "explicit null reopens and clears stopper",
         reopened["stopped_at"].is_null()
             && reopened["stopped_by_id"].is_null()
             && reopened["seconds"].is_null()
-            && pe.labour_summary(&admin, 1, order).await?["open"]
+            && pe.labour_summary(db, &admin, 1, order).await?["open"]
                 .as_array()
                 .unwrap()
                 .len()
                 == 1,
     )?;
-    pe.clock_out(&admin, 1, id(&reopened)).await?;
+    pe.clock_out(db, &admin, 1, id(&reopened)).await?;
     // C11 public labour path must consult live company-account eligibility.
     c.execute(
         "UPDATE users SET status='inactive' WHERE tenant_id=$1 AND id=$2",
@@ -832,6 +930,7 @@ async fn main() -> Result<(), Error> {
     .await?;
     let inactive = pe
         .record_labour(
+            db,
             &admin,
             1,
             order,
@@ -854,6 +953,7 @@ async fn main() -> Result<(), Error> {
         "labour replay returns original without audit",
         id(&pe
             .record_labour(
+                db,
                 &manager,
                 1,
                 order,
@@ -871,6 +971,7 @@ async fn main() -> Result<(), Error> {
     refusal(
         "labour conflicting retry",
         pe.record_labour(
+            db,
             &manager,
             1,
             order,
@@ -890,48 +991,63 @@ async fn main() -> Result<(), Error> {
         "2026-01-05T00:10:00Z",
         manager.user(),
     );
-    let (a, b) = tokio::join!(
-        pe.record_labour(&manager, 1, order, &race),
-        pe.record_labour(&manager, 1, order, &race)
-    );
+    let (a, b) = {
+        let attempt = |request: &serde_json::Value| {
+            let owner = pe.clone();
+            let scope = manager.clone();
+            let request = request.clone();
+            move |mut db| async move {
+                owner
+                    .record_labour(&mut db, &scope, 1, order, &request)
+                    .await
+            }
+        };
+        bilibi_walkthrough_fixture::race(&pool, attempt(&race), attempt(&race)).await?
+    };
     verify("concurrent labour one row", id(&a?) == id(&b?))?;
 
     println!("== authorization tenant boundaries and storage guards");
     refusal(
         "capture without grant",
-        pe.record_wastage(&viewer, 1, run, &waste("xp2-viewer", "1"))
+        pe.record_wastage(db, &viewer, 1, run, &waste("xp2-viewer", "1"))
             .await,
         "Capture not authorized",
     )?;
     refusal(
         "wrong recorder company",
-        pe.record_wastage(&manager, 2, run, &waste("xp2-wrong-company", "1"))
+        pe.record_wastage(db, &manager, 2, run, &waste("xp2-wrong-company", "1"))
             .await,
         "Recorder company mismatch",
     )?;
     refusal(
         "other tenant cannot list captures",
-        pe.list_measurements(&other, 1, run).await,
+        pe.list_measurements(db, &other, 1, run).await,
         "Not found",
     )?;
     refusal(
         "other tenant cannot read config",
-        pe.get_wastage_reason(&other, 1, id(&reason)).await,
+        pe.get_wastage_reason(db, &other, 1, id(&reason)).await,
         "Not found",
     )?;
     let _ = app
         .user
-        .impersonate(&token, &admin.csrf, manager.user(), &RequestInfo::default())
+        .impersonate(
+            db,
+            &token,
+            &admin.csrf,
+            manager.user(),
+            &RequestInfo::default(),
+        )
         .await
         .map_err(|e| format!("impersonation: {e:?}"))?;
-    let impersonated = app.security.guard(&token).await?;
+    let impersonated = app.security.guard(db, &token).await?;
     verify(
         "real impersonation session",
         impersonated.impersonator().is_some(),
     )?;
     refusal(
         "impersonated capture",
-        pe.record_wastage(&impersonated, 1, run, &waste("xp2-impersonated", "1"))
+        pe.record_wastage(db, &impersonated, 1, run, &waste("xp2-impersonated", "1"))
             .await,
         "Capture refused under impersonation",
     )?;

@@ -1,6 +1,7 @@
 //! Mirrors Bilimbi ProductionExecution.Trace and ProductionExecution.Yield.
 //! Inventory owns all material reads; PostgreSQL sums facade-provided exact text.
 use crate::{orders, Execution, OrderKind, ProductionExecution, Result, Source};
+use bilibi_database::Db;
 use bilibi_factory_inventory::{CrossUnitBalance, Identity, ProductionImport, Trace, Unit};
 use bilibi_factory_product_definition::Resource;
 use bilibi_tenancy::Scope;
@@ -73,13 +74,14 @@ pub struct UnitYield {
 }
 
 impl ProductionExecution {
-    pub async fn trace_backward(
+    pub async fn trace_backward<'db>(
         &self,
+        db: &'db Db,
         scope: &Scope,
         company: i64,
         identity: i64,
     ) -> Result<ProductionTrace> {
-        let client = self.db.get().await.map_err(bilibi_database::Error::from)?;
+        let client = db.get().await.map_err(bilibi_database::Error::from)?;
         self.trace_backward_on(&**client, scope, company, identity)
             .await
     }
@@ -181,33 +183,36 @@ impl ProductionExecution {
 
     pub async fn trace_forward(
         &self,
+        db: &bilibi_database::Db,
         scope: &Scope,
         company: i64,
         identity: i64,
     ) -> Result<ProductionTrace> {
-        self.production_trace(scope, company, identity, true, None)
+        self.production_trace(db, scope, company, identity, true, None)
             .await
     }
 
     // Import reads substitute only the authorization path. Both callers use
     // the same trace traversal, correction chains and PostgreSQL yield sums.
-    async fn outcome_client(
+    async fn outcome_client<'db>(
         &self,
+        db: &'db Db,
         scope: &Scope,
         company: i64,
         import: Option<&ProductionImport<'_>>,
-    ) -> Result<bilibi_database::Connection> {
+    ) -> Result<&'db bilibi_database::ClientWrapper> {
         if let Some(import) = import {
-            let client = self.db.get().await.map_err(bilibi_database::Error::from)?;
+            let client = db.get().await.map_err(bilibi_database::Error::from)?;
             import.authorize_on(&**client).await?;
             Ok(client)
         } else {
-            self.read_client(scope, company).await
+            self.read_client(db, scope, company).await
         }
     }
 
     async fn outcome_corrections(
         &self,
+        db: &bilibi_database::Db,
         scope: &Scope,
         company: i64,
         transaction: i64,
@@ -215,36 +220,45 @@ impl ProductionExecution {
     ) -> Result<Vec<bilibi_factory_inventory::MaterialTransaction>> {
         let inventory = &self.completer.inventory;
         Ok(if let Some(import) = import {
-            let client = self.outcome_client(scope, company, Some(import)).await?;
+            let client = self
+                .outcome_client(db, scope, company, Some(import))
+                .await?;
             inventory
                 .list_import_corrections_on(&**client, import, transaction)
                 .await?
         } else {
             inventory
-                .list_corrections(scope, company, transaction)
+                .list_corrections(db, scope, company, transaction)
                 .await?
         })
     }
 
     pub(crate) async fn production_trace(
         &self,
+        db: &bilibi_database::Db,
         scope: &Scope,
         company: i64,
         identity: i64,
         forward: bool,
         import: Option<&ProductionImport<'_>>,
     ) -> Result<ProductionTrace> {
-        drop(self.outcome_client(scope, company, import).await?);
+        self.outcome_client(db, scope, company, import).await?;
         let inventory = &self.completer.inventory;
         let material = if let Some(import) = import {
-            let client = self.outcome_client(scope, company, Some(import)).await?;
+            let client = self
+                .outcome_client(db, scope, company, Some(import))
+                .await?;
             inventory
                 .trace_import_backward_on(&**client, import, identity)
                 .await?
         } else if forward {
-            inventory.trace_forward(scope, company, identity).await?
+            inventory
+                .trace_forward(db, scope, company, identity)
+                .await?
         } else {
-            inventory.trace_backward(scope, company, identity).await?
+            inventory
+                .trace_backward(db, scope, company, identity)
+                .await?
         };
         let mut ids: BTreeSet<i64> = material
             .identities
@@ -255,22 +269,21 @@ impl ProductionExecution {
         if forward {
             for identity in &material.identities {
                 let draws = inventory
-                    .list_identity_draws(scope, company, identity.id)
+                    .list_identity_draws(db, scope, company, identity.id)
                     .await?;
                 ids.extend(draws.into_iter().map(|t| t.id));
             }
         }
         let ids: Vec<i64> = ids.into_iter().collect();
         let executions = self
-            .outcome_executions(scope, company, &ids, import)
+            .outcome_executions(db, scope, company, &ids, import)
             .await?;
-        let client = self.outcome_client(scope, company, import).await?;
+        let client = self.outcome_client(db, scope, company, import).await?;
         let mut paired = Vec::new();
         for execution in executions {
             let order = orders::get_order(&**client, scope, company, execution.order_id).await?;
             paired.push((execution, order));
         }
-        drop(client);
         let mut resources = BTreeMap::new();
         let mut runs = Vec::new();
         for (execution, order) in paired {
@@ -278,13 +291,15 @@ impl ProductionExecution {
                 resources.entry(execution.resource_id)
             {
                 entry.insert(if let Some(import) = import {
-                    let client = self.outcome_client(scope, company, Some(import)).await?;
+                    let client = self
+                        .outcome_client(db, scope, company, Some(import))
+                        .await?;
                     self.product_definition
                         .get_import_resource_on(&**client, import, execution.resource_id)
                         .await?
                 } else {
                     self.product_definition
-                        .get_resource(scope, company, execution.resource_id)
+                        .get_resource(db, scope, company, execution.resource_id)
                         .await?
                 });
             }
@@ -311,12 +326,13 @@ impl ProductionExecution {
 
     async fn outcome_executions(
         &self,
+        db: &bilibi_database::Db,
         scope: &Scope,
         company: i64,
         ids: &[i64],
         import: Option<&ProductionImport<'_>>,
     ) -> Result<Vec<Execution>> {
-        let client = self.outcome_client(scope, company, import).await?;
+        let client = self.outcome_client(db, scope, company, import).await?;
         let sql = format!(
             "SELECT {} FROM factory_operation_executions WHERE tenant_id=$1 AND company_id=$2 AND inventory_transaction_id=ANY($3) ORDER BY completed_at,id",
             orders::EXECUTION_COLUMNS
@@ -331,35 +347,39 @@ impl ProductionExecution {
 
     pub async fn get_run_yield(
         &self,
+        db: &bilibi_database::Db,
         scope: &Scope,
         company: i64,
         execution: i64,
     ) -> Result<RunYield> {
-        let execution = self.get_execution(scope, company, execution).await?;
-        self.summarize_yield(scope, company, execution, None, None)
+        let execution = self.get_execution(db, scope, company, execution).await?;
+        self.summarize_yield(db, scope, company, execution, None, None)
             .await
     }
 
     pub async fn get_unit_yield(
         &self,
+        db: &bilibi_database::Db,
         scope: &Scope,
         company: i64,
         identity: i64,
     ) -> Result<UnitYield> {
-        drop(self.read_client(scope, company).await?);
+        self.read_client(db, scope, company).await?;
         let inventory = &self.completer.inventory;
-        let identity = inventory.get_identity(scope, company, identity).await?;
+        let identity = inventory.get_identity(db, scope, company, identity).await?;
         let draws = inventory
-            .list_identity_draws(scope, company, identity.id)
+            .list_identity_draws(db, scope, company, identity.id)
             .await?;
         let mut ids = BTreeSet::from([identity.source_transaction_id]);
         ids.extend(draws.into_iter().map(|t| t.id));
         let ids: Vec<i64> = ids.into_iter().collect();
-        let executions = self.outcome_executions(scope, company, &ids, None).await?;
+        let executions = self
+            .outcome_executions(db, scope, company, &ids, None)
+            .await?;
         let mut runs = Vec::new();
         for execution in executions {
             runs.push(
-                self.summarize_yield(scope, company, execution, Some(identity.id), None)
+                self.summarize_yield(db, scope, company, execution, Some(identity.id), None)
                     .await?,
             );
         }
@@ -368,6 +388,7 @@ impl ProductionExecution {
 
     pub(crate) async fn summarize_yield(
         &self,
+        db: &bilibi_database::Db,
         scope: &Scope,
         company: i64,
         execution: Execution,
@@ -376,44 +397,51 @@ impl ProductionExecution {
     ) -> Result<RunYield> {
         let inventory = &self.completer.inventory;
         let transaction = if let Some(import) = import {
-            let client = self.outcome_client(scope, company, Some(import)).await?;
+            let client = self
+                .outcome_client(db, scope, company, Some(import))
+                .await?;
             inventory
                 .get_import_transaction_on(&**client, import, execution.inventory_transaction_id)
                 .await?
         } else {
             inventory
-                .get_transaction(scope, company, execution.inventory_transaction_id)
+                .get_transaction(db, scope, company, execution.inventory_transaction_id)
                 .await?
         };
         let corrections = self
-            .outcome_corrections(scope, company, transaction.id, import)
+            .outcome_corrections(db, scope, company, transaction.id, import)
             .await?;
         let balance = if let Some(import) = import {
-            let client = self.outcome_client(scope, company, Some(import)).await?;
+            let client = self
+                .outcome_client(db, scope, company, Some(import))
+                .await?;
             inventory
                 .get_import_transaction_balance_on(&**client, import, transaction.id)
                 .await?
         } else {
             inventory
-                .get_transaction_balance(scope, company, transaction.id)
+                .get_transaction_balance(db, scope, company, transaction.id)
                 .await?
         };
-        let client = self.outcome_client(scope, company, import).await?;
+        let client = self.outcome_client(db, scope, company, import).await?;
         // Only root captures: Inventory supplies the full correction chain once.
         let wastage_ids: Vec<i64> = client.query("SELECT DISTINCT inventory_transaction_id FROM factory_wastage_records WHERE tenant_id=$1 AND company_id=$2 AND execution_id=$3 AND corrects_id IS NULL AND inventory_transaction_id IS NOT NULL ORDER BY inventory_transaction_id", &[&scope.tenant(), &company, &execution.id]).await?.iter().map(|r| r.get(0)).collect();
-        drop(client);
         let mut wastage = Vec::new();
         let mut seen = BTreeSet::new();
         for id in wastage_ids {
             let root = if let Some(import) = import {
-                let client = self.outcome_client(scope, company, Some(import)).await?;
+                let client = self
+                    .outcome_client(db, scope, company, Some(import))
+                    .await?;
                 inventory
                     .get_import_transaction_on(&**client, import, id)
                     .await?
             } else {
-                inventory.get_transaction(scope, company, id).await?
+                inventory.get_transaction(db, scope, company, id).await?
             };
-            let changes = self.outcome_corrections(scope, company, id, import).await?;
+            let changes = self
+                .outcome_corrections(db, scope, company, id, import)
+                .await?;
             for posting in std::iter::once(root).chain(changes) {
                 if seen.insert(posting.id) {
                     wastage.push(posting);
@@ -447,15 +475,17 @@ impl ProductionExecution {
         let mut units = BTreeMap::new();
         for id in unit_ids {
             let unit = if let Some(import) = import {
-                let client = self.outcome_client(scope, company, Some(import)).await?;
+                let client = self
+                    .outcome_client(db, scope, company, Some(import))
+                    .await?;
                 inventory.get_import_unit_on(&**client, import, id).await?
             } else {
-                inventory.get_unit(scope, company, id).await?
+                inventory.get_unit(db, scope, company, id).await?
             };
             units.insert(id, unit);
         }
         let payload = Value::Array(payload);
-        let client = self.outcome_client(scope, company, import).await?;
+        let client = self.outcome_client(db, scope, company, import).await?;
         let rows = client.query(YIELD_SQL, &[&payload, &identity]).await?;
         let mut balances = Vec::new();
         for row in rows {

@@ -17,22 +17,22 @@ pub(super) struct ItemSettings {
 }
 
 impl ItemSettings {
-    pub(super) async fn open(ctx: &Ctx<'_>) -> Result<Self> {
+    pub(super) async fn open(db: &bilibi_database::Db, ctx: &Ctx<'_>) -> Result<Self> {
         let mut page = Self {
             notice: Notice::default(),
             form: Form::default(),
             settings: None,
         };
-        page.load(ctx).await?;
+        page.load(db, ctx).await?;
         Ok(page)
     }
 
     /// Reads the effective settings and refills the form with the company's
     /// own overrides.
-    pub(super) async fn load(&mut self, ctx: &Ctx<'_>) -> Result<()> {
+    pub(super) async fn load(&mut self, db: &bilibi_database::Db, ctx: &Ctx<'_>) -> Result<()> {
         self.settings = None;
         self.form = Form::default();
-        if !ctx.can_view().await? {
+        if !ctx.can_view(db).await? {
             self.notice
                 .say("You do not have permission to view item settings.");
             return Ok(());
@@ -40,9 +40,9 @@ impl ItemSettings {
         let inventory = ctx.inventory();
         let loaded = async {
             Ok::<_, crate::Error>((
-                inventory.item_settings(ctx.scope, ctx.company).await?,
+                inventory.item_settings(db, ctx.scope, ctx.company).await?,
                 inventory
-                    .item_setting_overrides(ctx.scope, ctx.company)
+                    .item_setting_overrides(db, ctx.scope, ctx.company)
                     .await?,
             ))
         }
@@ -58,22 +58,32 @@ impl ItemSettings {
         Ok(())
     }
 
-    pub(super) async fn event(&mut self, ctx: &Ctx<'_>, value: &Value) -> Result<()> {
+    pub(super) async fn event(
+        &mut self,
+        db: &mut bilibi_database::Db,
+        ctx: &Ctx<'_>,
+        value: &Value,
+    ) -> Result<()> {
         match event(value)? {
             "clear-flash" => self.notice.flash = None,
             "save_settings" => {
-                if !ctx.can_manage().await? {
+                if !ctx.can_manage(db).await? {
                     self.notice.denied("manage item settings");
                     return Ok(());
                 }
-                self.save(ctx, value).await?;
+                self.save(db, ctx, value).await?;
             }
             _ => return Err(Error::Invalid),
         }
         Ok(())
     }
 
-    async fn save(&mut self, ctx: &Ctx<'_>, value: &Value) -> Result<()> {
+    async fn save(
+        &mut self,
+        db: &mut bilibi_database::Db,
+        ctx: &Ctx<'_>,
+        value: &Value,
+    ) -> Result<()> {
         let posted = params::form_values_checked(value, "settings", params::FIELD_LIMIT)
             .map_err(bilibi_database::Error::refused)?;
         let form = Form {
@@ -93,10 +103,10 @@ impl ItemSettings {
         };
         let saved = ctx
             .inventory()
-            .configure_item_settings(ctx.scope, ctx.company, &new)
+            .configure_item_settings(db, ctx.scope, ctx.company, &new)
             .await;
         if self.notice.take(saved)?.is_some() {
-            self.load(ctx).await?;
+            self.load(db, ctx).await?;
             self.notice.saved("Item settings saved.");
         } else {
             self.form = form;
@@ -104,8 +114,8 @@ impl ItemSettings {
         Ok(())
     }
 
-    pub(super) async fn render(&self, ctx: &Ctx<'_>) -> Result<String> {
-        let manage = ctx.can_manage().await?;
+    pub(super) async fn render(&self, db: &bilibi_database::Db, ctx: &Ctx<'_>) -> Result<String> {
+        let manage = ctx.can_manage(db).await?;
         let mut card = if manage {
             render_form(&self.form)?
         } else {

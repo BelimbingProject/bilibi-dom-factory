@@ -23,7 +23,7 @@ pub(super) struct Conversions {
 }
 
 impl Conversions {
-    pub(super) async fn open(ctx: &Ctx<'_>) -> Result<Self> {
+    pub(super) async fn open(db: &bilibi_database::Db, ctx: &Ctx<'_>) -> Result<Self> {
         let mount = |id: &str, columns: Vec<BuiltinColumn>| {
             ListColumns::mount(id, columns).map_err(|_| Error::Internal)
         };
@@ -50,21 +50,23 @@ impl Conversions {
                 ],
             )?,
         };
-        page.load(ctx).await?;
+        page.load(db, ctx).await?;
         Ok(page)
     }
 
-    async fn load(&mut self, ctx: &Ctx<'_>) -> Result<()> {
+    async fn load(&mut self, db: &bilibi_database::Db, ctx: &Ctx<'_>) -> Result<()> {
         self.materials.clear();
         self.units.clear();
-        if ctx.can_view().await? {
+        if ctx.can_view(db).await? {
             let inventory = ctx.inventory();
             let loaded = async {
                 Ok::<_, crate::Error>((
                     inventory
-                        .list_materials(ctx.scope, ctx.company, ROWS)
+                        .list_materials(db, ctx.scope, ctx.company, ROWS)
                         .await?,
-                    inventory.list_units(ctx.scope, ctx.company, ROWS).await?,
+                    inventory
+                        .list_units(db, ctx.scope, ctx.company, ROWS)
+                        .await?,
                 ))
             }
             .await;
@@ -82,8 +84,8 @@ impl Conversions {
     }
 
     /// A refresh re-reads the lists and the open material's versions.
-    pub(super) async fn refresh(&mut self, ctx: &Ctx<'_>) -> Result<()> {
-        self.load(ctx).await?;
+    pub(super) async fn refresh(&mut self, db: &bilibi_database::Db, ctx: &Ctx<'_>) -> Result<()> {
+        self.load(db, ctx).await?;
         if let Some(item_id) = self.selected.as_ref().map(|material| material.item_id) {
             self.selected = self
                 .materials
@@ -91,7 +93,7 @@ impl Conversions {
                 .find(|material| material.item_id == item_id)
                 .cloned();
             if let Some(material) = self.selected.clone() {
-                self.select(ctx, material).await?;
+                self.select(db, ctx, material).await?;
             } else {
                 self.conversions.clear();
             }
@@ -99,10 +101,15 @@ impl Conversions {
         Ok(())
     }
 
-    async fn select(&mut self, ctx: &Ctx<'_>, material: Material) -> Result<()> {
+    async fn select(
+        &mut self,
+        db: &bilibi_database::Db,
+        ctx: &Ctx<'_>,
+        material: Material,
+    ) -> Result<()> {
         let listed = ctx
             .inventory()
-            .list_conversions(ctx.scope, ctx.company, material.item_id)
+            .list_conversions(db, ctx.scope, ctx.company, material.item_id)
             .await;
         if let Some(conversions) = self.notice.take(listed)? {
             self.conversions = conversions;
@@ -114,13 +121,18 @@ impl Conversions {
         Ok(())
     }
 
-    pub(super) async fn event(&mut self, ctx: &Ctx<'_>, value: &Value) -> Result<()> {
+    pub(super) async fn event(
+        &mut self,
+        db: &mut bilibi_database::Db,
+        ctx: &Ctx<'_>,
+        value: &Value,
+    ) -> Result<()> {
         match event(value)? {
             "grid_materials" => grid(&mut self.material_columns, value)?,
             "grid_versions" => grid(&mut self.version_columns, value)?,
             "clear-flash" => self.notice.flash = None,
             "select" => {
-                if !ctx.can_view().await? {
+                if !ctx.can_view(db).await? {
                     self.notice
                         .say("You do not have permission to view conversions.");
                     return Ok(());
@@ -132,23 +144,28 @@ impl Conversions {
                         .cloned()
                 });
                 match found {
-                    Some(material) => self.select(ctx, material).await?,
+                    Some(material) => self.select(db, ctx, material).await?,
                     None => self.notice.say("Material not found."),
                 }
             }
             "save_conversion" => {
-                if !ctx.can_manage().await? {
+                if !ctx.can_manage(db).await? {
                     self.notice.denied("manage conversions");
                     return Ok(());
                 }
-                self.save(ctx, value).await?;
+                self.save(db, ctx, value).await?;
             }
             _ => return Err(Error::Invalid),
         }
         Ok(())
     }
 
-    async fn save(&mut self, ctx: &Ctx<'_>, value: &Value) -> Result<()> {
+    async fn save(
+        &mut self,
+        db: &mut bilibi_database::Db,
+        ctx: &Ctx<'_>,
+        value: &Value,
+    ) -> Result<()> {
         let posted = params::form_values_checked(value, "conversion", params::FIELD_LIMIT)
             .map_err(bilibi_database::Error::refused)?;
         let form = Form {
@@ -165,7 +182,14 @@ impl Conversions {
         let defined = match Decimal::from_str(form.factor.trim()) {
             Ok(factor) => {
                 ctx.inventory()
-                    .define_conversion(ctx.scope, ctx.company, material.item_id, unit_id, factor)
+                    .define_conversion(
+                        db,
+                        ctx.scope,
+                        ctx.company,
+                        material.item_id,
+                        unit_id,
+                        factor,
+                    )
                     .await
             }
             Err(_) => Err(crate::Error::Invalid(vec![FieldError {
@@ -174,7 +198,7 @@ impl Conversions {
             }])),
         };
         if self.notice.take(defined)?.is_some() {
-            self.select(ctx, material).await?;
+            self.select(db, ctx, material).await?;
             self.form = Form::default();
             self.notice.saved("Conversion version saved.");
         } else {
@@ -183,8 +207,8 @@ impl Conversions {
         Ok(())
     }
 
-    pub(super) async fn render(&self, ctx: &Ctx<'_>) -> Result<String> {
-        let manage = ctx.can_manage().await?;
+    pub(super) async fn render(&self, db: &bilibi_database::Db, ctx: &Ctx<'_>) -> Result<String> {
+        let manage = ctx.can_manage(db).await?;
         let rows = self
             .materials
             .iter()

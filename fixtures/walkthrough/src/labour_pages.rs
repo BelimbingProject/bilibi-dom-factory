@@ -19,16 +19,26 @@ fn verify(label: &str, yes: bool) -> Result<(), Error> {
     println!("{label}: verified");
     Ok(())
 }
-async fn login(app: &bilibi_web::App, email: &str) -> Result<Scope, Error> {
+async fn login(
+    db: &mut bilibi_database::Db,
+    app: &bilibi_web::App,
+    email: &str,
+) -> Result<Scope, Error> {
     let login = app
         .user
-        .login(email, bilibi_walkthrough_fixture::PASSWORD)
+        .login(db, email, bilibi_walkthrough_fixture::PASSWORD)
         .await?;
-    Ok(app.security.guard(&login.token).await?)
+    Ok(app.security.guard(db, &login.token).await?)
 }
-async fn event(state: &mut State, scope: &Scope, p: Value) -> Result<LiveBody, Error> {
+async fn event(
+    db: &mut bilibi_database::Db,
+    state: &mut State,
+    scope: &Scope,
+    p: Value,
+) -> Result<LiveBody, Error> {
     Ok(state
         .update(LiveRequest {
+            db,
             scope,
             credential: "",
             input: LiveInput::Event(&p),
@@ -36,6 +46,7 @@ async fn event(state: &mut State, scope: &Scope, p: Value) -> Result<LiveBody, E
         .await?)
 }
 async fn mount(
+    db: &mut bilibi_database::Db,
     page: &PageService<Scope, DbError>,
     scope: &Scope,
     query: &HashMap<String, String>,
@@ -44,6 +55,7 @@ async fn mount(
     Ok(page
         .0
         .mount(PageRequest {
+            db,
             operation,
             scope: Some(scope),
             path: &HashMap::new(),
@@ -69,15 +81,17 @@ async fn main() -> Result<(), Error> {
     if std::env::var("BILIBI_FACTORY_FIXTURE").as_deref() != Ok("disposable") {
         return Err("set BILIBI_FACTORY_FIXTURE=disposable".into());
     }
-    let db = bilibi_database::pool(&std::env::var("DATABASE_URL")?)?;
+    let pool = bilibi_database_pool::pool(&std::env::var("DATABASE_URL")?)?;
+    let mut unit = pool.open();
+    let db = &mut unit;
     let origin = std::env::var("APP_ORIGIN").unwrap_or_else(|_| "http://localhost:35594".into());
-    let app = bilibi_web::App::new(db.clone(), &origin)?;
+    let app = bilibi_web::App::new(&pool, &origin)?;
     // Grants ask for Base Step-up and no fixture account enrolls an
     // authenticator: turn enforcement off, as `BILIBI_ENV=development` does.
     app.step_up.set_enforced(false);
-    let manager = login(&app, "manager@example.test").await?;
-    let admin = login(&app, "admin@example.test").await?;
-    let viewer = login(&app, "viewer@example.test").await?;
+    let manager = login(db, &app, "manager@example.test").await?;
+    let admin = login(db, &app, "admin@example.test").await?;
+    let viewer = login(db, &app, "viewer@example.test").await?;
     let grants = app.services.get::<Grants>("base/authz.grants")?;
     let pe = app
         .services
@@ -89,15 +103,14 @@ async fn main() -> Result<(), Error> {
     let c = db.get().await?;
     let order:i64=c.query_one("SELECT id FROM factory_production_orders WHERE tenant_id=$1 AND company_id=$2 AND code='ORD-1'",&[&manager.tenant(),&company]).await?.get(0);
     let run:i64=c.query_one("SELECT id FROM factory_operation_executions WHERE tenant_id=$1 AND company_id=$2 AND request_id='run-1'",&[&manager.tenant(),&company]).await?.get(0);
-    drop(c);
     let empty = HashMap::new();
     for (operation, code, noun) in [
         ("wastage-reasons", "XP4_REASON", "Wastage reason"),
         ("labour-roles", "XP4_ROLE", "Labour role"),
         ("measurement-types", "XP4_TYPE", "Measurement type"),
     ] {
-        let mut state = mount(&page, &manager, &empty, operation).await?;
-        let initial = event(&mut state, &manager, json!({"type":"new"})).await?;
+        let mut state = mount(db, &page, &manager, &empty, operation).await?;
+        let initial = event(db, &mut state, &manager, json!({"type":"new"})).await?;
         verify(
             &format!("{operation} opens editor"),
             initial.html.contains("data-event=\"save_entry\""),
@@ -108,6 +121,7 @@ async fn main() -> Result<(), Error> {
             "entry"
         };
         let body = event(
+            db,
             &mut state,
             &manager,
             form(
@@ -132,6 +146,7 @@ async fn main() -> Result<(), Error> {
                 && body.html.contains(code),
         )?;
         let body = event(
+            db,
             &mut state,
             &manager,
             json!({"type":"clear-flash","key":"success"}),
@@ -142,9 +157,12 @@ async fn main() -> Result<(), Error> {
             !body.html.contains(&format!("{noun} saved.")) && body.html.contains(code),
         )?;
         let rows = match operation {
-            "wastage-reasons" => pe.list_wastage_reasons(&manager, company, None).await?,
-            "labour-roles" => pe.list_labour_roles(&manager, company, None).await?,
-            _ => pe.list_measurement_types(&manager, company, None).await?,
+            "wastage-reasons" => pe.list_wastage_reasons(db, &manager, company, None).await?,
+            "labour-roles" => pe.list_labour_roles(db, &manager, company, None).await?,
+            _ => {
+                pe.list_measurement_types(db, &manager, company, None)
+                    .await?
+            }
         };
         let row = rows
             .iter()
@@ -152,6 +170,7 @@ async fn main() -> Result<(), Error> {
             .ok_or("created code")?;
         let entry = id(row);
         let edited = event(
+            db,
             &mut state,
             &manager,
             json!({"type":"edit","id":entry.to_string()}),
@@ -162,6 +181,7 @@ async fn main() -> Result<(), Error> {
             edited.html.contains("disabled"),
         )?;
         let body = event(
+            db,
             &mut state,
             &manager,
             form(
@@ -187,6 +207,7 @@ async fn main() -> Result<(), Error> {
         )?;
         for _ in 0..2 {
             event(
+                db,
                 &mut state,
                 &manager,
                 json!({"type":"toggle_active","id":entry.to_string()}),
@@ -194,6 +215,7 @@ async fn main() -> Result<(), Error> {
             .await?;
         }
         let body = event(
+            db,
             &mut state,
             &manager,
             json!({"type":"grid","op":"zoom_preset","preset":"compact"}),
@@ -203,8 +225,8 @@ async fn main() -> Result<(), Error> {
             &format!("{operation} compact columns"),
             body.html.contains("data-mode=\"compact\""),
         )?;
-        let mut restricted = mount(&page, &viewer, &empty, operation).await?;
-        let denied = event(&mut restricted, &viewer, json!({"type":"new"})).await?;
+        let mut restricted = mount(db, &page, &viewer, &empty, operation).await?;
+        let denied = event(db, &mut restricted, &viewer, json!({"type":"new"})).await?;
         verify(
             &format!("{operation} forged editor refused"),
             denied.html.contains("permission to manage")
@@ -213,6 +235,7 @@ async fn main() -> Result<(), Error> {
         // A mounted manager loses the grant before a write-shaped event.
         grants
             .set_direct(
+                db,
                 &admin,
                 manager.user(),
                 "factory.production-execution.configuration.manage",
@@ -220,6 +243,7 @@ async fn main() -> Result<(), Error> {
             )
             .await?;
         let denied = event(
+            db,
             &mut state,
             &manager,
             json!({"type":"toggle_active","id":entry.to_string()}),
@@ -231,6 +255,7 @@ async fn main() -> Result<(), Error> {
         )?;
         grants
             .set_direct(
+                db,
                 &admin,
                 manager.user(),
                 "factory.production-execution.configuration.manage",
@@ -241,14 +266,15 @@ async fn main() -> Result<(), Error> {
             .await?;
     }
     let role = pe
-        .list_labour_roles(&manager, company, None)
+        .list_labour_roles(db, &manager, company, None)
         .await?
         .into_iter()
         .find(|r| r["code"] == "XP4_ROLE")
         .ok_or("role")?;
     let query = HashMap::from([("order".into(), order.to_string())]);
-    let mut floor = mount(&page, &manager, &query, "floor").await?;
+    let mut floor = mount(db, &page, &manager, &query, "floor").await?;
     let body = event(
+        db,
         &mut floor,
         &manager,
         json!({"type":"pick_role","id":id(&role).to_string()}),
@@ -268,10 +294,10 @@ async fn main() -> Result<(), Error> {
             ("role_id", json!(id(&role).to_string())),
         ],
     );
-    let body = event(&mut floor, &manager, clock.clone()).await?;
+    let body = event(db, &mut floor, &manager, clock.clone()).await?;
     verify("own clock in", body.html.contains("Clocked in."))?;
-    event(&mut floor, &manager, clock).await?;
-    let rows = pe.list_labour(&manager, company, order).await?;
+    event(db, &mut floor, &manager, clock).await?;
+    let rows = pe.list_labour(db, &manager, company, order).await?;
     verify(
         "clock retry one row",
         rows.iter()
@@ -284,6 +310,7 @@ async fn main() -> Result<(), Error> {
         .find(|v| v["request_id"] == "xp4-own-clock")
         .ok_or("clock")?;
     let body = event(
+        db,
         &mut floor,
         &manager,
         json!({"type":"clock_out","id":id(clock).to_string()}),
@@ -291,6 +318,7 @@ async fn main() -> Result<(), Error> {
     .await?;
     verify("own clock out", body.html.contains("Clocked out."))?;
     let denied_other = event(
+        db,
         &mut floor,
         &manager,
         form(
@@ -308,13 +336,13 @@ async fn main() -> Result<(), Error> {
         "own grant cannot clock another worker",
         !denied_other.html.contains("Clocked in.")
             && pe
-                .list_labour(&manager, company, order)
+                .list_labour(db, &manager, company, order)
                 .await?
                 .iter()
                 .all(|r| r["request_id"] != "xp4-forged-worker"),
     )?;
-    let mut restricted = mount(&page, &viewer, &query, "floor").await?;
-    let body = event(&mut restricted, &viewer, json!({"type":"clock_in"})).await?;
+    let mut restricted = mount(db, &page, &viewer, &query, "floor").await?;
+    let body = event(db, &mut restricted, &viewer, json!({"type":"clock_in"})).await?;
     verify(
         "ungranted own clock refused",
         body.html.contains("permission to record labour")
@@ -322,6 +350,7 @@ async fn main() -> Result<(), Error> {
     )?;
     grants
         .set_direct(
+            db,
             &admin,
             manager.user(),
             "factory.production-execution.labour.manage",
@@ -331,6 +360,7 @@ async fn main() -> Result<(), Error> {
         )
         .await?;
     let body = event(
+        db,
         &mut floor,
         &manager,
         json!({"type":"pick_run","id":run.to_string()}),
@@ -349,12 +379,12 @@ async fn main() -> Result<(), Error> {
             ("worker_user_id", json!(viewer.user().to_string())),
         ],
     );
-    let body = event(&mut floor, &manager, clock).await?;
+    let body = event(db, &mut floor, &manager, clock).await?;
     verify(
         "supervisor clocks another worker",
         body.html.contains("Clocked in."),
     )?;
-    let rows = pe.list_labour(&manager, company, order).await?;
+    let rows = pe.list_labour(db, &manager, company, order).await?;
     let clock = rows
         .iter()
         .find(|v| v["request_id"] == "xp4-supervisor-clock")
@@ -364,12 +394,13 @@ async fn main() -> Result<(), Error> {
         clock["execution_id"] == run && clock["worker_user_id"] == viewer.user(),
     )?;
     event(
+        db,
         &mut floor,
         &manager,
         json!({"type":"clock_out","id":id(clock).to_string()}),
     )
     .await?;
-    let before = pe.labour_summary(&manager, company, order).await?["total_seconds"]
+    let before = pe.labour_summary(db, &manager, company, order).await?["total_seconds"]
         .as_i64()
         .ok_or("total")?;
     let entry = form(
@@ -384,13 +415,13 @@ async fn main() -> Result<(), Error> {
             ("note", json!("Supervisor <entry>")),
         ],
     );
-    let body = event(&mut floor, &manager, entry.clone()).await?;
+    let body = event(db, &mut floor, &manager, entry.clone()).await?;
     verify(
         "supervisor finished entry",
         body.html.contains("Labour recorded.") && body.html.contains("1h 30m"),
     )?;
-    event(&mut floor, &manager, entry).await?;
-    let rows = pe.list_labour(&manager, company, order).await?;
+    event(db, &mut floor, &manager, entry).await?;
+    let rows = pe.list_labour(db, &manager, company, order).await?;
     let worked = rows
         .iter()
         .find(|v| v["request_id"] == "xp4-finished")
@@ -398,10 +429,11 @@ async fn main() -> Result<(), Error> {
     verify(
         "company time and exact total",
         s_timestamp(&worked["started_at"])? == "2026-01-05T00:00:00Z"
-            && pe.labour_summary(&manager, company, order).await?["total_seconds"].as_i64()
+            && pe.labour_summary(db, &manager, company, order).await?["total_seconds"].as_i64()
                 == Some(before + 5400),
     )?;
     let body = event(
+        db,
         &mut floor,
         &manager,
         json!({"type":"start_labour_correction","id":id(worked).to_string()}),
@@ -412,6 +444,7 @@ async fn main() -> Result<(), Error> {
         body.html.contains("2026-01-05T08:00"),
     )?;
     let body = event(
+        db,
         &mut floor,
         &manager,
         form(
@@ -428,10 +461,10 @@ async fn main() -> Result<(), Error> {
         "labour correction and revised total",
         body.html.contains("Labour corrected.")
             && body.html.contains("Checked time")
-            && pe.labour_summary(&manager, company, order).await?["total_seconds"].as_i64()
+            && pe.labour_summary(db, &manager, company, order).await?["total_seconds"].as_i64()
                 == Some(before + 3600),
     )?;
-    let rows = pe.list_labour(&manager, company, order).await?;
+    let rows = pe.list_labour(db, &manager, company, order).await?;
     let corrected = rows
         .iter()
         .find(|v| v["corrects_id"] == id(worked))
@@ -442,21 +475,24 @@ async fn main() -> Result<(), Error> {
             && corrected["worker_user_id"] == viewer.user()
             && corrected["started_at"] == worked["started_at"],
     )?;
-    let precise=pe.record_labour(&manager,company,order,&json!({"request_id":"xp4-precise","worker_user_id":viewer.user(),"role_id":id(&role),"execution_id":run,"started_at":"2026-01-06T00:00:42.123456Z","stopped_at":"2026-01-06T01:30:55.123456Z"})).await?;
+    let precise=pe.record_labour(db, &manager,company,order,&json!({"request_id":"xp4-precise","worker_user_id":viewer.user(),"role_id":id(&role),"execution_id":run,"started_at":"2026-01-06T00:00:42.123456Z","stopped_at":"2026-01-06T01:30:55.123456Z"})).await?;
     floor
         .update(LiveRequest {
+            db,
             scope: &manager,
             credential: "",
             input: LiveInput::Refresh,
         })
         .await?;
     event(
+        db,
         &mut floor,
         &manager,
         json!({"type":"start_labour_correction","id":id(&precise).to_string()}),
     )
     .await?;
     let body = event(
+        db,
         &mut floor,
         &manager,
         form(
@@ -470,7 +506,7 @@ async fn main() -> Result<(), Error> {
         ),
     )
     .await?;
-    let rows = pe.list_labour(&manager, company, order).await?;
+    let rows = pe.list_labour(db, &manager, company, order).await?;
     let kept = rows
         .iter()
         .find(|r| r["corrects_id"] == id(&precise))
@@ -483,6 +519,7 @@ async fn main() -> Result<(), Error> {
     )?;
     grants
         .set_direct(
+            db,
             &admin,
             manager.user(),
             "factory.production-execution.labour.manage",
@@ -490,6 +527,7 @@ async fn main() -> Result<(), Error> {
         )
         .await?;
     let denied = event(
+        db,
         &mut floor,
         &manager,
         json!({"type":"start_labour_correction","id":id(corrected).to_string()}),
@@ -502,6 +540,7 @@ async fn main() -> Result<(), Error> {
     )?;
     grants
         .set_direct(
+            db,
             &admin,
             manager.user(),
             "factory.production-execution.labour.manage",
@@ -511,12 +550,14 @@ async fn main() -> Result<(), Error> {
         )
         .await?;
     event(
+        db,
         &mut floor,
         &manager,
         json!({"type":"pick_run","id":run.to_string()}),
     )
     .await?;
     let invalid = event(
+        db,
         &mut floor,
         &manager,
         form(
@@ -530,13 +571,14 @@ async fn main() -> Result<(), Error> {
         "bad datetime is nonfatal",
         invalid.html.contains("Enter a start and stop time."),
     )?;
-    let c = db.get().await?;
+    let c = bilibi_walkthrough_fixture::checking().await?;
     c.execute(
         "UPDATE companies SET status='archived' WHERE tenant_id=$1 AND id=$2",
         &[&manager.tenant(), &company],
     )
     .await?;
     let archived = event(
+        db,
         &mut floor,
         &manager,
         form(

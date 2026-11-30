@@ -92,7 +92,6 @@ struct Applied {
 }
 
 pub(crate) struct Completer {
-    pub db: Db,
     pub mutations: std::sync::Arc<MutationBoundary>,
     pub inventory: std::sync::Arc<Inventory>,
     pub product_definition: std::sync::Arc<ProductDefinition>,
@@ -300,8 +299,8 @@ fn positive(quantity: &str) -> bool {
 }
 
 impl Completer {
-    async fn read_client(&self) -> Result<bilibi_database::Connection> {
-        Ok(self.db.get().await.map_err(bilibi_database::Error::from)?)
+    async fn read_client<'db>(&self, db: &'db Db) -> Result<&'db bilibi_database::ClientWrapper> {
+        Ok(db.get().await.map_err(bilibi_database::Error::from)?)
     }
 
     /// Authorizes an import against the order's company, before anything is
@@ -525,6 +524,7 @@ impl Completer {
 
     pub(crate) async fn complete(
         &self,
+        db: &mut Db,
         scope: &Scope,
         company: i64,
         order_id: i64,
@@ -534,14 +534,14 @@ impl Completer {
         // Preserve durable refusal decisions before opening the write
         // transaction. Nothing from this preflight authorizes that write.
         {
-            let client = self.read_client().await?;
+            let client = self.read_client(db).await?;
             self.preflight(&**client, scope, company, order_id, source, completion)
                 .await?;
         }
-        let mut client = self.db.get().await.map_err(bilibi_database::Error::from)?;
+        let client = db.get_mut().await.map_err(bilibi_database::Error::from)?;
         let mut tx = self
             .mutations
-            .begin(&mut client, scope.mutation_context(ACTION))
+            .begin(client, scope.mutation_context(ACTION))
             .await?;
         let result = self
             .complete_on(&mut tx, scope, company, order_id, source, completion)

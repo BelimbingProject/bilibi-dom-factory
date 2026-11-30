@@ -32,8 +32,9 @@ fn request(id: &str, lines: Vec<StockLine>) -> PostingRequest {
 }
 
 pub(super) async fn run(
-    inventory: &Inventory,
-    db: &Db,
+    inventory: &std::sync::Arc<Inventory>,
+    pool: &bilibi_database_pool::Pool,
+    db: &mut Db,
     manager: &Scope,
     viewer: &Scope,
     staff: &Scope,
@@ -42,6 +43,7 @@ pub(super) async fn run(
     println!("== XI2 Material Transaction ledger");
     let unit = inventory
         .create_unit(
+            db,
             manager,
             1,
             &NewUnit {
@@ -52,6 +54,7 @@ pub(super) async fn run(
         .await?;
     let alternate = inventory
         .create_unit(
+            db,
             manager,
             1,
             &NewUnit {
@@ -62,6 +65,7 @@ pub(super) async fn run(
         .await?;
     let a = inventory
         .create_location(
+            db,
             manager,
             1,
             &NewLocation {
@@ -73,6 +77,7 @@ pub(super) async fn run(
         .id;
     let b = inventory
         .create_location(
+            db,
             manager,
             1,
             &NewLocation {
@@ -84,6 +89,7 @@ pub(super) async fn run(
         .id;
     let item = inventory
         .create_material(
+            db,
             manager,
             1,
             &NewItem {
@@ -99,6 +105,7 @@ pub(super) async fn run(
         .item_id;
     let second = inventory
         .create_material(
+            db,
             manager,
             1,
             &NewItem {
@@ -114,10 +121,10 @@ pub(super) async fn run(
         .item_id;
     show(
         "empty position",
-        inventory.get_stock_position(viewer, 1, item, a).await?,
+        inventory.get_stock_position(db, viewer, 1, item, a).await?,
     );
     inventory
-        .define_conversion(manager, 1, item, alternate.id, Decimal::new(25, 1))
+        .define_conversion(db, manager, 1, item, alternate.id, Decimal::new(25, 1))
         .await?;
     let mut receipt = request("weighed", vec![line(item, a, 10)]);
     receipt.lines[0].unit_id = Some(alternate.id);
@@ -130,7 +137,7 @@ pub(super) async fn run(
         weighing_point_ref: "ticket-1".into(),
     });
     receipt.effective_at = Some(SystemTime::now() - Duration::from_secs(3600));
-    let received = inventory.record_receipt(manager, 1, &receipt).await?;
+    let received = inventory.record_receipt(db, manager, 1, &receipt).await?;
     show("weighed receipt: 25 native, variance 1", &received);
     show(
         "supplier variance",
@@ -139,14 +146,16 @@ pub(super) async fn run(
             .as_ref()
             .map(|m| m.supplier_variance()),
     );
-    let client = db.get().await?;
+    let client = bilibi_walkthrough_fixture::checking().await?;
     let audit_before: i64 = client.query_one("SELECT count(*) FROM base_audit_mutations WHERE auditable_type IN ('factory_inventory_transactions','factory_inventory_transaction_entries')",&[]).await?.get(0);
     inventory
-        .define_conversion(manager, 1, item, alternate.id, Decimal::from(3))
+        .define_conversion(db, manager, 1, item, alternate.id, Decimal::from(3))
         .await?;
     let mut equivalent = receipt.clone();
     equivalent.lines[0].quantity = Decimal::new(100, 1);
-    let replay = inventory.record_receipt(manager, 1, &equivalent).await?;
+    let replay = inventory
+        .record_receipt(db, manager, 1, &equivalent)
+        .await?;
     let audit_after: i64 = client.query_one("SELECT count(*) FROM base_audit_mutations WHERE auditable_type IN ('factory_inventory_transactions','factory_inventory_transaction_entries')",&[]).await?.get(0);
     show(
         "retry keeps original id and conversion; no duplicate audit",
@@ -161,38 +170,38 @@ pub(super) async fn run(
     conflict.evidence = "different".into();
     refused(
         "request id conflict",
-        inventory.record_receipt(manager, 1, &conflict).await,
+        inventory.record_receipt(db, manager, 1, &conflict).await,
     );
     let mut malformed = receipt.clone();
     malformed.request_id = "bad-ticket".into();
     malformed.receipt_measurement.as_mut().unwrap().tare = Decimal::from(3);
     refused(
         "gross minus tare mismatch",
-        inventory.record_receipt(manager, 1, &malformed).await,
+        inventory.record_receipt(db, manager, 1, &malformed).await,
     );
     malformed.receipt_measurement.as_mut().unwrap().tare = Decimal::from(2);
     malformed.lines[0].observation = Observation::Declared;
     refused(
         "ticket needs measured line",
-        inventory.record_receipt(manager, 1, &malformed).await,
+        inventory.record_receipt(db, manager, 1, &malformed).await,
     );
     malformed.lines.push(malformed.lines[0].clone());
     refused(
         "ticket needs one line",
-        inventory.record_receipt(manager, 1, &malformed).await,
+        inventory.record_receipt(db, manager, 1, &malformed).await,
     );
     let mut old = request("old-conversion", vec![line(item, a, 2)]);
     old.lines[0].unit_id = Some(alternate.id);
     old.lines[0].conversion_version = Some(1);
     show(
         "explicit old conversion adds 5",
-        inventory.record_receipt(manager, 1, &old).await?,
+        inventory.record_receipt(db, manager, 1, &old).await?,
     );
     old.request_id = "current-conversion".into();
     old.lines[0].conversion_version = None;
     show(
         "current conversion adds 6",
-        inventory.record_receipt(manager, 1, &old).await?,
+        inventory.record_receipt(db, manager, 1, &old).await?,
     );
     let mut transfer = request("transfer", vec![line(item, a, 9)]);
     transfer.lines[0].location_id = None;
@@ -200,71 +209,92 @@ pub(super) async fn run(
     transfer.lines[0].to_location_id = Some(b);
     show(
         "transfer 9",
-        inventory.record_transfer(manager, 1, &transfer).await?,
+        inventory.record_transfer(db, manager, 1, &transfer).await?,
     );
     show(
         "source 27",
-        inventory.get_stock_position(viewer, 1, item, a).await?,
+        inventory.get_stock_position(db, viewer, 1, item, a).await?,
     );
     show(
         "destination 9",
-        inventory.get_stock_position(viewer, 1, item, b).await?,
+        inventory.get_stock_position(db, viewer, 1, item, b).await?,
     );
     refused(
         "retirement with stock",
-        inventory.retire_material(manager, 1, item).await,
+        inventory.retire_material(db, manager, 1, item).await,
     );
     let consume = request("consume", vec![line(item, b, 4)]);
     show(
         "consume 4",
-        inventory.record_consumption(manager, 1, &consume).await?,
+        inventory
+            .record_consumption(db, manager, 1, &consume)
+            .await?,
     );
     let double = request("duplicate-draw", vec![line(item, b, 3), line(item, b, 3)]);
     refused(
         "aggregate withdrawals exceed 5",
-        inventory.record_consumption(manager, 1, &double).await,
+        inventory.record_consumption(db, manager, 1, &double).await,
     );
     let mut correction = request("correct", vec![line(item, b, -2)]);
     correction.reason = Some("measurement corrected".into());
     correction.corrects_transaction_id = Some(received.id);
     show(
         "correction subtracts 2",
-        inventory.record_correction(manager, 1, &correction).await?,
+        inventory
+            .record_correction(db, manager, 1, &correction)
+            .await?,
     );
     correction.request_id = "self-funded".into();
     correction.lines = vec![line(item, b, 20), line(item, b, -10)];
     refused(
         "own additions cannot fund withdrawals",
-        inventory.record_correction(manager, 1, &correction).await,
+        inventory
+            .record_correction(db, manager, 1, &correction)
+            .await,
     );
     let c1 = request("concurrent-1", vec![line(item, b, 2)]);
     let c2 = request("concurrent-2", vec![line(item, b, 2)]);
-    let (one, two) = tokio::join!(
-        inventory.record_consumption(manager, 1, &c1),
-        inventory.record_consumption(manager, 1, &c2)
-    );
+    let (one, two) = {
+        let attempt = |request: &PostingRequest| {
+            let owner = inventory.clone();
+            let scope = manager.clone();
+            let request = request.clone();
+            move |mut db| async move { owner.record_consumption(&mut db, &scope, 1, &request).await }
+        };
+        bilibi_walkthrough_fixture::race(pool, attempt(&c1), attempt(&c2)).await?
+    };
     show("concurrent draws of 2 from 3 (one success)", (one, two));
     show(
         "after race: 1",
-        inventory.get_stock_position(viewer, 1, item, b).await?,
+        inventory.get_stock_position(db, viewer, 1, item, b).await?,
     );
     let retry = request("parallel-retry", vec![line(item, b, 1)]);
-    let (one, two) = tokio::join!(
-        inventory.record_consumption(manager, 1, &retry),
-        inventory.record_consumption(manager, 1, &retry)
-    );
+    let (one, two) = {
+        let attempt = |request: &PostingRequest| {
+            let owner = inventory.clone();
+            let scope = manager.clone();
+            let request = request.clone();
+            move |mut db| async move { owner.record_consumption(&mut db, &scope, 1, &request).await }
+        };
+        bilibi_walkthrough_fixture::race(pool, attempt(&retry), attempt(&retry)).await?
+    };
     show("parallel retry: same transaction id", (one?.id, two?.id));
     show(
         "after retry: 0",
-        inventory.get_stock_position(viewer, 1, item, b).await?,
+        inventory.get_stock_position(db, viewer, 1, item, b).await?,
     );
     let mut disjoint = request("disjoint-id", vec![line(item, a, 1)]);
     let mut disjoint2 = disjoint.clone();
     disjoint2.lines = vec![line(second, a, 1)];
-    let (one, two) = tokio::join!(
-        inventory.record_receipt(manager, 1, &disjoint),
-        inventory.record_receipt(manager, 1, &disjoint2)
-    );
+    let (one, two) = {
+        let attempt = |request: &PostingRequest| {
+            let owner = inventory.clone();
+            let scope = manager.clone();
+            let request = request.clone();
+            move |mut db| async move { owner.record_receipt(&mut db, &scope, 1, &request).await }
+        };
+        bilibi_walkthrough_fixture::race(pool, attempt(&disjoint), attempt(&disjoint2)).await?
+    };
     show(
         "same key different materials: one success, one conflict",
         (one, two),
@@ -275,51 +305,51 @@ pub(super) async fn run(
         .insert("order_or_batch".into(), "order-1".into());
     refused(
         "production context needs authority",
-        inventory.record_receipt(manager, 1, &disjoint).await,
+        inventory.record_receipt(db, manager, 1, &disjoint).await,
     );
     refused(
         "viewer cannot post (even a replay)",
-        inventory.record_receipt(viewer, 1, &receipt).await,
+        inventory.record_receipt(db, viewer, 1, &receipt).await,
     );
     client.execute("INSERT INTO principal_capabilities(tenant_id,user_id,capability,is_allowed) VALUES($1,$2,'factory.inventory.configuration.manage',false)", &[&manager.tenant(),&manager.user()]).await?;
     refused(
         "revoked grant on existing scope refuses replay",
-        inventory.record_receipt(manager, 1, &receipt).await,
+        inventory.record_receipt(db, manager, 1, &receipt).await,
     );
     client.execute("DELETE FROM principal_capabilities WHERE tenant_id=$1 AND user_id=$2 AND capability='factory.inventory.configuration.manage'", &[&manager.tenant(),&manager.user()]).await?;
     show(
         "restored grant on same scope replays",
-        inventory.record_receipt(manager, 1, &receipt).await?.id,
+        inventory.record_receipt(db, manager, 1, &receipt).await?.id,
     );
     refused(
         "staff cannot read",
-        inventory.get_transaction(staff, 1, received.id).await,
+        inventory.get_transaction(db, staff, 1, received.id).await,
     );
     refused(
         "cross tenant read",
-        inventory.get_transaction(other, 1, received.id).await,
+        inventory.get_transaction(db, other, 1, received.id).await,
     );
     refused(
         "cross company transaction",
-        inventory.get_transaction(manager, 2, received.id).await,
+        inventory.get_transaction(db, manager, 2, received.id).await,
     );
     show(
         "filtered newest transaction",
         inventory
-            .list_transactions(viewer, 1, Some(item), Some(1))
+            .list_transactions(db, viewer, 1, Some(item), Some(1))
             .await?,
     );
     refused(
         "invalid list bound",
         inventory
-            .list_transactions(viewer, 1, None, Some(501))
+            .list_transactions(db, viewer, 1, None, Some(501))
             .await,
     );
     let mut future = request("future", vec![line(item, a, 1)]);
     future.effective_at = Some(SystemTime::now() + Duration::from_secs(3600));
     refused(
         "future effective time",
-        inventory.record_receipt(manager, 1, &future).await,
+        inventory.record_receipt(db, manager, 1, &future).await,
     );
     client
         .execute(
@@ -329,7 +359,7 @@ pub(super) async fn run(
         .await?;
     refused(
         "archived company cannot replay",
-        inventory.record_receipt(manager, 1, &receipt).await,
+        inventory.record_receipt(db, manager, 1, &receipt).await,
     );
     client
         .execute(
@@ -341,37 +371,39 @@ pub(super) async fn run(
     // Drain exactly the current balance, retire, and prove corrections remain
     // possible while new receipts are refused, as in Bilimbi.
     let balance = inventory
-        .get_stock_position(manager, 1, item, a)
+        .get_stock_position(db, manager, 1, item, a)
         .await?
         .quantity
         .parse::<Decimal>()?;
     let mut drain = request("drain", vec![line(item, a, 1)]);
     drain.lines[0].quantity = balance;
-    inventory.record_consumption(manager, 1, &drain).await?;
+    inventory.record_consumption(db, manager, 1, &drain).await?;
     show(
         "retire empty material",
-        inventory.retire_material(manager, 1, item).await?,
+        inventory.retire_material(db, manager, 1, item).await?,
     );
     show(
         "retry after retirement keeps id",
-        inventory.record_receipt(manager, 1, &receipt).await?.id,
+        inventory.record_receipt(db, manager, 1, &receipt).await?.id,
     );
     refused(
         "new receipt to retired material",
         inventory
-            .record_receipt(manager, 1, &request("retired", vec![line(item, a, 1)]))
+            .record_receipt(db, manager, 1, &request("retired", vec![line(item, a, 1)]))
             .await,
     );
     correction.request_id = "retired-correction".into();
     correction.lines = vec![line(item, a, 1)];
     show(
         "correction of retired material",
-        inventory.record_correction(manager, 1, &correction).await?,
+        inventory
+            .record_correction(db, manager, 1, &correction)
+            .await?,
     );
 
     let maximum: Decimal = "999999999999.999999999999".parse()?;
     inventory
-        .define_conversion(manager, 1, second, unit.id, maximum)
+        .define_conversion(db, manager, 1, second, unit.id, maximum)
         .await?;
     let mut precise = request("wide-native", vec![line(second, a, 1)]);
     precise.lines[0].unit_id = Some(unit.id);
@@ -379,7 +411,7 @@ pub(super) async fn run(
     show(
         "36-digit native quantity stays exact",
         inventory
-            .record_receipt(manager, 1, &precise)
+            .record_receipt(db, manager, 1, &precise)
             .await?
             .entries[0]
             .native_quantity
@@ -393,6 +425,7 @@ pub(super) async fn run(
         "audit failure rolls back posting",
         inventory
             .record_receipt(
+                db,
                 manager,
                 1,
                 &request("audit-failure", vec![line(second, b, 1)]),

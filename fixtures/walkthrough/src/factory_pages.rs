@@ -59,8 +59,10 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     }
     let origin = std::env::var("APP_ORIGIN")?;
     let bind = std::env::var("BIND_ADDR")?;
-    let db = bilibi_database::pool(&std::env::var("DATABASE_URL")?)?;
-    bilibi_walkthrough_fixture::install(&db).await?;
+    let pool = bilibi_database_pool::pool(&std::env::var("DATABASE_URL")?)?;
+    let mut unit = pool.open();
+    let db = &mut unit;
+    bilibi_walkthrough_fixture::install(db).await?;
     // The Platform fixture leaves the viewer unlinked. Affiliation is proof
     // data only, matching the manager's company. Allocate IDs so the floor
     // walkthrough can still add its workers after an empty-state capture.
@@ -79,10 +81,10 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
            SELECT tenant_id,person_id,1 FROM u ON CONFLICT DO NOTHING;",
         )
         .await?;
-    let app = bilibi_web::App::new(db, &origin)?;
+    let app = bilibi_web::App::new(&pool, &origin)?;
     app.services
         .get::<Grants>("base/authz.grants")?
-        .reconcile()
+        .reconcile(db)
         .await?;
     let listener = tokio::net::TcpListener::bind(bind).await?;
     println!("Factory browser sweep listening at {origin}/factory/materials");

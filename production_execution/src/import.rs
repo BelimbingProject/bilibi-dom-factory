@@ -4,6 +4,7 @@ use crate::{
     orders, Completion, Execution, NewOrder, Order, ProductionExecution, ProductionTrace, Result,
     RunYield, Source, AUTHORITY,
 };
+use bilibi_database::Db;
 use bilibi_factory_inventory::{
     Conversion, Identity, Material, MaterialTransaction, ProductionImport,
 };
@@ -31,13 +32,8 @@ impl ProductionExecution {
 }
 impl Importer<'_> {
     /// Look up a material by its item ID when preparing an import line.
-    pub async fn get_material(&self, item: i64) -> Result<Material> {
-        let client = self
-            .owner
-            .db
-            .get()
-            .await
-            .map_err(bilibi_database::Error::from)?;
+    pub async fn get_material(&self, db: &Db, item: i64) -> Result<Material> {
+        let client = db.get().await.map_err(bilibi_database::Error::from)?;
         self.get_material_on(&**client, item).await
     }
 
@@ -57,13 +53,14 @@ impl Importer<'_> {
 
     /// Read the exact conversion version recorded by the import; never select
     /// a newer version implicitly.
-    pub async fn get_conversion(&self, item: i64, unit: i64, version: i32) -> Result<Conversion> {
-        let client = self
-            .owner
-            .db
-            .get()
-            .await
-            .map_err(bilibi_database::Error::from)?;
+    pub async fn get_conversion(
+        &self,
+        db: &Db,
+        item: i64,
+        unit: i64,
+        version: i32,
+    ) -> Result<Conversion> {
+        let client = db.get().await.map_err(bilibi_database::Error::from)?;
         self.get_conversion_on(&**client, item, unit, version).await
     }
 
@@ -83,10 +80,15 @@ impl Importer<'_> {
             .await?)
     }
 
-    pub async fn get_run_yield(&self, execution: i64) -> Result<RunYield> {
-        let execution = self.get_execution(execution).await?;
+    pub async fn get_run_yield(
+        &self,
+        db: &bilibi_database::Db,
+        execution: i64,
+    ) -> Result<RunYield> {
+        let execution = self.get_execution(db, execution).await?;
         self.owner
             .summarize_yield(
+                db,
                 self.access.scope(),
                 self.access.company(),
                 execution,
@@ -96,13 +98,8 @@ impl Importer<'_> {
             .await
     }
 
-    pub async fn trace_backward(&self, identity: i64) -> Result<ProductionTrace> {
-        let client = self
-            .owner
-            .db
-            .get()
-            .await
-            .map_err(bilibi_database::Error::from)?;
+    pub async fn trace_backward(&self, db: &Db, identity: i64) -> Result<ProductionTrace> {
+        let client = db.get().await.map_err(bilibi_database::Error::from)?;
         self.trace_backward_on(&**client, identity).await
     }
 
@@ -123,18 +120,13 @@ impl Importer<'_> {
             .await
     }
 
-    pub async fn create_order(&self, new: &NewOrder) -> Result<Order> {
-        let mut client = self
-            .owner
-            .db
-            .get()
-            .await
-            .map_err(bilibi_database::Error::from)?;
+    pub async fn create_order(&self, db: &mut Db, new: &NewOrder) -> Result<Order> {
+        let client = db.get_mut().await.map_err(bilibi_database::Error::from)?;
         let mut tx = self
             .owner
             .mutations
             .begin(
-                &mut client,
+                client,
                 self.access
                     .scope()
                     .mutation_context("factory.production_execution.import_order"),
@@ -155,11 +147,13 @@ impl Importer<'_> {
     }
     pub async fn complete_operation(
         &self,
+        db: &mut bilibi_database::Db,
         order: i64,
         completion: &Completion,
     ) -> Result<Execution> {
         self.owner
             .complete_operation(
+                db,
                 self.access.scope(),
                 self.access.company(),
                 order,
@@ -170,13 +164,8 @@ impl Importer<'_> {
     }
     /// Order recovery after a separately committed header (including a taken
     /// code). Same bounded listing as the ordinary order facade.
-    pub async fn list_orders(&self, limit: Option<i64>) -> Result<Vec<Order>> {
-        let client = self
-            .owner
-            .db
-            .get()
-            .await
-            .map_err(bilibi_database::Error::from)?;
+    pub async fn list_orders(&self, db: &Db, limit: Option<i64>) -> Result<Vec<Order>> {
+        let client = db.get().await.map_err(bilibi_database::Error::from)?;
         self.access.authorize_on(&**client).await?;
         orders::list_orders(
             &**client,
@@ -188,23 +177,13 @@ impl Importer<'_> {
         )
         .await
     }
-    pub async fn get_execution(&self, id: i64) -> Result<Execution> {
-        let client = self
-            .owner
-            .db
-            .get()
-            .await
-            .map_err(bilibi_database::Error::from)?;
+    pub async fn get_execution(&self, db: &Db, id: i64) -> Result<Execution> {
+        let client = db.get().await.map_err(bilibi_database::Error::from)?;
         self.access.authorize_on(&**client).await?;
         orders::get_execution(&**client, self.access.scope(), self.access.company(), id).await
     }
-    pub async fn get_transaction(&self, id: i64) -> Result<MaterialTransaction> {
-        let client = self
-            .owner
-            .db
-            .get()
-            .await
-            .map_err(bilibi_database::Error::from)?;
+    pub async fn get_transaction(&self, db: &Db, id: i64) -> Result<MaterialTransaction> {
+        let client = db.get().await.map_err(bilibi_database::Error::from)?;
         Ok(self
             .owner
             .completer
@@ -212,13 +191,8 @@ impl Importer<'_> {
             .get_import_transaction_on(&**client, &self.access, id)
             .await?)
     }
-    pub async fn get_identity(&self, id: i64) -> Result<Identity> {
-        let client = self
-            .owner
-            .db
-            .get()
-            .await
-            .map_err(bilibi_database::Error::from)?;
+    pub async fn get_identity(&self, db: &Db, id: i64) -> Result<Identity> {
+        let client = db.get().await.map_err(bilibi_database::Error::from)?;
         Ok(self
             .owner
             .completer

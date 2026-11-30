@@ -1,7 +1,7 @@
 //! Bilimbi CodeList and MeasurementTypesLive share this private page adapter.
 use super::{shared as s, Pages};
 use crate::contributions as caps;
-use bilibi_database::{Error, Result};
+use bilibi_database::{Db, Error, Result};
 use bilibi_tenancy::Scope;
 use bilibi_ui::{
     Alert, BuiltinColumn, Button, ButtonVariant, Card, Cell, Choice, EmptyState, Field, FlexRow,
@@ -134,14 +134,14 @@ impl Codes {
             success: None,
         })
     }
-    pub(super) async fn load(&mut self, scope: &Scope) -> Result<()> {
-        self.manage = s::can(&self.pages.db, scope, caps::MANAGE).await?;
+    pub(super) async fn load(&mut self, db: &Db, scope: &Scope) -> Result<()> {
+        self.manage = s::can(db, scope, caps::MANAGE).await?;
         let company = s::company(scope)?;
         let pe = &self.pages.execution;
         let result = match self.kind {
-            Kind::Wastage => pe.list_wastage_reasons(scope, company, None).await,
-            Kind::Labour => pe.list_labour_roles(scope, company, None).await,
-            Kind::Measurement => pe.list_measurement_types(scope, company, None).await,
+            Kind::Wastage => pe.list_wastage_reasons(db, scope, company, None).await,
+            Kind::Labour => pe.list_labour_roles(db, scope, company, None).await,
+            Kind::Measurement => pe.list_measurement_types(db, scope, company, None).await,
         };
         match result {
             Ok(rows) => self.rows = rows,
@@ -153,7 +153,7 @@ impl Codes {
         self.columns.load(&self.rows, |v| v["id"].to_string());
         Ok(())
     }
-    pub(super) async fn event(&mut self, scope: &Scope, p: &Value) -> Result<()> {
+    pub(super) async fn event(&mut self, db: &mut Db, scope: &Scope, p: &Value) -> Result<()> {
         self.success = None;
         let event = s::text(p, "type");
         if event == "clear-flash" {
@@ -171,12 +171,12 @@ impl Codes {
             self.error = None;
             return Ok(());
         }
-        if !s::can(&self.pages.db, scope, caps::MANAGE).await? {
+        if !s::can(db, scope, caps::MANAGE).await? {
             self.error = Some(format!(
                 "You do not have permission to manage {}.",
                 self.kind.plural()
             ));
-            return self.load(scope).await;
+            return self.load(db, scope).await;
         }
         self.error = None;
         match event {
@@ -227,12 +227,12 @@ impl Codes {
                         }
                     }
                 }
-                let result = self.write(scope, self.editing, &attrs).await;
+                let result = self.write(db, scope, self.editing, &attrs).await;
                 match result {
                     Ok(_) => {
                         self.editing = None;
                         self.success = Some(format!("{} saved.", self.kind.noun()));
-                        self.load(scope).await?;
+                        self.load(db, scope).await?;
                     }
                     Err(e) => self.error = Some(e.to_string()),
                 }
@@ -240,8 +240,8 @@ impl Codes {
             "toggle_active" => {
                 if let Some(row) = self.rows.iter().find(|v| s::id(v, "id") == s::id(p, "id")) {
                     let attrs = json!({"active":row["active"]!=true});
-                    match self.write(scope, Some(s::id(row, "id")), &attrs).await {
-                        Ok(_) => self.load(scope).await?,
+                    match self.write(db, scope, Some(s::id(row, "id")), &attrs).await {
+                        Ok(_) => self.load(db, scope).await?,
                         Err(e) => self.error = Some(e.to_string()),
                     }
                 } else {
@@ -254,6 +254,7 @@ impl Codes {
     }
     async fn write(
         &self,
+        db: &mut bilibi_database::Db,
         scope: &Scope,
         editing: Option<Option<i64>>,
         attrs: &Value,
@@ -261,19 +262,23 @@ impl Codes {
         let company = s::company(scope)?;
         let pe = &self.pages.execution;
         match (self.kind, editing) {
-            (Kind::Wastage, Some(None)) => pe.create_wastage_reason(scope, company, attrs).await,
-            (Kind::Wastage, Some(Some(id))) => {
-                pe.update_wastage_reason(scope, company, id, attrs).await
+            (Kind::Wastage, Some(None)) => {
+                pe.create_wastage_reason(db, scope, company, attrs).await
             }
-            (Kind::Labour, Some(None)) => pe.create_labour_role(scope, company, attrs).await,
+            (Kind::Wastage, Some(Some(id))) => {
+                pe.update_wastage_reason(db, scope, company, id, attrs)
+                    .await
+            }
+            (Kind::Labour, Some(None)) => pe.create_labour_role(db, scope, company, attrs).await,
             (Kind::Labour, Some(Some(id))) => {
-                pe.update_labour_role(scope, company, id, attrs).await
+                pe.update_labour_role(db, scope, company, id, attrs).await
             }
             (Kind::Measurement, Some(None)) => {
-                pe.create_measurement_type(scope, company, attrs).await
+                pe.create_measurement_type(db, scope, company, attrs).await
             }
             (Kind::Measurement, Some(Some(id))) => {
-                pe.update_measurement_type(scope, company, id, attrs).await
+                pe.update_measurement_type(db, scope, company, id, attrs)
+                    .await
             }
             _ => Err(crate::Error::Capture("Entry not found")),
         }

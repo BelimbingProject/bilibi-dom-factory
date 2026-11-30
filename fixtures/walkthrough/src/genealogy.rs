@@ -67,12 +67,16 @@ fn verify(label: &str, correct: bool) -> Result<(), Error> {
     println!("{label}: verified");
     Ok(())
 }
-async fn login(app: &bilibi_web::App, email: &str) -> Result<Scope, Error> {
+async fn login(
+    db: &mut bilibi_database::Db,
+    app: &bilibi_web::App,
+    email: &str,
+) -> Result<Scope, Error> {
     let login = app
         .user
-        .login(email, bilibi_walkthrough_fixture::PASSWORD)
+        .login(db, email, bilibi_walkthrough_fixture::PASSWORD)
         .await?;
-    Ok(app.security.guard(&login.token).await?)
+    Ok(app.security.guard(db, &login.token).await?)
 }
 fn decimal(value: &str) -> Decimal {
     value.parse().expect("decimal")
@@ -131,21 +135,23 @@ async fn main() -> Result<(), Error> {
     if std::env::var("BILIBI_FACTORY_FIXTURE").as_deref() != Ok("disposable") {
         return Err("set BILIBI_FACTORY_FIXTURE=disposable".into());
     }
-    let db = bilibi_database::pool(&std::env::var("DATABASE_URL")?)?;
-    bilibi_walkthrough_fixture::install(&db).await?;
-    let app = bilibi_web::App::new(db.clone(), "http://localhost:35591")?;
+    let pool = bilibi_database_pool::pool(&std::env::var("DATABASE_URL")?)?;
+    let mut unit = pool.open();
+    let db = &mut unit;
+    bilibi_walkthrough_fixture::install(db).await?;
+    let app = bilibi_web::App::new(&pool, "http://localhost:35591")?;
     app.services
         .get::<Grants>("base/authz.grants")?
-        .reconcile()
+        .reconcile(db)
         .await?;
     let inventory = app
         .services
         .get::<Inventory>(bilibi_factory_inventory::SERVICE)?;
-    let manager = login(&app, "manager@example.test").await?;
-    let viewer = login(&app, "viewer@example.test").await?;
-    let staff = login(&app, "staff@example.test").await?;
-    let other = login(&app, "manager@other.example.test").await?;
-    let client = db.get().await?;
+    let manager = login(db, &app, "manager@example.test").await?;
+    let viewer = login(db, &app, "viewer@example.test").await?;
+    let staff = login(db, &app, "staff@example.test").await?;
+    let other = login(db, &app, "manager@other.example.test").await?;
+    let client = bilibi_walkthrough_fixture::checking().await?;
     if client
         .query_one("SELECT count(*) FROM factory_inventory_transactions", &[])
         .await?
@@ -218,6 +224,7 @@ async fn main() -> Result<(), Error> {
     for code in ["kg", "m2", "each"] {
         let unit = inventory
             .create_unit(
+                db,
                 &manager,
                 1,
                 &NewUnit {
@@ -232,6 +239,7 @@ async fn main() -> Result<(), Error> {
     for code in ["STORE", "FLOOR"] {
         let location = inventory
             .create_location(
+                db,
                 &manager,
                 1,
                 &NewLocation {
@@ -255,6 +263,7 @@ async fn main() -> Result<(), Error> {
     ] {
         let material = inventory
             .create_material(
+                db,
                 &manager,
                 1,
                 &NewItem {
@@ -280,6 +289,7 @@ async fn main() -> Result<(), Error> {
     println!("== lot and unit identities");
     let receipt = inventory
         .record_receipt(
+            db,
             &manager,
             1,
             &request(
@@ -292,7 +302,7 @@ async fn main() -> Result<(), Error> {
         )
         .await?;
     let lot_1 = identity(&receipt, 0);
-    let read = inventory.get_identity(&viewer, 1, lot_1).await?;
+    let read = inventory.get_identity(db, &viewer, 1, lot_1).await?;
     verify(
         "receipt creates the lot with its source transaction",
         read.kind == IdentityKind::Lot
@@ -305,6 +315,7 @@ async fn main() -> Result<(), Error> {
         "the same code again for the material",
         inventory
             .record_receipt(
+                db,
                 &manager,
                 1,
                 &request(
@@ -322,6 +333,7 @@ async fn main() -> Result<(), Error> {
         "a receipt citing an identity",
         inventory
             .record_receipt(
+                db,
                 &manager,
                 1,
                 &request(
@@ -344,6 +356,7 @@ async fn main() -> Result<(), Error> {
         "dimensions on a lot",
         inventory
             .record_receipt(
+                db,
                 &manager,
                 1,
                 &request(
@@ -363,6 +376,7 @@ async fn main() -> Result<(), Error> {
     )?;
     inventory
         .record_receipt(
+            db,
             &manager,
             1,
             &request("receipt-pool", vec![line(source, store, "20")]),
@@ -370,6 +384,7 @@ async fn main() -> Result<(), Error> {
         .await?;
     let transfer = inventory
         .record_transfer(
+            db,
             &manager,
             1,
             &request(
@@ -391,7 +406,9 @@ async fn main() -> Result<(), Error> {
             .iter()
             .all(|entry| entry.identity_id == Some(lot_1)),
     )?;
-    let positions = inventory.get_identity_positions(&viewer, 1, lot_1).await?;
+    let positions = inventory
+        .get_identity_positions(db, &viewer, 1, lot_1)
+        .await?;
     verify(
         "identity positions by location",
         positions
@@ -407,6 +424,7 @@ async fn main() -> Result<(), Error> {
         "drawing more unidentified stock than the pool holds",
         inventory
             .record_consumption(
+                db,
                 &manager,
                 1,
                 &request("consume-pool", vec![line(source, store, "30")]),
@@ -418,6 +436,7 @@ async fn main() -> Result<(), Error> {
         "drawing more of the lot than it holds there",
         inventory
             .record_consumption(
+                db,
                 &manager,
                 1,
                 &request(
@@ -433,6 +452,7 @@ async fn main() -> Result<(), Error> {
     )?;
     let consumed = inventory
         .record_consumption(
+            db,
             &manager,
             1,
             &request(
@@ -452,13 +472,16 @@ async fn main() -> Result<(), Error> {
         .insert("operation_execution".into(), "OPX-1".into());
     refusal(
         "ordinary consumption with production context",
-        inventory.record_consumption(&manager, 1, &production).await,
+        inventory
+            .record_consumption(db, &manager, 1, &production)
+            .await,
         "Unregistered posting authority",
     )?;
     refusal(
         "output through an unregistered value",
         inventory
             .record_output(
+                db,
                 &manager,
                 1,
                 &request("output-impostor", vec![line(part, floor, "1")]),
@@ -468,7 +491,7 @@ async fn main() -> Result<(), Error> {
         "Unregistered posting authority",
     )?;
     let production_consumption = inventory
-        .record_production_consumption(&manager, 1, &production, &AUTHORITY)
+        .record_production_consumption(db, &manager, 1, &production, &AUTHORITY)
         .await?;
     verify(
         "production consumption records its authority and context",
@@ -478,6 +501,7 @@ async fn main() -> Result<(), Error> {
     )?;
     let output = inventory
         .record_output(
+            db,
             &manager,
             1,
             &request(
@@ -539,6 +563,7 @@ async fn main() -> Result<(), Error> {
         "ordinary transform has no entry point but the authority",
         inventory
             .record_transform(
+                db,
                 &manager,
                 1,
                 &transform("t-1", input(), outputs()),
@@ -551,6 +576,7 @@ async fn main() -> Result<(), Error> {
         "inputs and outputs differ without evidence",
         inventory
             .record_transform(
+                db,
                 &manager,
                 1,
                 &transform("t-1", input(), outputs()),
@@ -563,6 +589,7 @@ async fn main() -> Result<(), Error> {
         "an identified transform with an unidentified output",
         inventory
             .record_transform(
+                db,
                 &manager,
                 1,
                 &transform("t-1", input(), vec![line(part, floor, "40")]),
@@ -575,6 +602,7 @@ async fn main() -> Result<(), Error> {
         "a transform output citing another material's identity",
         inventory
             .record_transform(
+                db,
                 &manager,
                 1,
                 &transform(
@@ -595,7 +623,7 @@ async fn main() -> Result<(), Error> {
         ..transform("t-1", input(), outputs())
     };
     let run = inventory
-        .record_transform(&manager, 1, &first, &AUTHORITY)
+        .record_transform(db, &manager, 1, &first, &AUTHORITY)
         .await?;
     let variance: Vec<_> = run
         .entries
@@ -611,7 +639,7 @@ async fn main() -> Result<(), Error> {
             && run.posting_authority.as_deref() == Some(MODULE),
     )?;
     let replay = inventory
-        .record_transform(&manager, 1, &first, &AUTHORITY)
+        .record_transform(db, &manager, 1, &first, &AUTHORITY)
         .await?;
     verify(
         "a retried transform returns the original",
@@ -619,7 +647,7 @@ async fn main() -> Result<(), Error> {
     )?;
     let part_1 = identity(&run, 1);
     let offcut_1 = identity(&run, 2);
-    let part_identity = inventory.get_identity(&viewer, 1, part_1).await?;
+    let part_identity = inventory.get_identity(db, &viewer, 1, part_1).await?;
     verify(
         "a unit keeps its typed dimensions",
         part_identity.kind == IdentityKind::Unit
@@ -636,6 +664,7 @@ async fn main() -> Result<(), Error> {
         "variance evidence where nothing differs",
         inventory
             .record_transform(
+                db,
                 &manager,
                 1,
                 &PostingRequest {
@@ -659,6 +688,7 @@ async fn main() -> Result<(), Error> {
     )?;
     let second = inventory
         .record_transform(
+            db,
             &manager,
             1,
             &transform(
@@ -678,7 +708,7 @@ async fn main() -> Result<(), Error> {
     let piece_1 = identity(&second, 1);
 
     println!("== traces and draws");
-    let backward = inventory.trace_backward(&viewer, 1, piece_1).await?;
+    let backward = inventory.trace_backward(db, &viewer, 1, piece_1).await?;
     verify(
         "backward from the second output reaches the received lot",
         backward.root.id == piece_1
@@ -687,19 +717,21 @@ async fn main() -> Result<(), Error> {
             && backward.links.len() == 2
             && backward.receipts.iter().map(|t| t.id).collect::<Vec<_>>() == vec![receipt.id],
     )?;
-    let forward = inventory.trace_forward(&viewer, 1, lot_1).await?;
+    let forward = inventory.trace_forward(db, &viewer, 1, lot_1).await?;
     verify(
         "forward from the lot reaches every descendant",
         forward.identities.iter().map(|i| i.id).collect::<Vec<_>>()
             == vec![lot_1, part_1, offcut_1, piece_1]
             && forward.links.len() == 3,
     )?;
-    let draws = inventory.list_identity_draws(&viewer, 1, lot_1).await?;
+    let draws = inventory.list_identity_draws(db, &viewer, 1, lot_1).await?;
     verify(
         "draws list the unlinked consumption and the transform, not the transfer",
         draws.iter().map(|t| t.id).collect::<Vec<_>>() == vec![consumed.id, run.id],
     )?;
-    let positions = inventory.get_identity_positions(&viewer, 1, part_1).await?;
+    let positions = inventory
+        .get_identity_positions(db, &viewer, 1, part_1)
+        .await?;
     verify("a fully drawn unit has no position", positions.is_empty())?;
 
     println!("== corrections and balances");
@@ -707,6 +739,7 @@ async fn main() -> Result<(), Error> {
         "an ordinary correction of an authority's posting",
         inventory
             .record_correction(
+                db,
                 &manager,
                 1,
                 &PostingRequest {
@@ -726,6 +759,7 @@ async fn main() -> Result<(), Error> {
     )?;
     let correction = inventory
         .record_production_correction(
+            db,
             &manager,
             1,
             &PostingRequest {
@@ -744,6 +778,7 @@ async fn main() -> Result<(), Error> {
         .await?;
     let recorrection = inventory
         .record_production_correction(
+            db,
             &manager,
             1,
             &PostingRequest {
@@ -760,14 +795,14 @@ async fn main() -> Result<(), Error> {
             &AUTHORITY,
         )
         .await?;
-    let corrections = inventory.list_corrections(&viewer, 1, run.id).await?;
+    let corrections = inventory.list_corrections(db, &viewer, 1, run.id).await?;
     verify(
         "corrections follow corrections of corrections",
         corrections.iter().map(|t| t.id).collect::<Vec<_>>()
             == vec![correction.id, recorrection.id],
     )?;
     let balance = inventory
-        .get_transaction_balance(&viewer, 1, run.id)
+        .get_transaction_balance(db, &viewer, 1, run.id)
         .await?;
     verify(
         "a single-unit transform balances net of corrections",
@@ -787,14 +822,19 @@ async fn main() -> Result<(), Error> {
     // are recorded in kg, so a mass balance exists; no area balance does.
     let (base, added, combined) = (items["XI3-BASE"], items["XI3-ADDED"], items["XI3-COMBINED"]);
     let base_kg = inventory
-        .define_conversion(&manager, 1, base, units["kg"], decimal("2"))
+        .define_conversion(db, &manager, 1, base, units["kg"], decimal("2"))
         .await?;
     let combined_kg = inventory
-        .define_conversion(&manager, 1, combined, units["kg"], decimal("0.75"))
+        .define_conversion(db, &manager, 1, combined, units["kg"], decimal("0.75"))
         .await?;
     for (id, item, quantity) in [("base-in", base, "100"), ("added-in", added, "80")] {
         inventory
-            .record_receipt(&manager, 1, &request(id, vec![line(item, floor, quantity)]))
+            .record_receipt(
+                db,
+                &manager,
+                1,
+                &request(id, vec![line(item, floor, quantity)]),
+            )
             .await?;
     }
     let in_kg = |item, quantity: &str| StockLine {
@@ -813,6 +853,7 @@ async fn main() -> Result<(), Error> {
         "named evidence must name every differing unit",
         inventory
             .record_transform(
+                db,
                 &manager,
                 1,
                 &mixed(Some(Variance::Units(vec![UnitVariance {
@@ -827,6 +868,7 @@ async fn main() -> Result<(), Error> {
     )?;
     let coated = inventory
         .record_transform(
+            db,
             &manager,
             1,
             &mixed(Some(Variance::Units(vec![
@@ -845,10 +887,10 @@ async fn main() -> Result<(), Error> {
         )
         .await?;
     let before = inventory
-        .define_conversion(&manager, 1, base, units["kg"], decimal("3"))
+        .define_conversion(db, &manager, 1, base, units["kg"], decimal("3"))
         .await?;
     let balance = inventory
-        .get_transaction_balance(&viewer, 1, coated.id)
+        .get_transaction_balance(db, &viewer, 1, coated.id)
         .await?;
     println!("{balance:?}");
     let groups: Vec<_> = balance
@@ -903,13 +945,14 @@ async fn main() -> Result<(), Error> {
     println!("== access and isolation");
     refusal(
         "staff reads an identity",
-        inventory.get_identity(&staff, 1, lot_1).await,
+        inventory.get_identity(db, &staff, 1, lot_1).await,
         "",
     )?;
     refusal(
         "staff posts a transform",
         inventory
             .record_transform(
+                db,
                 &staff,
                 1,
                 &transform("staff", input(), outputs()),
@@ -920,12 +963,12 @@ async fn main() -> Result<(), Error> {
     )?;
     refusal(
         "another tenant's company",
-        inventory.trace_forward(&other, 1, lot_1).await,
+        inventory.trace_forward(db, &other, 1, lot_1).await,
         "Company not found",
     )?;
     refusal(
         "an identity of another company",
-        inventory.get_identity(&manager, 2, lot_1).await,
+        inventory.get_identity(db, &manager, 2, lot_1).await,
         "Identity not found",
     )?;
 
@@ -960,6 +1003,7 @@ async fn main() -> Result<(), Error> {
     println!("== additions to existing output identities");
     inventory
         .record_output(
+            db,
             &manager,
             1,
             &request(
@@ -980,9 +1024,9 @@ async fn main() -> Result<(), Error> {
         .await?;
     verify(
         "adding to a fully drawn unit retains its original dimensions and source",
-        inventory.get_identity(&manager, 1, part_1).await? == part_identity
+        inventory.get_identity(db, &manager, 1, part_1).await? == part_identity
             && inventory
-                .get_identity_positions(&manager, 1, part_1)
+                .get_identity_positions(db, &manager, 1, part_1)
                 .await?[0]
                 .quantity
                 == "3.000000000000",
@@ -991,6 +1035,7 @@ async fn main() -> Result<(), Error> {
         "a transform addition cannot fund its own identity withdrawal",
         inventory
             .record_transform(
+                db,
                 &manager,
                 1,
                 &transform(

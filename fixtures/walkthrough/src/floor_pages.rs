@@ -23,16 +23,26 @@ fn verify(label: &str, yes: bool) -> Result<(), Error> {
     println!("{label}: verified");
     Ok(())
 }
-async fn login(app: &bilibi_web::App, email: &str) -> Result<Scope, Error> {
+async fn login(
+    db: &mut bilibi_database::Db,
+    app: &bilibi_web::App,
+    email: &str,
+) -> Result<Scope, Error> {
     let login = app
         .user
-        .login(email, bilibi_walkthrough_fixture::PASSWORD)
+        .login(db, email, bilibi_walkthrough_fixture::PASSWORD)
         .await?;
-    Ok(app.security.guard(&login.token).await?)
+    Ok(app.security.guard(db, &login.token).await?)
 }
-async fn event(state: &mut State, scope: &Scope, p: Value) -> Result<LiveBody, Error> {
+async fn event(
+    db: &mut bilibi_database::Db,
+    state: &mut State,
+    scope: &Scope,
+    p: Value,
+) -> Result<LiveBody, Error> {
     Ok(state
         .update(LiveRequest {
+            db,
             scope,
             credential: "",
             input: LiveInput::Event(&p),
@@ -40,6 +50,7 @@ async fn event(state: &mut State, scope: &Scope, p: Value) -> Result<LiveBody, E
         .await?)
 }
 async fn mount(
+    db: &mut bilibi_database::Db,
     page: &PageService<Scope, DbError>,
     scope: &Scope,
     query: &HashMap<String, String>,
@@ -47,6 +58,7 @@ async fn mount(
     Ok(page
         .0
         .mount(PageRequest {
+            db,
             operation: "floor",
             scope: Some(scope),
             path: &HashMap::new(),
@@ -129,15 +141,17 @@ async fn main() -> Result<(), Error> {
         return Err("set BILIBI_FACTORY_FIXTURE=disposable".into());
     }
     clock_proof()?;
-    let db = bilibi_database::pool(&std::env::var("DATABASE_URL")?)?;
+    let pool = bilibi_database_pool::pool(&std::env::var("DATABASE_URL")?)?;
+    let mut unit = pool.open();
+    let db = &mut unit;
     let origin = std::env::var("APP_ORIGIN").unwrap_or_else(|_| "http://localhost:35593".into());
-    let app = bilibi_web::App::new(db.clone(), &origin)?;
+    let app = bilibi_web::App::new(&pool, &origin)?;
     // Grants ask for Base Step-up and no fixture account enrolls an
     // authenticator: turn enforcement off, as `BILIBI_ENV=development` does.
     app.step_up.set_enforced(false);
-    let manager = login(&app, "manager@example.test").await?;
-    let admin = login(&app, "admin@example.test").await?;
-    let viewer = login(&app, "viewer@example.test").await?;
+    let manager = login(db, &app, "manager@example.test").await?;
+    let admin = login(db, &app, "admin@example.test").await?;
+    let viewer = login(db, &app, "viewer@example.test").await?;
     let grants = app.services.get::<Grants>("base/authz.grants")?;
     let pe = app
         .services
@@ -155,10 +169,10 @@ async fn main() -> Result<(), Error> {
     let boundary = app
         .services
         .get::<bilibi_database::MutationBoundary>("base/database.mutations")?;
-    let mut c = db.get().await?;
+    let mut c = db.get_mut().await?;
     let mut tx = boundary
         .begin(
-            &mut c,
+            c,
             manager.mutation_context("factory.walkthrough.floor_timezone"),
         )
         .await?;
@@ -176,14 +190,12 @@ async fn main() -> Result<(), Error> {
         .put_mode(&mut tx, &manager, "company")
         .await?;
     tx.commit().await?;
-    drop(c);
     let c = db.get().await?;
     let order:i64=c.query_one("SELECT id FROM factory_production_orders WHERE tenant_id=$1 AND company_id=$2 AND code='ORD-1'",&[&manager.tenant(),&company]).await?.get(0);
     let run:i64=c.query_one("SELECT id FROM factory_operation_executions WHERE tenant_id=$1 AND company_id=$2 AND request_id='run-1'",&[&manager.tenant(),&company]).await?.get(0);
-    drop(c);
-    let execution = pe.get_execution(&manager, company, run).await?;
+    let execution = pe.get_execution(db, &manager, company, run).await?;
     let posting = inv
-        .get_transaction(&manager, company, execution.inventory_transaction_id)
+        .get_transaction(db, &manager, company, execution.inventory_transaction_id)
         .await?;
     let output = posting
         .entries
@@ -194,14 +206,16 @@ async fn main() -> Result<(), Error> {
         .ok_or("run output")?;
     let reason = pe
         .create_wastage_reason(
+            db,
             &manager,
             company,
             &json!({"code":"XP3_REASON","label":"Capture reason"}),
         )
         .await?;
-    let decimal=pe.create_measurement_type(&manager,company,&json!({"code":"XP3_DECIMAL","label":"Output measure","value_type":"decimal","unit":"mm","minimum":"1","maximum":"3","target":"2"})).await?;
+    let decimal=pe.create_measurement_type(db, &manager, company, &json!({"code":"XP3_DECIMAL","label":"Output measure","value_type":"decimal","unit":"mm","minimum":"1","maximum":"3","target":"2"})).await?;
     let boolean = pe
         .create_measurement_type(
+            db,
             &manager,
             company,
             &json!({"code":"XP3_BOOLEAN","label":"Output check","value_type":"boolean"}),
@@ -209,6 +223,7 @@ async fn main() -> Result<(), Error> {
         .await?;
     let integer = pe
         .create_measurement_type(
+            db,
             &manager,
             company,
             &json!({"code":"XP3_INTEGER","label":"Output count","value_type":"integer"}),
@@ -216,15 +231,17 @@ async fn main() -> Result<(), Error> {
         .await?;
     let text = pe
         .create_measurement_type(
+            db,
             &manager,
             company,
             &json!({"code":"XP3_TEXT","label":"Output description","value_type":"string"}),
         )
         .await?;
     let empty = HashMap::new();
-    let mut state = mount(&page, &manager, &empty).await?;
+    let mut state = mount(db, &page, &manager, &empty).await?;
     let initial = state
         .update(LiveRequest {
+            db,
             scope: &manager,
             credential: "",
             input: LiveInput::Refresh,
@@ -237,6 +254,7 @@ async fn main() -> Result<(), Error> {
             && !initial.html.contains("&lt;button"),
     )?;
     let body = event(
+        db,
         &mut state,
         &manager,
         json!({"type":"pick_order","id":order.to_string()}),
@@ -247,6 +265,7 @@ async fn main() -> Result<(), Error> {
         body.query.get("order") == Some(&order.to_string()) && body.html.contains("floor-runs"),
     )?;
     let body = event(
+        db,
         &mut state,
         &manager,
         json!({"type":"pick_run","id":run.to_string()}),
@@ -266,9 +285,10 @@ async fn main() -> Result<(), Error> {
             && body.html.contains("+08"),
     )?;
     let query = body.query;
-    let mut restored = mount(&page, &manager, &query).await?;
+    let mut restored = mount(db, &page, &manager, &query).await?;
     let body = restored
         .update(LiveRequest {
+            db,
             scope: &manager,
             credential: "",
             input: LiveInput::Refresh,
@@ -279,6 +299,7 @@ async fn main() -> Result<(), Error> {
         body.query == query && body.html.contains("wastage-form"),
     )?;
     let invalid = event(
+        db,
         &mut state,
         &manager,
         form("save_wastage", "wastage", &[("quantity", json!("1"))]),
@@ -309,14 +330,14 @@ async fn main() -> Result<(), Error> {
             ("note", json!("Page capture <proof>")),
         ],
     );
-    let body = event(&mut state, &manager, waste.clone()).await?;
+    let body = event(db, &mut state, &manager, waste.clone()).await?;
     verify(
         "wastage recorded and escaped",
         body.html.contains("Wastage recorded.")
             && body.html.contains("Page capture &#60;proof&#62;"),
     )?;
-    event(&mut state, &manager, waste).await?;
-    let records = pe.list_wastage(&manager, company, run).await?;
+    event(db, &mut state, &manager, waste).await?;
+    let records = pe.list_wastage(db, &manager, company, run).await?;
     verify(
         "double submit creates one record",
         records
@@ -330,12 +351,14 @@ async fn main() -> Result<(), Error> {
         .find(|r| r["request_id"] == "xp3-page-waste")
         .ok_or("record")?;
     event(
+        db,
         &mut state,
         &manager,
         json!({"type":"start_correction","id":id(recorded).to_string()}),
     )
     .await?;
     let body = event(
+        db,
         &mut state,
         &manager,
         form(
@@ -361,12 +384,14 @@ async fn main() -> Result<(), Error> {
         (&text, "Observed output"),
     ] {
         event(
+            db,
             &mut state,
             &manager,
             json!({"type":"pick_measurement_type","id":id(ty).to_string()}),
         )
         .await?;
         let body = event(
+            db,
             &mut state,
             &manager,
             form(
@@ -387,13 +412,14 @@ async fn main() -> Result<(), Error> {
             body.html.contains("Measurement recorded."),
         )?;
     }
-    let measurements = pe.list_measurements(&manager, company, run).await?;
+    let measurements = pe.list_measurements(db, &manager, company, run).await?;
     let measured = measurements
         .iter()
         .find(|v| v["measurement_type_id"] == decimal["id"])
         .ok_or("measurement")?;
     verify("range flag saved", measured["out_of_range"] == true)?;
     let body = event(
+        db,
         &mut state,
         &manager,
         json!({"type":"start_measurement_correction","id":id(measured).to_string()}),
@@ -401,6 +427,7 @@ async fn main() -> Result<(), Error> {
     .await?;
     verify("range flag rendered", body.html.contains("Out of range"))?;
     let body = event(
+        db,
         &mut state,
         &manager,
         form(
@@ -420,6 +447,7 @@ async fn main() -> Result<(), Error> {
             && body.html.contains("Remeasured on page"),
     )?;
     let body = event(
+        db,
         &mut state,
         &manager,
         json!({"type":"clear-flash","key":"success"}),
@@ -430,6 +458,7 @@ async fn main() -> Result<(), Error> {
         !body.html.contains("Measurement corrected.") && body.html.contains("measurements-table"),
     )?;
     let body = event(
+        db,
         &mut state,
         &manager,
         json!({"type":"wastage_grid","op":"zoom_preset","preset":"compact"}),
@@ -449,6 +478,7 @@ async fn main() -> Result<(), Error> {
     ] {
         grants
             .set_direct(
+                db,
                 &admin,
                 viewer.user(),
                 key,
@@ -458,8 +488,9 @@ async fn main() -> Result<(), Error> {
             )
             .await?;
     }
-    let mut view = mount(&page, &viewer, &query).await?;
+    let mut view = mount(db, &page, &viewer, &query).await?;
     let body = event(
+        db,
         &mut view,
         &viewer,
         form("save_measurement", "measurement", &[("value", json!("1"))]),
@@ -471,9 +502,13 @@ async fn main() -> Result<(), Error> {
             && body.html.contains("measurements-table")
             && !body.html.contains("id=\"measurement-form\""),
     )?;
-    let before = pe.list_measurements(&manager, company, run).await?.len();
+    let before = pe
+        .list_measurements(db, &manager, company, run)
+        .await?
+        .len();
     grants
         .set_direct(
+            db,
             &admin,
             manager.user(),
             "factory.production-execution.measurement.record",
@@ -481,6 +516,7 @@ async fn main() -> Result<(), Error> {
         )
         .await?;
     let body = event(
+        db,
         &mut state,
         &manager,
         form("save_measurement", "measurement", &[("value", json!("2"))]),
@@ -490,10 +526,15 @@ async fn main() -> Result<(), Error> {
         "revoked mid-page grant refused",
         body.html
             .contains("You do not have permission to record measurements.")
-            && pe.list_measurements(&manager, company, run).await?.len() == before,
+            && pe
+                .list_measurements(db, &manager, company, run)
+                .await?
+                .len()
+                == before,
     )?;
     grants
         .set_direct(
+            db,
             &admin,
             manager.user(),
             "factory.production-execution.measurement.record",
@@ -504,13 +545,14 @@ async fn main() -> Result<(), Error> {
         .await?;
     // Disposable-only fixture change simulates the company being archived by
     // another session between mount and submit; the facade must refuse it.
-    let c = db.get().await?;
+    let c = bilibi_walkthrough_fixture::checking().await?;
     c.execute(
         "UPDATE companies SET status='archived' WHERE tenant_id=$1 AND id=$2",
         &[&manager.tenant(), &company],
     )
     .await?;
     let archived = event(
+        db,
         &mut state,
         &manager,
         form("save_measurement", "measurement", &[("value", json!("2"))]),
@@ -529,9 +571,10 @@ async fn main() -> Result<(), Error> {
     drop(c);
     let mut wrong = query.clone();
     wrong.insert("run".into(), i64::MAX.to_string());
-    let mut wrong = mount(&page, &manager, &wrong).await?;
+    let mut wrong = mount(db, &page, &manager, &wrong).await?;
     let body = wrong
         .update(LiveRequest {
+            db,
             scope: &manager,
             credential: "",
             input: LiveInput::Refresh,

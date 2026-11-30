@@ -5,6 +5,7 @@ use super::shared::{self as s, Notice, Result};
 use super::Pages;
 use crate::{contributions::MANAGE, Definition, FormulaRevision, NewDefinition, RoutingRevision};
 use askama::Template;
+use bilibi_database::Db;
 use bilibi_factory_inventory::Item;
 use bilibi_tenancy::Scope;
 use bilibi_ui::{
@@ -90,8 +91,8 @@ impl ProductPanel {
         })
     }
 
-    async fn load(&mut self, scope: &Scope) -> Result<()> {
-        self.can_manage = s::can(&self.pages.db, scope, MANAGE).await?;
+    async fn load(&mut self, db: &Db, scope: &Scope) -> Result<()> {
+        self.can_manage = s::can(db, scope, MANAGE).await?;
         self.definition = None;
         self.item = None;
         self.items = Vec::new();
@@ -102,7 +103,10 @@ impl ProductPanel {
             return Ok(());
         };
         let facade = &self.pages.definitions;
-        match facade.get_definition(scope, company, self.product_id).await {
+        match facade
+            .get_definition(db, scope, company, self.product_id)
+            .await
+        {
             Ok(definition) => self.definition = Some(definition),
             // No definition yet is the ordinary state of a product Factory does not make.
             Err(crate::Error::DefinitionNotFound) => {}
@@ -118,7 +122,7 @@ impl ProductPanel {
                 let items = self
                     .pages
                     .inventory
-                    .list_items(scope, company, None, Some(500))
+                    .list_items(db, scope, company, None, Some(500))
                     .await
                     .map_err(crate::Error::from);
                 match s::refusal(items)? {
@@ -131,16 +135,16 @@ impl ProductPanel {
         let item = self
             .pages
             .inventory
-            .get_item(scope, company, definition.item_id)
+            .get_item(db, scope, company, definition.item_id)
             .await
             .map_err(crate::Error::from);
         // The output item is a label for the person; its refusal never hides the revisions.
         self.item = s::refusal(item)?.ok();
         let formulas = facade
-            .list_formula_revisions(scope, company, self.product_id, None)
+            .list_formula_revisions(db, scope, company, self.product_id, None)
             .await;
         let routings = facade
-            .list_routing_revisions(scope, company, self.product_id, None)
+            .list_routing_revisions(db, scope, company, self.product_id, None)
             .await;
         match (s::refusal(formulas)?, s::refusal(routings)?) {
             (Ok(formulas), Ok(routings)) => {
@@ -156,11 +160,16 @@ impl ProductPanel {
         Ok(())
     }
 
-    pub(super) async fn refresh(&mut self, scope: &Scope) -> Result<()> {
-        self.load(scope).await
+    pub(super) async fn refresh(&mut self, db: &bilibi_database::Db, scope: &Scope) -> Result<()> {
+        self.load(db, scope).await
     }
 
-    pub(super) async fn event(&mut self, scope: &Scope, payload: &Value) -> Result<()> {
+    pub(super) async fn event(
+        &mut self,
+        db: &mut Db,
+        scope: &Scope,
+        payload: &Value,
+    ) -> Result<()> {
         self.notice.begin();
         self.notice.error = None;
         self.saved = None;
@@ -179,20 +188,25 @@ impl ProductPanel {
             "create_definition" | "publish_formula" | "publish_routing" => {}
             _ => return Err(bilibi_database::Error::Invalid),
         }
-        if !s::can(&self.pages.db, scope, MANAGE).await? {
-            self.load(scope).await?;
+        if !s::can(db, scope, MANAGE).await? {
+            self.load(db, scope).await?;
             self.notice.fail(DENIED);
             return Ok(());
         }
         match kind {
-            "create_definition" => self.create_definition(scope, payload).await?,
-            "publish_formula" => self.publish(scope, payload, true).await?,
-            _ => self.publish(scope, payload, false).await?,
+            "create_definition" => self.create_definition(db, scope, payload).await?,
+            "publish_formula" => self.publish(db, scope, payload, true).await?,
+            _ => self.publish(db, scope, payload, false).await?,
         }
         Ok(())
     }
 
-    async fn create_definition(&mut self, scope: &Scope, payload: &Value) -> Result<()> {
+    async fn create_definition(
+        &mut self,
+        db: &mut bilibi_database::Db,
+        scope: &Scope,
+        payload: &Value,
+    ) -> Result<()> {
         let posted = s::form(payload, PRODUCT)?;
         let draft = s::pick(&posted, "item_id");
         let Some(company) = s::company(scope) else {
@@ -205,6 +219,7 @@ impl ProductPanel {
             self.pages
                 .definitions
                 .create_definition(
+                    db,
                     scope,
                     company,
                     &NewDefinition {
@@ -221,19 +236,25 @@ impl ProductPanel {
         match s::refusal(done)? {
             Ok(_) => {
                 self.definition_draft = String::new();
-                self.load(scope).await?;
+                self.load(db, scope).await?;
                 self.saved = Some("Product definition created.");
             }
             Err(message) => {
                 self.definition_draft = draft;
-                self.load(scope).await?;
+                self.load(db, scope).await?;
                 self.notice.fail(message);
             }
         }
         Ok(())
     }
 
-    async fn publish(&mut self, scope: &Scope, payload: &Value, formula: bool) -> Result<()> {
+    async fn publish(
+        &mut self,
+        db: &mut bilibi_database::Db,
+        scope: &Scope,
+        payload: &Value,
+        formula: bool,
+    ) -> Result<()> {
         let (form, first) = if formula {
             (FORMULA, "lines")
         } else {
@@ -255,12 +276,12 @@ impl ProductPanel {
         let facade = &self.pages.definitions;
         let done = if formula {
             facade
-                .publish_formula(scope, company, product, &attrs)
+                .publish_formula(db, scope, company, product, &attrs)
                 .await
                 .map(drop)
         } else {
             facade
-                .publish_routing(scope, company, product, &attrs)
+                .publish_routing(db, scope, company, product, &attrs)
                 .await
                 .map(drop)
         };
@@ -271,7 +292,7 @@ impl ProductPanel {
                 } else {
                     self.routing_draft = blank_publish();
                 }
-                self.load(scope).await?;
+                self.load(db, scope).await?;
                 self.saved = Some(if formula {
                     "Formula revision published."
                 } else {
@@ -284,7 +305,7 @@ impl ProductPanel {
                 } else {
                     self.routing_draft = draft;
                 }
-                self.load(scope).await?;
+                self.load(db, scope).await?;
                 self.notice.fail(message);
             }
         }

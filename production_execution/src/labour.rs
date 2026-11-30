@@ -6,6 +6,7 @@ use crate::{
     orders, Error, ProductionExecution, Result,
 };
 use bilibi_database::Change;
+use bilibi_database::Db;
 use bilibi_tenancy::Scope;
 use serde_json::{json, Value};
 
@@ -19,39 +20,56 @@ fn capability(scope: &Scope, worker: i64) -> &'static str {
 impl ProductionExecution {
     pub async fn clock_in(
         &self,
+        db: &mut bilibi_database::Db,
         scope: &Scope,
         company: i64,
         order: i64,
         attrs: &Value,
     ) -> Result<Value> {
-        self.labour(scope, company, order, None, true, attrs).await
+        self.labour(db, scope, company, order, None, true, attrs)
+            .await
     }
     pub async fn record_labour(
         &self,
+        db: &mut bilibi_database::Db,
         scope: &Scope,
         company: i64,
         order: i64,
         attrs: &Value,
     ) -> Result<Value> {
-        self.labour(scope, company, order, None, false, attrs).await
+        self.labour(db, scope, company, order, None, false, attrs)
+            .await
     }
     pub async fn correct_labour(
         &self,
+        db: &mut bilibi_database::Db,
         scope: &Scope,
         company: i64,
         entry: i64,
         attrs: &Value,
     ) -> Result<Value> {
-        self.labour(scope, company, entry, Some(entry), false, attrs)
+        self.labour(db, scope, company, entry, Some(entry), false, attrs)
             .await
     }
-    pub async fn list_labour(&self, scope: &Scope, company: i64, order: i64) -> Result<Vec<Value>> {
-        let c = self.read_client(scope, company).await?;
+    pub async fn list_labour(
+        &self,
+        db: &bilibi_database::Db,
+        scope: &Scope,
+        company: i64,
+        order: i64,
+    ) -> Result<Vec<Value>> {
+        let c = self.read_client(db, scope, company).await?;
         orders::get_order(&**c, scope, company, order).await?;
         capture::list(&**c, scope, company, Table::Labour, Some(order), None).await
     }
-    pub async fn labour_summary(&self, scope: &Scope, company: i64, order: i64) -> Result<Value> {
-        let entries = self.list_labour(scope, company, order).await?;
+    pub async fn labour_summary(
+        &self,
+        db: &bilibi_database::Db,
+        scope: &Scope,
+        company: i64,
+        order: i64,
+    ) -> Result<Value> {
+        let entries = self.list_labour(db, scope, company, order).await?;
         let mut total = 0_i64;
         let mut open = Vec::new();
         let mut runs = std::collections::BTreeMap::<Option<i64>, (i64, i64)>::new();
@@ -80,6 +98,7 @@ impl ProductionExecution {
     }
     async fn labour(
         &self,
+        db: &mut Db,
         scope: &Scope,
         company: i64,
         target: i64,
@@ -102,13 +121,13 @@ impl ProductionExecution {
         } else {
             capability(scope, worker)
         };
-        let recorder = self.capture_authorize(scope, company, cap).await?;
+        let recorder = self.capture_authorize(db, scope, company, cap).await?;
         let request = capture::request(attrs)?.to_owned();
-        let mut c = self.db.get().await.map_err(bilibi_database::Error::from)?;
+        let c = db.get_mut().await.map_err(bilibi_database::Error::from)?;
         let mut tx = self
             .mutations
             .begin(
-                &mut c,
+                c,
                 scope.mutation_context(if correction.is_some() {
                     "factory.production_execution.correct_labour"
                 } else if clock {
@@ -174,9 +193,15 @@ impl ProductionExecution {
         }.await;
         capture::finish(tx, result).await
     }
-    pub async fn clock_out(&self, scope: &Scope, company: i64, entry: i64) -> Result<Value> {
+    pub async fn clock_out(
+        &self,
+        db: &mut Db,
+        scope: &Scope,
+        company: i64,
+        entry: i64,
+    ) -> Result<Value> {
         capture::recorded(scope)?;
-        let c = self.db.get().await.map_err(bilibi_database::Error::from)?;
+        let c = db.get().await.map_err(bilibi_database::Error::from)?;
         if !bilibi_company::reachable(
             &**c,
             scope,
@@ -189,14 +214,13 @@ impl ProductionExecution {
             return Err(Error::Capture("Recorder company mismatch"));
         }
         let old = capture::get(&**c, scope, company, Table::Labour, entry).await?;
-        drop(c);
         let cap = capability(scope, capture::id(&old, "worker_user_id")?);
-        let recorder = self.capture_authorize(scope, company, cap).await?;
-        let mut c = self.db.get().await.map_err(bilibi_database::Error::from)?;
+        let recorder = self.capture_authorize(db, scope, company, cap).await?;
+        let c = db.get_mut().await.map_err(bilibi_database::Error::from)?;
         let mut tx = self
             .mutations
             .begin(
-                &mut c,
+                c,
                 scope.mutation_context("factory.production_execution.clock_out"),
             )
             .await?;

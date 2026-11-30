@@ -20,7 +20,7 @@ pub(super) struct Units {
 }
 
 impl Units {
-    pub(super) async fn open(ctx: &Ctx<'_>) -> Result<Self> {
+    pub(super) async fn open(db: &bilibi_database::Db, ctx: &Ctx<'_>) -> Result<Self> {
         let mut page = Self {
             notice: Notice::default(),
             edit: Edit::Closed,
@@ -37,15 +37,15 @@ impl Units {
             )
             .map_err(|_| Error::Internal)?,
         };
-        page.load(ctx).await?;
+        page.load(db, ctx).await?;
         Ok(page)
     }
 
-    pub(super) async fn load(&mut self, ctx: &Ctx<'_>) -> Result<()> {
-        if ctx.can_view().await? {
+    pub(super) async fn load(&mut self, db: &bilibi_database::Db, ctx: &Ctx<'_>) -> Result<()> {
+        if ctx.can_view(db).await? {
             let listed = ctx
                 .inventory()
-                .list_units(ctx.scope, ctx.company, ROWS)
+                .list_units(db, ctx.scope, ctx.company, ROWS)
                 .await;
             self.units = self.notice.take(listed)?.unwrap_or_default();
         } else {
@@ -56,7 +56,12 @@ impl Units {
         Ok(())
     }
 
-    pub(super) async fn event(&mut self, ctx: &Ctx<'_>, value: &Value) -> Result<()> {
+    pub(super) async fn event(
+        &mut self,
+        db: &mut bilibi_database::Db,
+        ctx: &Ctx<'_>,
+        value: &Value,
+    ) -> Result<()> {
         match event(value)? {
             "grid" => grid(&mut self.columns, value)?,
             "clear-flash" => self.notice.flash = None,
@@ -66,7 +71,7 @@ impl Units {
             }
             "cancel_retire" => self.confirming = None,
             kind @ ("new" | "edit" | "save_unit" | "retire" | "retire_confirmed") => {
-                if !ctx.can_manage().await? {
+                if !ctx.can_manage(db).await? {
                     self.confirming = None;
                     self.notice.denied("manage units");
                     return Ok(());
@@ -77,13 +82,13 @@ impl Units {
                         self.form = Form::default();
                         self.notice.error = None;
                     }
-                    "edit" => self.start_edit(ctx, value).await?,
-                    "save_unit" => self.save(ctx, value).await?,
+                    "edit" => self.start_edit(db, ctx, value).await?,
+                    "save_unit" => self.save(db, ctx, value).await?,
                     "retire" => match record_id(value) {
                         Some(id) => self.confirming = Some(id),
                         None => self.notice.say("Unit not found."),
                     },
-                    _ => self.retire(ctx).await?,
+                    _ => self.retire(db, ctx).await?,
                 }
             }
             _ => return Err(Error::Invalid),
@@ -91,12 +96,20 @@ impl Units {
         Ok(())
     }
 
-    async fn start_edit(&mut self, ctx: &Ctx<'_>, value: &Value) -> Result<()> {
+    async fn start_edit(
+        &mut self,
+        db: &bilibi_database::Db,
+        ctx: &Ctx<'_>,
+        value: &Value,
+    ) -> Result<()> {
         let Some(id) = record_id(value) else {
             self.notice.say("Unit not found.");
             return Ok(());
         };
-        let found = ctx.inventory().get_unit(ctx.scope, ctx.company, id).await;
+        let found = ctx
+            .inventory()
+            .get_unit(db, ctx.scope, ctx.company, id)
+            .await;
         if let Some(unit) = self.notice.take(found)? {
             self.form = Form {
                 code: unit.code,
@@ -108,7 +121,12 @@ impl Units {
         Ok(())
     }
 
-    async fn save(&mut self, ctx: &Ctx<'_>, value: &Value) -> Result<()> {
+    async fn save(
+        &mut self,
+        db: &mut bilibi_database::Db,
+        ctx: &Ctx<'_>,
+        value: &Value,
+    ) -> Result<()> {
         let posted = params::form_values_checked(value, "unit", params::FIELD_LIMIT)
             .map_err(bilibi_database::Error::refused)?;
         let form = Form {
@@ -122,19 +140,19 @@ impl Units {
                     name: form.name.clone(),
                 };
                 ctx.inventory()
-                    .create_unit(ctx.scope, ctx.company, &new)
+                    .create_unit(db, ctx.scope, ctx.company, &new)
                     .await
             }
             Edit::Record(id) => {
                 ctx.inventory()
-                    .rename_unit(ctx.scope, ctx.company, id, &form.name)
+                    .rename_unit(db, ctx.scope, ctx.company, id, &form.name)
                     .await
             }
             Edit::Closed => Err(crate::Error::UnitNotFound),
         };
         if self.notice.take(saved)?.is_some() {
             self.edit = Edit::Closed;
-            self.load(ctx).await?;
+            self.load(db, ctx).await?;
             self.notice.saved("Unit saved.");
         } else {
             self.form = form;
@@ -142,23 +160,23 @@ impl Units {
         Ok(())
     }
 
-    async fn retire(&mut self, ctx: &Ctx<'_>) -> Result<()> {
+    async fn retire(&mut self, db: &mut bilibi_database::Db, ctx: &Ctx<'_>) -> Result<()> {
         let Some(id) = self.confirming.take() else {
             return Ok(());
         };
         let retired = ctx
             .inventory()
-            .retire_unit(ctx.scope, ctx.company, id)
+            .retire_unit(db, ctx.scope, ctx.company, id)
             .await;
         if self.notice.take(retired)?.is_some() {
-            self.load(ctx).await?;
+            self.load(db, ctx).await?;
             self.notice.saved("Unit retired.");
         }
         Ok(())
     }
 
-    pub(super) async fn render(&self, ctx: &Ctx<'_>) -> Result<String> {
-        let manage = ctx.can_manage().await?;
+    pub(super) async fn render(&self, db: &bilibi_database::Db, ctx: &Ctx<'_>) -> Result<String> {
+        let manage = ctx.can_manage(db).await?;
         let mut actions = link("Item settings", "/factory/item-settings")?;
         if manage {
             actions.push(&primary("new-unit", "New unit", "new")?);

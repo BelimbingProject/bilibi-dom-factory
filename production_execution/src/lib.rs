@@ -54,7 +54,6 @@ inventory::submit! { bilibi_module_registry::Contribution::new(
 ) }
 
 pub struct ProductionExecution {
-    db: Db,
     mutations: Arc<MutationBoundary>,
     product_definition: Arc<ProductDefinition>,
     completer: completion::Completer,
@@ -64,12 +63,13 @@ pub struct ProductionExecution {
 impl ProductionExecution {
     /// A pooled connection for a read, after the view capability and a live
     /// company are proven.
-    async fn read_client(
+    async fn read_client<'db>(
         &self,
+        db: &'db Db,
         scope: &Scope,
         company: i64,
-    ) -> Result<bilibi_database::Connection> {
-        let client = self.db.get().await.map_err(bilibi_database::Error::from)?;
+    ) -> Result<&'db bilibi_database::ClientWrapper> {
+        let client = db.get().await.map_err(bilibi_database::Error::from)?;
         bilibi_company::authorize_work_target(&**client, scope, company, contributions::FLOOR_VIEW)
             .await?;
         Ok(client)
@@ -78,12 +78,18 @@ impl ProductionExecution {
     /// Creates an order or batch with exact published definition revisions,
     /// validated through Product Definition and retained on the order and
     /// every execution.
-    pub async fn create_order(&self, scope: &Scope, company: i64, new: &NewOrder) -> Result<Order> {
-        let mut client = self.db.get().await.map_err(bilibi_database::Error::from)?;
+    pub async fn create_order(
+        &self,
+        db: &mut Db,
+        scope: &Scope,
+        company: i64,
+        new: &NewOrder,
+    ) -> Result<Order> {
+        let client = db.get_mut().await.map_err(bilibi_database::Error::from)?;
         let mut tx = self
             .mutations
             .begin(
-                &mut client,
+                client,
                 scope.mutation_context("factory.production_execution.create_order"),
             )
             .await?;
@@ -233,28 +239,73 @@ impl ProductionExecution {
         ))
     }
 
-    pub async fn get_order(&self, scope: &Scope, company: i64, order_id: i64) -> Result<Order> {
-        let client = self.read_client(scope, company).await?;
-        orders::get_order(&**client, scope, company, order_id).await
+    pub async fn get_order(
+        &self,
+        db: &bilibi_database::Db,
+        scope: &Scope,
+        company: i64,
+        order_id: i64,
+    ) -> Result<Order> {
+        let client = db.get().await.map_err(bilibi_database::Error::from)?;
+        self.get_order_on(client, scope, company, order_id).await
+    }
+
+    async fn get_order_on(
+        &self,
+        client: &tokio_postgres::Client,
+        scope: &Scope,
+        company: i64,
+        order_id: i64,
+    ) -> Result<Order> {
+        bilibi_company::authorize_work_target(client, scope, company, contributions::FLOOR_VIEW)
+            .await?;
+        orders::get_order(client, scope, company, order_id).await
     }
 
     /// A company's orders and batches, most recently created first (50 by
     /// default, between 1 and 500).
     pub async fn list_orders(
         &self,
+        db: &bilibi_database::Db,
         scope: &Scope,
         company: i64,
         limit: Option<i64>,
     ) -> Result<Vec<Order>> {
-        let client = self.read_client(scope, company).await?;
+        let client = db.get().await.map_err(bilibi_database::Error::from)?;
+        self.list_orders_on(client, scope, company, limit).await
+    }
+
+    async fn list_orders_on(
+        &self,
+        client: &tokio_postgres::Client,
+        scope: &Scope,
+        company: i64,
+        limit: Option<i64>,
+    ) -> Result<Vec<Order>> {
+        bilibi_company::authorize_work_target(client, scope, company, contributions::FLOOR_VIEW)
+            .await?;
         let limit = limit.unwrap_or(DEFAULT_ORDER_LIMIT).clamp(1, MAXIMUM_LIMIT);
-        orders::list_orders(&**client, scope, company, limit).await
+        orders::list_orders(client, scope, company, limit).await
     }
 
     /// An order's executions (its runs), most recently completed first (100
     /// by default, at most 500).
     pub async fn list_executions(
         &self,
+        db: &bilibi_database::Db,
+        scope: &Scope,
+        company: i64,
+        order_id: i64,
+        limit: Option<i64>,
+    ) -> Result<Vec<Execution>> {
+        let client = db.get().await.map_err(bilibi_database::Error::from)?;
+        self.list_executions_on(client, scope, company, order_id, limit)
+            .await
+    }
+
+    async fn list_executions_on(
+        &self,
+        client: &tokio_postgres::Client,
         scope: &Scope,
         company: i64,
         order_id: i64,
@@ -264,15 +315,32 @@ impl ProductionExecution {
             limit @ 1..=MAXIMUM_LIMIT => limit,
             _ => return Err(bilibi_database::Error::Invalid.into()),
         };
-        let client = self.read_client(scope, company).await?;
-        orders::get_order(&**client, scope, company, order_id).await?;
-        orders::list_executions(&**client, scope, company, order_id, limit).await
+        bilibi_company::authorize_work_target(client, scope, company, contributions::FLOOR_VIEW)
+            .await?;
+        orders::get_order(client, scope, company, order_id).await?;
+        orders::list_executions(client, scope, company, order_id, limit).await
     }
 
     /// Completed executions in the half-open UTC instant range [from, to),
     /// ordered by completion time and immutable ID. Continue with the returned opaque cursor.
     pub async fn list_executions_in_range(
         &self,
+        db: &bilibi_database::Db,
+        scope: &Scope,
+        company: i64,
+        from: std::time::SystemTime,
+        to: std::time::SystemTime,
+        cursor: Option<&str>,
+        page_size: Option<i64>,
+    ) -> Result<ExecutionPage> {
+        let client = db.get().await.map_err(bilibi_database::Error::from)?;
+        self.list_executions_in_range_on(client, scope, company, from, to, cursor, page_size)
+            .await
+    }
+
+    async fn list_executions_in_range_on(
+        &self,
+        client: &tokio_postgres::Client,
         scope: &Scope,
         company: i64,
         from: std::time::SystemTime,
@@ -305,9 +373,10 @@ impl ProductionExecution {
             }
             None => (from, 0),
         };
-        let client = self.read_client(scope, company).await?;
+        bilibi_company::authorize_work_target(client, scope, company, contributions::FLOOR_VIEW)
+            .await?;
         orders::list_executions_in_range(
-            &**client,
+            client,
             scope,
             company,
             (from, to),
@@ -319,12 +388,26 @@ impl ProductionExecution {
 
     pub async fn get_execution(
         &self,
+        db: &bilibi_database::Db,
         scope: &Scope,
         company: i64,
         execution_id: i64,
     ) -> Result<Execution> {
-        let client = self.read_client(scope, company).await?;
-        orders::get_execution(&**client, scope, company, execution_id).await
+        let client = db.get().await.map_err(bilibi_database::Error::from)?;
+        self.get_execution_on(client, scope, company, execution_id)
+            .await
+    }
+
+    async fn get_execution_on(
+        &self,
+        client: &tokio_postgres::Client,
+        scope: &Scope,
+        company: i64,
+        execution_id: i64,
+    ) -> Result<Execution> {
+        bilibi_company::authorize_work_target(client, scope, company, contributions::FLOOR_VIEW)
+            .await?;
+        orders::get_execution(client, scope, company, execution_id).await
     }
 
     /// Completes one routed operation. A live completion and a historical
@@ -336,6 +419,7 @@ impl ProductionExecution {
     /// is refused.
     pub async fn complete_operation(
         &self,
+        db: &mut bilibi_database::Db,
         scope: &Scope,
         company: i64,
         order_id: i64,
@@ -343,20 +427,34 @@ impl ProductionExecution {
         completion: &Completion,
     ) -> Result<Execution> {
         self.completer
-            .complete(scope, company, order_id, source, completion)
+            .complete(db, scope, company, order_id, source, completion)
             .await
     }
 
     /// Immutable material hold override evidence for one execution.
     pub async fn list_hold_overrides(
         &self,
+        db: &bilibi_database::Db,
         scope: &Scope,
         company: i64,
         execution_id: i64,
     ) -> Result<Vec<HoldOverride>> {
-        let client = self.read_client(scope, company).await?;
-        orders::get_execution(&**client, scope, company, execution_id).await?;
-        orders::hold_overrides(&**client, scope, company, execution_id).await
+        let client = db.get().await.map_err(bilibi_database::Error::from)?;
+        self.list_hold_overrides_on(client, scope, company, execution_id)
+            .await
+    }
+
+    async fn list_hold_overrides_on(
+        &self,
+        client: &tokio_postgres::Client,
+        scope: &Scope,
+        company: i64,
+        execution_id: i64,
+    ) -> Result<Vec<HoldOverride>> {
+        bilibi_company::authorize_work_target(client, scope, company, contributions::FLOOR_VIEW)
+            .await?;
+        orders::get_execution(client, scope, company, execution_id).await?;
+        orders::hold_overrides(client, scope, company, execution_id).await
     }
 }
 
@@ -368,15 +466,13 @@ inventory::submit! { Module {
         ("factory-production-execution-003-execution-range-index",include_str!("../migrations/003-execution-range-index.sql")),
         ("factory-production-execution-004-traveller",include_str!("../migrations/003-traveller.sql"))],
     services: &[Service { id:SERVICE, factory: |services| {
-        let db = services.get::<Db>("base/database.pool")?.as_ref().clone();
         let mutations: Arc<MutationBoundary> = services.get("base/database.mutations")?;
         let inventory: Arc<Inventory> = services.get(bilibi_factory_inventory::SERVICE)?;
         let product_definition: Arc<ProductDefinition> = services.get(bilibi_factory_product_definition::SERVICE)?;
         let owner = Arc::new(ProductionExecution {
-            db: db.clone(),
             mutations: mutations.clone(),
             product_definition: product_definition.clone(),
-            completer: completion::Completer { db, mutations, inventory, product_definition },
+            completer: completion::Completer { mutations, inventory, product_definition },
             traveller_layouts: traveller_pdf::TravellerLayouts {
                 branding: services.get(bilibi_branding::SERVICE)?,
                 templates: services.get(bilibi_templates::SERVICE)?,
@@ -393,7 +489,6 @@ inventory::submit! { Module {
             })
         )))
     } }, Service { id:PAGES, factory: |services| Ok(Arc::new(bilibi_ui::page::PageService::<Scope, bilibi_database::Error>(Arc::new(web::Pages {
-        db: services.get::<Db>("base/database.pool")?.as_ref().clone(),
         execution: services.get(SERVICE)?,
         inventory: services.get(bilibi_factory_inventory::SERVICE)?,
         display: services.get("base/datetime.display")?,
