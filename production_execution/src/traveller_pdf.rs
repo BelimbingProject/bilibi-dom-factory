@@ -251,7 +251,7 @@ impl Download<Scope, Error> for TravellerDownload {
                 .await?;
             let pdf = self
                 .artifacts
-                .print_document(client, document)
+                .print_document(request.db, document)
                 .await
                 .map_err(artifact_error)?;
             Ok(FileBody::inline(
