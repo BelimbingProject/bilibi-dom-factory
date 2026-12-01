@@ -2623,6 +2623,164 @@ async fn main() -> Result<(), BoxError> {
     )
     .await?;
 
+    // Intra-day chronological WACD scenarios (effective_at order, not posting order):
+    // (e) back-dated Stage 1 transform posted after its downstream Stage 2 transform,
+    // (f) morning receipt reversal posted after the transform it must precede,
+    // (g) same-day transfer correction funding a same-day transform.
+    macro_rules! chrono_material {
+        ($sku:expr, $title:expr) => {
+            inv.create_material(
+                db,
+                &manager.scope,
+                c2,
+                &make_item($sku, $title, "USD"),
+                kg2.id,
+                &MaterialTyping::default(),
+            )
+            .await?
+        };
+    }
+    macro_rules! chrono_receipt {
+        ($rid:expr, $mat:expr, $qty:expr, $uc:expr, $day:expr, $hour:expr) => {
+            inv.record_receipt(
+                db,
+                &manager.scope,
+                c2,
+                &PostingRequest {
+                    request_id: $rid.into(),
+                    evidence: $rid.into(),
+                    effective_at: Some(utc_time(2026, 11, $day, $hour)),
+                    lines: vec![StockLine {
+                        item_id: $mat.item_id,
+                        location_id: Some(loc1.id),
+                        quantity: dec($qty),
+                        observation: Observation::Measured,
+                        unit_cost: Some(dec($uc)),
+                        ..StockLine::default()
+                    }],
+                    ..PostingRequest::default()
+                },
+            )
+            .await?
+        };
+    }
+    macro_rules! chrono_transform {
+        ($rid:expr, $input:expr, $in_loc:expr, $output:expr, $qty:expr, $day:expr, $hour:expr) => {
+            inv.record_transform(
+                db,
+                &manager.scope,
+                c2,
+                &PostingRequest {
+                    request_id: $rid.into(),
+                    evidence: $rid.into(),
+                    effective_at: Some(utc_time(2026, 11, $day, $hour)),
+                    inputs: vec![StockLine {
+                        item_id: $input.item_id,
+                        location_id: Some($in_loc),
+                        quantity: dec($qty),
+                        observation: Observation::Measured,
+                        ..StockLine::default()
+                    }],
+                    outputs: vec![StockLine {
+                        item_id: $output.item_id,
+                        location_id: Some($in_loc),
+                        quantity: dec($qty),
+                        observation: Observation::Measured,
+                        ..StockLine::default()
+                    }],
+                    ..PostingRequest::default()
+                },
+                &AUTHORITY,
+            )
+            .await?
+        };
+    }
+
+    // (e) T2 (14:00, B -> C) is posted before back-dated T1 (09:00, A -> B).
+    let m_ch_a = chrono_material!("C2-CHA", "Chained Stage 0 Input");
+    let m_ch_b = chrono_material!("C2-CHB", "Chained Stage 1 Output");
+    let m_ch_c = chrono_material!("C2-CHC", "Chained Stage 2 Output");
+    chrono_receipt!("c2-ch-ra", m_ch_a, "50", "10", 1, 8);
+    chrono_receipt!("c2-ch-rb", m_ch_b, "50", "20", 1, 9);
+    chrono_transform!("c2-ch-t2", m_ch_b, loc1.id, m_ch_c, "50", 5, 14);
+    chrono_transform!("c2-ch-t1", m_ch_a, loc1.id, m_ch_b, "50", 5, 9);
+
+    // (f) The 08:00 reversal of the 100 @ 20 receipt is posted after the 09:00 transform.
+    let m_rv_in = chrono_material!("C2-RVIN", "Reversal Before Transform Input");
+    let m_rv_out = chrono_material!("C2-RVOUT", "Reversal Before Transform Output");
+    let tx_rv_r1 = chrono_receipt!("c2-rv-r1", m_rv_in, "100", "20", 1, 8);
+    chrono_receipt!("c2-rv-r2", m_rv_in, "100", "10", 2, 8);
+    chrono_transform!("c2-rv-xform", m_rv_in, loc1.id, m_rv_out, "80", 5, 9);
+    inv.record_correction(
+        db,
+        &manager.scope,
+        c2,
+        &PostingRequest {
+            request_id: "c2-rv-corr".into(),
+            evidence: "CORR-C2-RV".into(),
+            reason: Some("Morning reversal of first receipt".into()),
+            corrects_transaction_id: Some(tx_rv_r1.id),
+            effective_at: Some(utc_time(2026, 11, 5, 8)),
+            lines: vec![StockLine {
+                item_id: m_rv_in.item_id,
+                location_id: Some(loc1.id),
+                quantity: dec("-100"),
+                observation: Observation::Counted,
+                ..StockLine::default()
+            }],
+            ..PostingRequest::default()
+        },
+    )
+    .await?;
+
+    // (g) 08:00 transfer of all stock, 09:00 +5 correction at the destination, 10:00 transform of 15.
+    let m_tf_in = chrono_material!("C2-TFIN", "Transfer Correction Funds Input");
+    let m_tf_out = chrono_material!("C2-TFOUT", "Transfer Correction Funds Output");
+    chrono_receipt!("c2-tf-r1", m_tf_in, "10", "10", 1, 8);
+    let tx_tf_move = inv
+        .record_transfer(
+            db,
+            &manager.scope,
+            c2,
+            &PostingRequest {
+                request_id: "c2-tf-move".into(),
+                evidence: "XFER-C2-TF".into(),
+                effective_at: Some(utc_time(2026, 11, 5, 8)),
+                lines: vec![StockLine {
+                    item_id: m_tf_in.item_id,
+                    from_location_id: Some(loc1.id),
+                    to_location_id: Some(loc2.id),
+                    quantity: dec("10"),
+                    observation: Observation::Measured,
+                    ..StockLine::default()
+                }],
+                ..PostingRequest::default()
+            },
+        )
+        .await?;
+    inv.record_correction(
+        db,
+        &manager.scope,
+        c2,
+        &PostingRequest {
+            request_id: "c2-tf-corr".into(),
+            evidence: "CORR-C2-TF".into(),
+            reason: Some("Extra stock found on arrival".into()),
+            corrects_transaction_id: Some(tx_tf_move.id),
+            effective_at: Some(utc_time(2026, 11, 5, 9)),
+            lines: vec![StockLine {
+                item_id: m_tf_in.item_id,
+                location_id: Some(loc2.id),
+                quantity: dec("5"),
+                observation: Observation::Counted,
+                ..StockLine::default()
+            }],
+            ..PostingRequest::default()
+        },
+    )
+    .await?;
+    chrono_transform!("c2-tf-xform", m_tf_in, loc2.id, m_tf_out, "15", 5, 10);
+
     let c2_nov_r1 = inv
         .close_period(
             db,
@@ -2711,6 +2869,34 @@ async fn main() -> Result<(), BoxError> {
             && eq_dec(&c2_line(m_ti_out2.item_id).closing_quantity, "10")
             && eq_dec(&c2_line(m_ti_out2.item_id).closing_value, "100")
             && eq_dec(&c2_line(m_ti_out2.item_id).adjustment_value, "0"),
+    )?;
+
+    check(
+        "back-dated chained transforms value in effective_at order, not posting order",
+        eq_dec(&c2_line(m_ch_a.item_id).closing_value, "0")
+            && eq_dec(&c2_line(m_ch_b.item_id).closing_quantity, "50")
+            && eq_dec(&c2_line(m_ch_b.item_id).closing_value, "750")
+            && eq_dec(&c2_line(m_ch_c.item_id).closing_quantity, "50")
+            && eq_dec(&c2_line(m_ch_c.item_id).closing_value, "750"),
+    )?;
+    check(
+        "same-day morning receipt reversal draws down before the transform consumes the pool",
+        eq_dec(&c2_line(m_rv_in.item_id).closing_quantity, "20")
+            && eq_dec(&c2_line(m_rv_in.item_id).closing_value, "200")
+            && eq_dec(&c2_line(m_rv_out.item_id).closing_quantity, "80")
+            && eq_dec(&c2_line(m_rv_out.item_id).closing_value, "800"),
+    )?;
+    let tf_in_val = inv
+        .get_material_valuation(db, &manager.scope, c2, m_tf_in.item_id, None)
+        .await?;
+    check(
+        "same-day transfer correction pools at day WACD before the transform and conserves cost",
+        eq_dec(&c2_line(m_tf_in.item_id).closing_quantity, "0")
+            && eq_dec(&c2_line(m_tf_in.item_id).closing_value, "0")
+            && eq_dec(&tf_in_val.summary.on_hand_quantity, "0")
+            && eq_dec(&tf_in_val.summary.total_value, "0")
+            && eq_dec(&c2_line(m_tf_out.item_id).closing_quantity, "15")
+            && eq_dec(&c2_line(m_tf_out.item_id).closing_value, "150"),
     )?;
 
     // Back-dated posting before closed Nov 2026 (into unclosed Oct 2026) is refused.
