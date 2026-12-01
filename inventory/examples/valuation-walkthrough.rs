@@ -1920,6 +1920,709 @@ async fn main() -> Result<(), BoxError> {
     )
     .await?;
 
+    // Daily WACD correction inflow/outflow ordering scenarios:
+    // (a) Negative receipt correction on same day as derived transform output (full & partial).
+    let m_neg_in = inv
+        .create_material(
+            db,
+            &manager.scope,
+            c2,
+            &make_item("C2-NEGIN", "Neg Corr Transform Input", "USD"),
+            kg2.id,
+            &MaterialTyping::default(),
+        )
+        .await?;
+    let m_neg_out = inv
+        .create_material(
+            db,
+            &manager.scope,
+            c2,
+            &make_item("C2-NEGOUT", "Neg Corr Full Zero Output", "USD"),
+            kg2.id,
+            &MaterialTyping::default(),
+        )
+        .await?;
+    let tx_neg_rcpt = inv
+        .record_receipt(
+            db,
+            &manager.scope,
+            c2,
+            &PostingRequest {
+                request_id: "c2-neg-r1".into(),
+                evidence: "PO-C2-NEG1".into(),
+                effective_at: Some(utc_time(2026, 11, 2, 8)),
+                lines: vec![StockLine {
+                    item_id: m_neg_out.item_id,
+                    location_id: Some(loc1.id),
+                    quantity: dec("50"),
+                    observation: Observation::Measured,
+                    unit_cost: Some(dec("10")),
+                    ..StockLine::default()
+                }],
+                ..PostingRequest::default()
+            },
+        )
+        .await?;
+    inv.record_consumption(
+        db,
+        &manager.scope,
+        c2,
+        &PostingRequest {
+            request_id: "c2-neg-c1".into(),
+            evidence: "ISS-C2-NEG1".into(),
+            effective_at: Some(utc_time(2026, 11, 3, 8)),
+            lines: vec![StockLine {
+                item_id: m_neg_out.item_id,
+                location_id: Some(loc1.id),
+                quantity: dec("50"),
+                observation: Observation::Measured,
+                ..StockLine::default()
+            }],
+            ..PostingRequest::default()
+        },
+    )
+    .await?;
+    inv.record_receipt(
+        db,
+        &manager.scope,
+        c2,
+        &PostingRequest {
+            request_id: "c2-neg-in-r1".into(),
+            evidence: "PO-C2-NEGIN".into(),
+            effective_at: Some(utc_time(2026, 11, 5, 8)),
+            lines: vec![StockLine {
+                item_id: m_neg_in.item_id,
+                location_id: Some(loc1.id),
+                quantity: dec("50"),
+                observation: Observation::Measured,
+                unit_cost: Some(dec("10")),
+                ..StockLine::default()
+            }],
+            ..PostingRequest::default()
+        },
+    )
+    .await?;
+    inv.record_transform(
+        db,
+        &manager.scope,
+        c2,
+        &PostingRequest {
+            request_id: "c2-neg-xform".into(),
+            evidence: "BATCH-C2-NEG".into(),
+            effective_at: Some(utc_time(2026, 11, 5, 9)),
+            inputs: vec![StockLine {
+                item_id: m_neg_in.item_id,
+                location_id: Some(loc1.id),
+                quantity: dec("50"),
+                observation: Observation::Measured,
+                ..StockLine::default()
+            }],
+            outputs: vec![StockLine {
+                item_id: m_neg_out.item_id,
+                location_id: Some(loc1.id),
+                quantity: dec("50"),
+                observation: Observation::Measured,
+                ..StockLine::default()
+            }],
+            ..PostingRequest::default()
+        },
+        &AUTHORITY,
+    )
+    .await?;
+    inv.record_correction(
+        db,
+        &manager.scope,
+        c2,
+        &PostingRequest {
+            request_id: "c2-neg-corr-full".into(),
+            evidence: "CORR-C2-NEG-FULL".into(),
+            reason: Some("Reverse prior receipt on same day as transform".into()),
+            corrects_transaction_id: Some(tx_neg_rcpt.id),
+            effective_at: Some(utc_time(2026, 11, 5, 10)),
+            lines: vec![StockLine {
+                item_id: m_neg_out.item_id,
+                location_id: Some(loc1.id),
+                quantity: dec("-50"),
+                observation: Observation::Counted,
+                ..StockLine::default()
+            }],
+            ..PostingRequest::default()
+        },
+    )
+    .await?;
+
+    let m_negp_in = inv
+        .create_material(
+            db,
+            &manager.scope,
+            c2,
+            &make_item("C2-NEGPIN", "Neg Corr Partial Input", "USD"),
+            kg2.id,
+            &MaterialTyping::default(),
+        )
+        .await?;
+    let m_negp_out = inv
+        .create_material(
+            db,
+            &manager.scope,
+            c2,
+            &make_item("C2-NEGPOUT", "Neg Corr Partial Output", "USD"),
+            kg2.id,
+            &MaterialTyping::default(),
+        )
+        .await?;
+    let tx_negp_rcpt = inv
+        .record_receipt(
+            db,
+            &manager.scope,
+            c2,
+            &PostingRequest {
+                request_id: "c2-negp-r1".into(),
+                evidence: "PO-C2-NEGP1".into(),
+                effective_at: Some(utc_time(2026, 11, 2, 8)),
+                lines: vec![StockLine {
+                    item_id: m_negp_out.item_id,
+                    location_id: Some(loc1.id),
+                    quantity: dec("50"),
+                    observation: Observation::Measured,
+                    unit_cost: Some(dec("10")),
+                    ..StockLine::default()
+                }],
+                ..PostingRequest::default()
+            },
+        )
+        .await?;
+    inv.record_consumption(
+        db,
+        &manager.scope,
+        c2,
+        &PostingRequest {
+            request_id: "c2-negp-c1".into(),
+            evidence: "ISS-C2-NEGP1".into(),
+            effective_at: Some(utc_time(2026, 11, 3, 8)),
+            lines: vec![StockLine {
+                item_id: m_negp_out.item_id,
+                location_id: Some(loc1.id),
+                quantity: dec("50"),
+                observation: Observation::Measured,
+                ..StockLine::default()
+            }],
+            ..PostingRequest::default()
+        },
+    )
+    .await?;
+    inv.record_receipt(
+        db,
+        &manager.scope,
+        c2,
+        &PostingRequest {
+            request_id: "c2-negp-in-r1".into(),
+            evidence: "PO-C2-NEGPIN".into(),
+            effective_at: Some(utc_time(2026, 11, 5, 8)),
+            lines: vec![StockLine {
+                item_id: m_negp_in.item_id,
+                location_id: Some(loc1.id),
+                quantity: dec("50"),
+                observation: Observation::Measured,
+                unit_cost: Some(dec("10")),
+                ..StockLine::default()
+            }],
+            ..PostingRequest::default()
+        },
+    )
+    .await?;
+    inv.record_transform(
+        db,
+        &manager.scope,
+        c2,
+        &PostingRequest {
+            request_id: "c2-negp-xform".into(),
+            evidence: "BATCH-C2-NEGP".into(),
+            effective_at: Some(utc_time(2026, 11, 5, 9)),
+            inputs: vec![StockLine {
+                item_id: m_negp_in.item_id,
+                location_id: Some(loc1.id),
+                quantity: dec("50"),
+                observation: Observation::Measured,
+                ..StockLine::default()
+            }],
+            outputs: vec![StockLine {
+                item_id: m_negp_out.item_id,
+                location_id: Some(loc1.id),
+                quantity: dec("50"),
+                observation: Observation::Measured,
+                ..StockLine::default()
+            }],
+            ..PostingRequest::default()
+        },
+        &AUTHORITY,
+    )
+    .await?;
+    inv.record_correction(
+        db,
+        &manager.scope,
+        c2,
+        &PostingRequest {
+            request_id: "c2-negp-corr".into(),
+            evidence: "CORR-C2-NEGP".into(),
+            reason: Some("Partial receipt adjustment on same day as transform".into()),
+            corrects_transaction_id: Some(tx_negp_rcpt.id),
+            effective_at: Some(utc_time(2026, 11, 5, 10)),
+            lines: vec![StockLine {
+                item_id: m_negp_out.item_id,
+                location_id: Some(loc1.id),
+                quantity: dec("-10"),
+                observation: Observation::Counted,
+                ..StockLine::default()
+            }],
+            ..PostingRequest::default()
+        },
+    )
+    .await?;
+
+    // (b) Earlier-day consumption positive correction before same-day transform.
+    let m_ec_in = inv
+        .create_material(
+            db,
+            &manager.scope,
+            c2,
+            &make_item("C2-ECIN", "Earlier Cons Corr Input", "USD"),
+            kg2.id,
+            &MaterialTyping::default(),
+        )
+        .await?;
+    let m_ec_out = inv
+        .create_material(
+            db,
+            &manager.scope,
+            c2,
+            &make_item("C2-ECOUT", "Earlier Cons Corr Output", "USD"),
+            kg2.id,
+            &MaterialTyping::default(),
+        )
+        .await?;
+    inv.record_receipt(
+        db,
+        &manager.scope,
+        c2,
+        &PostingRequest {
+            request_id: "c2-ec-r1".into(),
+            evidence: "PO-C2-EC1".into(),
+            effective_at: Some(utc_time(2026, 11, 1, 8)),
+            lines: vec![StockLine {
+                item_id: m_ec_in.item_id,
+                location_id: Some(loc1.id),
+                quantity: dec("40"),
+                observation: Observation::Measured,
+                unit_cost: Some(dec("10")),
+                ..StockLine::default()
+            }],
+            ..PostingRequest::default()
+        },
+    )
+    .await?;
+    let tx_ec_cons = inv
+        .record_consumption(
+            db,
+            &manager.scope,
+            c2,
+            &PostingRequest {
+                request_id: "c2-ec-c1".into(),
+                evidence: "ISS-C2-EC1".into(),
+                effective_at: Some(utc_time(2026, 11, 2, 8)),
+                lines: vec![StockLine {
+                    item_id: m_ec_in.item_id,
+                    location_id: Some(loc1.id),
+                    quantity: dec("40"),
+                    observation: Observation::Measured,
+                    ..StockLine::default()
+                }],
+                ..PostingRequest::default()
+            },
+        )
+        .await?;
+    inv.record_correction(
+        db,
+        &manager.scope,
+        c2,
+        &PostingRequest {
+            request_id: "c2-ec-corr".into(),
+            evidence: "CORR-C2-EC1".into(),
+            reason: Some("Return unused issue from earlier day".into()),
+            corrects_transaction_id: Some(tx_ec_cons.id),
+            effective_at: Some(utc_time(2026, 11, 5, 8)),
+            lines: vec![StockLine {
+                item_id: m_ec_in.item_id,
+                location_id: Some(loc1.id),
+                quantity: dec("10"),
+                observation: Observation::Counted,
+                ..StockLine::default()
+            }],
+            ..PostingRequest::default()
+        },
+    )
+    .await?;
+    inv.record_transform(
+        db,
+        &manager.scope,
+        c2,
+        &PostingRequest {
+            request_id: "c2-ec-xform".into(),
+            evidence: "BATCH-C2-EC".into(),
+            effective_at: Some(utc_time(2026, 11, 5, 9)),
+            inputs: vec![StockLine {
+                item_id: m_ec_in.item_id,
+                location_id: Some(loc1.id),
+                quantity: dec("10"),
+                observation: Observation::Measured,
+                ..StockLine::default()
+            }],
+            outputs: vec![StockLine {
+                item_id: m_ec_out.item_id,
+                location_id: Some(loc1.id),
+                quantity: dec("10"),
+                observation: Observation::Measured,
+                ..StockLine::default()
+            }],
+            ..PostingRequest::default()
+        },
+        &AUTHORITY,
+    )
+    .await?;
+
+    // (c) Same-day consumption, positive correction, and transform, plus same-day WACD shift.
+    let m_sc_in = inv
+        .create_material(
+            db,
+            &manager.scope,
+            c2,
+            &make_item("C2-SCIN", "Same-Day Cons Corr Input", "USD"),
+            kg2.id,
+            &MaterialTyping::default(),
+        )
+        .await?;
+    let m_sc_out = inv
+        .create_material(
+            db,
+            &manager.scope,
+            c2,
+            &make_item("C2-SCOUT", "Same-Day Cons Corr Output", "USD"),
+            kg2.id,
+            &MaterialTyping::default(),
+        )
+        .await?;
+    inv.record_receipt(
+        db,
+        &manager.scope,
+        c2,
+        &PostingRequest {
+            request_id: "c2-sc-r1".into(),
+            evidence: "PO-C2-SC1".into(),
+            effective_at: Some(utc_time(2026, 11, 1, 8)),
+            lines: vec![StockLine {
+                item_id: m_sc_in.item_id,
+                location_id: Some(loc1.id),
+                quantity: dec("40"),
+                observation: Observation::Measured,
+                unit_cost: Some(dec("10")),
+                ..StockLine::default()
+            }],
+            ..PostingRequest::default()
+        },
+    )
+    .await?;
+    let tx_sc_cons = inv
+        .record_consumption(
+            db,
+            &manager.scope,
+            c2,
+            &PostingRequest {
+                request_id: "c2-sc-c1".into(),
+                evidence: "ISS-C2-SC1".into(),
+                effective_at: Some(utc_time(2026, 11, 5, 8)),
+                lines: vec![StockLine {
+                    item_id: m_sc_in.item_id,
+                    location_id: Some(loc1.id),
+                    quantity: dec("40"),
+                    observation: Observation::Measured,
+                    ..StockLine::default()
+                }],
+                ..PostingRequest::default()
+            },
+        )
+        .await?;
+    inv.record_correction(
+        db,
+        &manager.scope,
+        c2,
+        &PostingRequest {
+            request_id: "c2-sc-corr".into(),
+            evidence: "CORR-C2-SC1".into(),
+            reason: Some("Same-day consumption return".into()),
+            corrects_transaction_id: Some(tx_sc_cons.id),
+            effective_at: Some(utc_time(2026, 11, 5, 9)),
+            lines: vec![StockLine {
+                item_id: m_sc_in.item_id,
+                location_id: Some(loc1.id),
+                quantity: dec("10"),
+                observation: Observation::Counted,
+                ..StockLine::default()
+            }],
+            ..PostingRequest::default()
+        },
+    )
+    .await?;
+    inv.record_transform(
+        db,
+        &manager.scope,
+        c2,
+        &PostingRequest {
+            request_id: "c2-sc-xform".into(),
+            evidence: "BATCH-C2-SC".into(),
+            effective_at: Some(utc_time(2026, 11, 5, 10)),
+            inputs: vec![StockLine {
+                item_id: m_sc_in.item_id,
+                location_id: Some(loc1.id),
+                quantity: dec("10"),
+                observation: Observation::Measured,
+                ..StockLine::default()
+            }],
+            outputs: vec![StockLine {
+                item_id: m_sc_out.item_id,
+                location_id: Some(loc1.id),
+                quantity: dec("10"),
+                observation: Observation::Measured,
+                ..StockLine::default()
+            }],
+            ..PostingRequest::default()
+        },
+        &AUTHORITY,
+    )
+    .await?;
+
+    let m_scw = inv
+        .create_material(
+            db,
+            &manager.scope,
+            c2,
+            &make_item("C2-SCW", "Same-Day WACD Cons Corr", "USD"),
+            kg2.id,
+            &MaterialTyping::default(),
+        )
+        .await?;
+    inv.record_receipt(
+        db,
+        &manager.scope,
+        c2,
+        &PostingRequest {
+            request_id: "c2-scw-r1".into(),
+            evidence: "PO-C2-SCW1".into(),
+            effective_at: Some(utc_time(2026, 11, 1, 8)),
+            lines: vec![StockLine {
+                item_id: m_scw.item_id,
+                location_id: Some(loc1.id),
+                quantity: dec("40"),
+                observation: Observation::Measured,
+                unit_cost: Some(dec("10")),
+                ..StockLine::default()
+            }],
+            ..PostingRequest::default()
+        },
+    )
+    .await?;
+    let tx_scw_cons = inv
+        .record_consumption(
+            db,
+            &manager.scope,
+            c2,
+            &PostingRequest {
+                request_id: "c2-scw-c1".into(),
+                evidence: "ISS-C2-SCW1".into(),
+                effective_at: Some(utc_time(2026, 11, 5, 8)),
+                lines: vec![StockLine {
+                    item_id: m_scw.item_id,
+                    location_id: Some(loc1.id),
+                    quantity: dec("40"),
+                    observation: Observation::Measured,
+                    ..StockLine::default()
+                }],
+                ..PostingRequest::default()
+            },
+        )
+        .await?;
+    inv.record_correction(
+        db,
+        &manager.scope,
+        c2,
+        &PostingRequest {
+            request_id: "c2-scw-corr".into(),
+            evidence: "CORR-C2-SCW1".into(),
+            reason: Some("Same-day return before afternoon receipt".into()),
+            corrects_transaction_id: Some(tx_scw_cons.id),
+            effective_at: Some(utc_time(2026, 11, 5, 9)),
+            lines: vec![StockLine {
+                item_id: m_scw.item_id,
+                location_id: Some(loc1.id),
+                quantity: dec("10"),
+                observation: Observation::Counted,
+                ..StockLine::default()
+            }],
+            ..PostingRequest::default()
+        },
+    )
+    .await?;
+    inv.record_receipt(
+        db,
+        &manager.scope,
+        c2,
+        &PostingRequest {
+            request_id: "c2-scw-r2".into(),
+            evidence: "PO-C2-SCW2".into(),
+            effective_at: Some(utc_time(2026, 11, 5, 15)),
+            lines: vec![StockLine {
+                item_id: m_scw.item_id,
+                location_id: Some(loc1.id),
+                quantity: dec("40"),
+                observation: Observation::Measured,
+                unit_cost: Some(dec("20")),
+                ..StockLine::default()
+            }],
+            ..PostingRequest::default()
+        },
+    )
+    .await?;
+
+    // (d) Same-day positive correction of a transform input (with explicit output so v_derived_count = 0)
+    // followed by a second same-day transform consuming the returned stock.
+    let m_ti_in = inv
+        .create_material(
+            db,
+            &manager.scope,
+            c2,
+            &make_item("C2-TIIN", "Transform Input Return", "USD"),
+            kg2.id,
+            &MaterialTyping::default(),
+        )
+        .await?;
+    let m_ti_out1 = inv
+        .create_material(
+            db,
+            &manager.scope,
+            c2,
+            &make_item("C2-TIOUT1", "Transform Explicit Output 1", "USD"),
+            kg2.id,
+            &MaterialTyping::default(),
+        )
+        .await?;
+    let m_ti_out2 = inv
+        .create_material(
+            db,
+            &manager.scope,
+            c2,
+            &make_item("C2-TIOUT2", "Transform Derived Output 2", "USD"),
+            kg2.id,
+            &MaterialTyping::default(),
+        )
+        .await?;
+    inv.record_receipt(
+        db,
+        &manager.scope,
+        c2,
+        &PostingRequest {
+            request_id: "c2-ti-r1".into(),
+            evidence: "PO-C2-TI1".into(),
+            effective_at: Some(utc_time(2026, 11, 1, 8)),
+            lines: vec![StockLine {
+                item_id: m_ti_in.item_id,
+                location_id: Some(loc1.id),
+                quantity: dec("40"),
+                observation: Observation::Measured,
+                unit_cost: Some(dec("10")),
+                ..StockLine::default()
+            }],
+            ..PostingRequest::default()
+        },
+    )
+    .await?;
+    let tx_ti1 = inv
+        .record_transform(
+            db,
+            &manager.scope,
+            c2,
+            &PostingRequest {
+                request_id: "c2-ti-xform1".into(),
+                evidence: "BATCH-C2-TI1".into(),
+                effective_at: Some(utc_time(2026, 11, 5, 8)),
+                inputs: vec![StockLine {
+                    item_id: m_ti_in.item_id,
+                    location_id: Some(loc1.id),
+                    quantity: dec("40"),
+                    observation: Observation::Measured,
+                    ..StockLine::default()
+                }],
+                outputs: vec![StockLine {
+                    item_id: m_ti_out1.item_id,
+                    location_id: Some(loc1.id),
+                    quantity: dec("40"),
+                    observation: Observation::Measured,
+                    extended_cost: Some(dec("400")),
+                    ..StockLine::default()
+                }],
+                ..PostingRequest::default()
+            },
+            &AUTHORITY,
+        )
+        .await?;
+    inv.record_production_correction(
+        db,
+        &manager.scope,
+        c2,
+        &PostingRequest {
+            request_id: "c2-ti-corr".into(),
+            evidence: "CORR-C2-TI1".into(),
+            reason: Some("Return unused transform input on same day".into()),
+            corrects_transaction_id: Some(tx_ti1.id),
+            effective_at: Some(utc_time(2026, 11, 5, 9)),
+            lines: vec![StockLine {
+                item_id: m_ti_in.item_id,
+                location_id: Some(loc1.id),
+                quantity: dec("10"),
+                observation: Observation::Counted,
+                ..StockLine::default()
+            }],
+            ..PostingRequest::default()
+        },
+        &AUTHORITY,
+    )
+    .await?;
+    inv.record_transform(
+        db,
+        &manager.scope,
+        c2,
+        &PostingRequest {
+            request_id: "c2-ti-xform2".into(),
+            evidence: "BATCH-C2-TI2".into(),
+            effective_at: Some(utc_time(2026, 11, 5, 10)),
+            inputs: vec![StockLine {
+                item_id: m_ti_in.item_id,
+                location_id: Some(loc1.id),
+                quantity: dec("10"),
+                observation: Observation::Measured,
+                ..StockLine::default()
+            }],
+            outputs: vec![StockLine {
+                item_id: m_ti_out2.item_id,
+                location_id: Some(loc1.id),
+                quantity: dec("10"),
+                observation: Observation::Measured,
+                ..StockLine::default()
+            }],
+            ..PostingRequest::default()
+        },
+        &AUTHORITY,
+    )
+    .await?;
+
     let c2_nov_r1 = inv
         .close_period(
             db,
@@ -1963,6 +2666,51 @@ async fn main() -> Result<(), BoxError> {
         "Nov Run 1 adjusts derived transform output C2-AOUT from 500 to 600",
         eq_dec(&c2_line(m_aout.item_id).closing_value, "600")
             && eq_dec(&c2_line(m_aout.item_id).adjustment_value, "100"),
+    )?;
+    check(
+        "negative receipt corrections draw down after same-day derived transform outputs",
+        eq_dec(&c2_line(m_neg_out.item_id).closing_quantity, "0")
+            && eq_dec(&c2_line(m_neg_out.item_id).closing_value, "0")
+            && eq_dec(&c2_line(m_negp_out.item_id).closing_quantity, "40")
+            && eq_dec(&c2_line(m_negp_out.item_id).closing_value, "400"),
+    )?;
+    let ec_in_val = inv
+        .get_material_valuation(db, &manager.scope, c2, m_ec_in.item_id, None)
+        .await?;
+    check(
+        "earlier-day consumption positive correction pools before same-day transform",
+        eq_dec(&c2_line(m_ec_in.item_id).closing_quantity, "0")
+            && eq_dec(&c2_line(m_ec_in.item_id).closing_value, "0")
+            && eq_dec(&c2_line(m_ec_in.item_id).adjustment_value, "0")
+            && eq_dec(&ec_in_val.summary.total_value, "0")
+            && eq_dec(&c2_line(m_ec_out.item_id).closing_quantity, "10")
+            && eq_dec(&c2_line(m_ec_out.item_id).closing_value, "100")
+            && eq_dec(&c2_line(m_ec_out.item_id).adjustment_value, "0"),
+    )?;
+    let sc_in_val = inv
+        .get_material_valuation(db, &manager.scope, c2, m_sc_in.item_id, None)
+        .await?;
+    check(
+        "same-day consumption positive correction runs before negative consumption and uses day WACD",
+        eq_dec(&c2_line(m_sc_in.item_id).closing_quantity, "0")
+            && eq_dec(&c2_line(m_sc_in.item_id).closing_value, "0")
+            && eq_dec(&c2_line(m_sc_in.item_id).adjustment_value, "0")
+            && eq_dec(&sc_in_val.summary.total_value, "0")
+            && eq_dec(&c2_line(m_sc_out.item_id).closing_quantity, "10")
+            && eq_dec(&c2_line(m_sc_out.item_id).closing_value, "100")
+            && eq_dec(&c2_line(m_scw.item_id).closing_quantity, "50")
+            && eq_dec(&c2_line(m_scw.item_id).closing_value, "750")
+            && eq_dec(&c2_line(m_scw.item_id).closing_unit_cost, "15")
+            && eq_dec(&c2_line(m_scw.item_id).adjustment_value, "-150"),
+    )?;
+    check(
+        "same-day positive correction of transform input re-enters pool before later transform",
+        eq_dec(&c2_line(m_ti_in.item_id).closing_quantity, "0")
+            && eq_dec(&c2_line(m_ti_in.item_id).closing_value, "0")
+            && eq_dec(&c2_line(m_ti_out1.item_id).closing_value, "400")
+            && eq_dec(&c2_line(m_ti_out2.item_id).closing_quantity, "10")
+            && eq_dec(&c2_line(m_ti_out2.item_id).closing_value, "100")
+            && eq_dec(&c2_line(m_ti_out2.item_id).adjustment_value, "0"),
     )?;
 
     // Back-dated posting before closed Nov 2026 (into unclosed Oct 2026) is refused.
