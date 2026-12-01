@@ -52,9 +52,9 @@ Use the explicit import facade for order headers and the immutable evidence an i
 
 ```rust
 let importer = production_execution.importer(scope, company_id)?;
-let order = importer.create_order(&new_order).await?;
-let execution = importer.complete_operation(order.id, &completion).await?;
-let transaction = importer.get_transaction(execution.inventory_transaction_id).await?;
+let order = importer.create_order(db, &new_order).await?;
+let execution = importer.complete_operation(db, order.id, &completion).await?;
+let transaction = importer.get_transaction(db, execution.inventory_transaction_id).await?;
 ```
 
 `Importer` also exposes `get_material(item_id)` for line preparation, `get_conversion(item_id, unit_id, version)` for an exact immutable conversion, `get_run_yield(execution_id)` for native-unit totals, and `trace_backward(identity_id)` for source lots and enriched production runs. Conversion version is required: a missing version refuses instead of choosing the latest. Yield and trace use the same calculations and evidence as the ordinary reads. For a preview or revalidation holding a connection, use `get_material_on`, `get_conversion_on` and `trace_backward_on` with that client; they recheck the same import grant and company and use it for all nested reads.
@@ -103,8 +103,10 @@ Consuming early without a `hold_override` is `Material held`.
 A `HoldOverrideRequest` is authorized as the Scope's own user in the order's
 company with `factory.production-execution.material-hold.override` (otherwise
 `Hold override denied`); an impersonated session is refused
-(`Override refused under impersonation`). The decision runs before the posting
-transaction, so a refused attempt keeps its decision log. Callers cannot name
+(`Override refused under impersonation`). For ordinary completion calls, the
+decision runs before the posting transaction, so a refused attempt keeps its
+decision log. For `Importer::complete_operation_in`, the decision runs in the
+caller's transaction and rolls back with it. Callers cannot name
 the recorder. A live override carries only a `reason`; the user is both
 approver and recorder, and an agent is recorded as the agent acting for the
 user. An import also supplies `evidence`, the historical `occurred_at` (not
