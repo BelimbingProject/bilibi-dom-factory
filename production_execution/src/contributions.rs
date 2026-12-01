@@ -1,12 +1,12 @@
-//! Bilimbi.Factory.ProductionExecution.Contributions vocabulary. Menu and
-//! shop-floor and configuration pages.
+//! Bilimbi.Factory.ProductionExecution.Contributions vocabulary. Menu,
+//! Production Orders, shop-floor and configuration pages.
 use bilibi_authz::{CapabilityDefinition as C, RoleDefinition, VocabularyContribution, VOCABULARY};
 use bilibi_module_registry::{Contribution, Provenance};
 
 /// Reads of orders, executions and hold overrides (Bilimbi's shop floor view).
 pub(crate) const FLOOR_VIEW: &str = "factory.production-execution.floor.view";
 pub(crate) const VIEW: &str = "factory.production-execution.configuration.view";
-/// Creating orders and completing operations.
+/// Creating orders, lifecycle transitions and completing operations.
 pub(crate) const MANAGE: &str = "factory.production-execution.configuration.manage";
 /// Completing an operation from a historical source.
 pub(crate) const IMPORT: &str = "factory.production-execution.import";
@@ -45,6 +45,37 @@ inventory::submit! { Contribution::new(VOCABULARY,"factory/production_execution"
     roles:&[RoleDefinition {code:"tenant_owner",name:"Tenant Owner",description:"Contributed system role; reconciled explicitly",grant_all:false,capabilities:EVERYDAY},RoleDefinition::staff(EVERYDAY)],
     system_principals:&[],
 }) }
+
+bilibi_menu::contribute!(
+    "factory/production_execution",
+    bilibi_menu::MenuItem::page(
+        "production.factory.orders",
+        "Production orders",
+        "/factory/orders"
+    )
+    .company_scoped()
+    .under("production")
+    .requires(bilibi_menu::Requirement::Capability(FLOOR_VIEW))
+    .order(5)
+);
+inventory::submit! { Contribution::new(
+    bilibi_module_registry::contributions::ROUTES,"factory/production_execution.orders",
+    Provenance {module:"factory/production_execution",source:file!(),line:line!()},
+    &bilibi_module_registry::contributions::Route { company_scope: bilibi_module_registry::contributions::CompanyScope::Company,
+        method:bilibi_module_registry::contributions::Method::Get,path:"/factory/orders",
+        service:crate::PAGES,operation:"orders",
+        access:bilibi_module_registry::contributions::Access::Capability(FLOOR_VIEW),framed:true,
+    }
+) }
+inventory::submit! { Contribution::new(
+    bilibi_module_registry::contributions::ROUTES,"factory/production_execution.order",
+    Provenance {module:"factory/production_execution",source:file!(),line:line!()},
+    &bilibi_module_registry::contributions::Route { company_scope: bilibi_module_registry::contributions::CompanyScope::Company,
+        method:bilibi_module_registry::contributions::Method::Get,path:"/factory/orders/{id}",
+        service:crate::PAGES,operation:"order",
+        access:bilibi_module_registry::contributions::Access::Capability(FLOOR_VIEW),framed:true,
+    }
+) }
 
 bilibi_menu::contribute!(
     "factory/production_execution",
@@ -130,13 +161,21 @@ inventory::submit! { Contribution::new(
     }
 ) }
 
-// ADR 01 gap, listed so it stays visible: these pages still write through
-// the Production Execution facade rather than an operation contract.
+// Production order lifecycle and operation completion events call their shared
+// operation contracts through PageContracts. Remaining shop-floor capture and
+// configuration code events stay on the facade pending their own contracts.
 inventory::submit! { Contribution::new(
     bilibi_module_registry::contributions::PAGE_WRITES,crate::PAGES,
     Provenance {module:"factory/production_execution",source:file!(),line:line!()},
     &bilibi_module_registry::contributions::PageWrites {
-        service:crate::PAGES,contracts:&[],
+        service:crate::PAGES,
+        contracts:&[
+            ("create_order", "factory.production_execution.order.create"),
+            ("confirm_release", "factory.production_execution.order.release"),
+            ("confirm_start", "factory.production_execution.order.start"),
+            ("confirm_end", "factory.production_execution.order.end"),
+            ("save_execution", "factory.production_execution.operation.complete"),
+        ],
         pending:bilibi_module_registry::contributions::Pending::Every {reason:"Labour, wastage and measurement capture and their corrections, and wastage reason, labour role and measurement type configuration, write through the Production Execution facade; no contract yet."},
     }
 ) }

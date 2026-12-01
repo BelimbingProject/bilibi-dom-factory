@@ -23,10 +23,9 @@ Product Definition and posts through Inventory).
   `kind` (`Order` or `Batch`), `product_id` (the Core product ID of a Product Definition definition), exact `formula_version` and
   `routing_version`, and an optional opaque `demand_ref`. The revisions are
   validated through `ProductDefinition::select_revisions` and retained on the
-  order and on every execution.
-- `get_order`, `list_orders` (newest first, 50 by default, clamped to 1-500 as
-  Bilimbi does), `list_executions` (most recently completed first; 100 by
-  default, at most 500, following the bounded-read convention), `get_execution`.
+  order and on every execution. Orders start in `Created` (`version = 1`).
+- `release_order`, `start_order`, `end_order`: audited lifecycle transitions (`Created -> Released -> Started -> Ended`) recording `released_at`, `started_at`, and `ended_at` with optional `expected_version` optimistic concurrency fencing (`Conflict` on mismatch). Ending an order closes it against further live operation completions (`Order is ended`).
+- `get_order`, `list_orders`, `list_orders_filtered` (newest first, optional status/kind/search filters and pagination), `list_executions` (most recently completed first; 100 by default, at most 500), `get_execution`.
 - `complete_operation(order, Source, Completion)`: one routed operation, live
   or imported. Both validate and post identically; an import needs
   `factory.production-execution.import` instead of `configuration.manage` or
@@ -201,17 +200,17 @@ Run `labour-pages` after `floor-pages` on the same disposable database for XP4. 
 
 ## Reviewed production operations (H6)
 
-H6 adds headless order creation, live/import completion and hold-override reads through the Platform agent registry and reviewed safe-write plans. It retains the facade's existing capability checks and private Inventory posting authority; no page or new capability is introduced. Prerequisites that need generated IDs (a new order or output identity) must be committed in a separate plan before referring to them. Plans commit atomically but preview each operation against committed data, not earlier speculative operations.
+H6 adds headless order creation, lifecycle transitions, live/import completion and hold-override reads through the Platform agent registry and reviewed safe-write plans (shared with the Production Orders UI via `PageContracts`). It retains the facade's existing capability checks and private Inventory posting authority; no new capability is introduced. Prerequisites that need generated IDs (a new order or output identity) must be committed in a separate plan before referring to them. Plans commit atomically but preview each operation against committed data, not earlier speculative operations.
 
 | Operation under `factory.production_execution.` | Access |
 | --- | --- |
-| `order.list`, `order.get` | `floor.view` |
+| `order.list` (optional `status`, `kind`, `search`), `order.get` | `floor.view` |
 | `execution.list`, `execution.list_in_range`, `execution.get`, `hold_override.list` | `floor.view` |
-| `order.create`, `operation.complete` | Reviewed safe write; `configuration.manage` and the facade's sibling grants |
+| `order.create`, `order.release`, `order.start`, `order.end`, `operation.complete` | Reviewed safe write; `configuration.manage` and the facade's sibling grants |
 
 The searchable guide `factory.production_execution` documents inputs and workflow. Both HTTP (`/api/v1/operations`, `/api/v1/plans`, `/api/v1/plans/commit`) and MCP expose the same registry; every operation serves every door (`channels: every`) and lists no step-up, as Bilimbi has none. Direct writes are refused. Every input includes `company_id`; reads take `order_id` or `execution_id` as applicable and lists accept an optional `limit` bounded by the facade. Quantities are exact decimal strings, timestamps are RFC3339 with offsets. Pre-1970 completion/override timestamps are refused because the existing retry fingerprint cannot serialize them.
 
-`order.create` takes the `NewOrder` fields above. Commit it before using the returned ID in a completion plan. `operation.complete` takes `order_id`, `source` (`live` or `import`) and the `Completion` fields above. Omitted `unit_id` uses the immutable native unit; every non-native line must supply `conversion_version`, so publishing a newer conversion cannot silently change an approved draw. Output lines may create an identity (`kind`, `code`, optional `dimensions`); previews use symbolic identities, never predicted IDs, and commits return resolved IDs in signed posting entries. Record the order/identity in an earlier plan before citing its generated ID.
+`order.create` takes the `NewOrder` fields above. Commit it before using the returned ID in a transition or completion plan. `order.release`, `order.start` and `order.end` take `company_id`, `order_id` and an optional `version` optimistic-concurrency fence; their previews mask the newly assigned stage timestamp to `"assigned when recorded"`. `operation.complete` takes `order_id`, `source` (`live` or `import`) and the `Completion` fields above. Omitted `unit_id` uses the immutable native unit; every non-native line must supply `conversion_version`, so publishing a newer conversion cannot silently change an approved draw. Output lines may create an identity (`kind`, `code`, optional `dimensions`); previews use symbolic identities, never predicted IDs, and commits return resolved IDs in signed posting entries. Record the order/identity in an earlier plan before citing its generated ID.
 
 Review executes the same owner validation/posting path in a rolled-back `MutationBoundary`; it leaves no business rows or mutation audits, although PostgreSQL sequences may have gaps. Import and override preflight authorization decisions remain durable on refusal. Commit repeats all validations under the writable-company lock, retains request-id replay semantics, and derives recorder/authority only from Scope/the private contributed static. Import and override grants are rechecked, not inferred from operator or historical approver fields. An identical recorded retry does not reauthorize historical holds; import still requires its grant. Platform authorization has no transaction-wide grant-revocation fence: this does not promise revocation cannot race the final check.
 
@@ -224,6 +223,12 @@ DATABASE_URL=postgres://bilibi:bilibi@127.0.0.1:5438/<disposable-db> \
 ```
 
 To exercise HTTP/MCP too, start `bilibi-web run` against that same database and set `BILIBI_FACTORY_API` to its local address when running the proof. The executable installs only disposable fixture accounts, creates actual units/materials/definitions/stock, reviews and commits production operations, and checks generated-identity/conversion evidence, import/override denial logs and revocation, replay/conflict, tenant isolation, malformed inputs, single-use plans, and whole-plan rollback after a later overdraw. The optional edge checks obtain a real device-grant token, create/complete through HTTP and consume through MCP with an authenticated agent recorder; tokens and plan codes are never printed. It adds no production routes, accounts or data.
+
+## Production Orders UI
+
+`/factory/orders` (Production → Production orders) and `/factory/orders/{id}` deliver the full Production Order lifecycle UI (`Create`, `Release`, `Start`, `Record execution`, `End/Close`) using Platform `base/ui` components only (`PageVariant::List`/`Detail`, `FilterToolbar`, `FlexTable`, `Pagination`, `Combobox`, `Modal`, `ConfirmDialog`, `Facts`, `StatStrip`, `Fold`, `ErrorSummary`, `BackLink`). Every lifecycle and execution write calls its shared operation contract through `PageContracts`, declared in `PAGE_WRITES`.
+
+Run `lifecycle-and-editor` from `fixtures/walkthrough` on a freshly migrated disposable database to verify the guided Formula & Routing editor, BOM properties, full Production Order lifecycle transitions, live operation execution posting, closed-order refusal, and full AI parity; set `BILIBI_LIFECYCLE_SERVE=yes` to keep the composed app running for interactive browser verification.
 
 
 ## Upgrade notes for agents

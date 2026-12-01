@@ -2,7 +2,7 @@
 //! Bilimbi `ProductDefinition.Web.ResourceTypesLive`.
 use super::shared::{self as s, Notice, PageView, Result};
 use super::Pages;
-use crate::{contributions::MANAGE, NewResourceType, ResourceType, ResourceTypeUpdate};
+use crate::{contributions::MANAGE, ResourceType};
 use bilibi_database::Db;
 use bilibi_factory_inventory::PropertyDefinition;
 use bilibi_tenancy::Scope;
@@ -98,6 +98,7 @@ impl Types {
         &mut self,
         db: &mut Db,
         scope: &Scope,
+        credential: &str,
         payload: &Value,
     ) -> Result<()> {
         self.notice.begin();
@@ -117,10 +118,10 @@ impl Types {
                 self.pending_retire = None;
                 return Ok(());
             }
-            "new" | "edit" | "save_type" | "request_retire" | "retire" => {}
+            "new" | "edit" | "save_type" | "request_retire" | "retire_type" => {}
             _ => return Err(bilibi_database::Error::Invalid),
         }
-        // Every write-shaped event asks again; the facade asks once more.
+        // Every write-shaped event asks again; the contract asks once more.
         if !s::can(db, scope, MANAGE).await? {
             self.pending_retire = None;
             self.notice.fail(DENIED);
@@ -134,14 +135,14 @@ impl Types {
                 self.notice.error = None;
             }
             "edit" => self.edit(db, scope, company, payload).await?,
-            "save_type" => self.save(db, scope, company, payload).await?,
+            "save_type" => self.save(db, scope, credential, company, payload).await?,
             "request_retire" => match s::id(payload) {
                 Some(id) if self.types.iter().any(|t| t.id == id && !t.retired) => {
                     self.pending_retire = Some(id);
                 }
                 _ => self.notice.fail("Resource type not found"),
             },
-            _ => self.retire(db, scope, company).await?,
+            _ => self.retire(db, scope, credential, company).await?,
         }
         self.load(db, scope).await
     }
@@ -181,6 +182,7 @@ impl Types {
         &mut self,
         db: &mut bilibi_database::Db,
         scope: &Scope,
+        credential: &str,
         company: Option<i64>,
         payload: &Value,
     ) -> Result<()> {
@@ -202,35 +204,42 @@ impl Types {
             self.notice.fail("Property definitions is invalid");
             return Ok(());
         };
-        let done = match self.editing {
-            Some(Editing::New) => {
-                let new = NewResourceType {
-                    code: draft.code.clone(),
-                    name: draft.name.clone(),
-                    property_definitions: definitions,
-                };
-                self.pages
-                    .definitions
-                    .create_resource_type(db, scope, company, &new)
-                    .await
-            }
-            Some(Editing::Type(id)) => {
-                let update = ResourceTypeUpdate {
-                    code: Some(draft.code.clone()),
-                    name: Some(draft.name.clone()),
-                    property_definitions: Some(definitions),
-                };
-                self.pages
-                    .definitions
-                    .update_resource_type(db, scope, company, id, &update)
-                    .await
-            }
+        let (contract, input) = match self.editing {
+            Some(Editing::New) => (
+                "factory.product_definition.resource_type.create",
+                json!({
+                    "company_id": company,
+                    "code": draft.code,
+                    "name": draft.name,
+                    "property_definitions": definitions,
+                }),
+            ),
+            Some(Editing::Type(id)) => (
+                "factory.product_definition.resource_type.update",
+                json!({
+                    "company_id": company,
+                    "resource_type_id": id,
+                    "code": draft.code,
+                    "name": draft.name,
+                    "property_definitions": definitions,
+                }),
+            ),
             None => {
                 self.notice.fail("Resource type not found");
                 return Ok(());
             }
         };
-        match s::refusal(done)? {
+        match s::submit_contract(
+            &self.pages.contracts,
+            db,
+            scope,
+            credential,
+            "save_type",
+            contract,
+            &input,
+        )
+        .await?
+        {
             Ok(_) => {
                 self.editing = None;
                 self.notice.error = None;
@@ -248,18 +257,24 @@ impl Types {
         &mut self,
         db: &mut bilibi_database::Db,
         scope: &Scope,
+        credential: &str,
         company: Option<i64>,
     ) -> Result<()> {
         let (Some(company), Some(id)) = (company, self.pending_retire.take()) else {
             self.notice.fail("Resource type not found");
             return Ok(());
         };
-        let done = self
-            .pages
-            .definitions
-            .retire_resource_type(db, scope, company, id)
-            .await;
-        match s::refusal(done)? {
+        match s::submit_contract(
+            &self.pages.contracts,
+            db,
+            scope,
+            credential,
+            "retire_type",
+            "factory.product_definition.resource_type.retire",
+            &json!({"company_id": company, "resource_type_id": id}),
+        )
+        .await?
+        {
             Ok(_) => self.notice.success("Resource type retired."),
             Err(message) => self.notice.fail(message),
         }
@@ -382,7 +397,7 @@ impl Types {
                     "A retired resource type cannot be edited, and no resource can be added to it.",
                 confirm: "Retire",
                 working: "Retiring…",
-                confirm_event: "retire",
+                confirm_event: "retire_type",
                 cancel_event: "cancel_retire",
             })?,
             None => Html::EMPTY,

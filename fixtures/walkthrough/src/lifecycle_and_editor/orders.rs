@@ -1,0 +1,373 @@
+use crate::{fire_with_permit, mount_page, op, plan_commit, verify, Actor, Error};
+use bilibi_agent_api::{plans::Plans, Registry};
+use bilibi_database::Error as DbError;
+use bilibi_factory_production_execution::{OrderKind, OrderStatus, ProductionExecution};
+use bilibi_tenancy::Scope;
+use bilibi_ui::page::PageService;
+use serde_json::json;
+use std::{
+    collections::HashMap,
+    time::{Duration, SystemTime},
+};
+
+pub(crate) struct OrderProofIds {
+    pub(crate) product_id: i64,
+    pub(crate) unit_ea_id: i64,
+    pub(crate) raw_a_id: i64,
+    pub(crate) fg_item_id: i64,
+    pub(crate) loc_main_id: i64,
+    pub(crate) resource_id: i64,
+}
+
+pub(crate) async fn prove_orders(
+    db: &mut bilibi_database::Db,
+    app: &'static bilibi_web::App,
+    pe: &ProductionExecution,
+    pe_pages: &PageService<Scope, DbError>,
+    registry: &Registry,
+    plans: &Plans,
+    manager: &Actor,
+    ids: &OrderProofIds,
+) -> Result<(i64, i64), Error> {
+    // 4. Production Order Lifecycle UI via PageService + PageContracts.
+    let mut orders_page = mount_page(
+        db,
+        pe_pages,
+        manager,
+        "orders",
+        HashMap::new(),
+        HashMap::new(),
+    )
+    .await?;
+    let opened = fire_with_permit(
+        db,
+        app,
+        "factory/production_execution.pages",
+        &mut orders_page,
+        manager,
+        json!({"type": "open_create"}),
+    )
+    .await?;
+    verify(
+        "create order modal opens",
+        opened.html.contains("New production order"),
+    )?;
+    let _ = fire_with_permit(
+        db,
+        app,
+        "factory/production_execution.pages",
+        &mut orders_page,
+        manager,
+        json!({
+            "type": "change_create",
+            "order[code]": "PO-2026-001",
+            "order[kind]": "order",
+            "order[product_id]": ids.product_id.to_string(),
+        }),
+    )
+    .await?;
+    let created = fire_with_permit(
+        db,
+        app,
+        "factory/production_execution.pages",
+        &mut orders_page,
+        manager,
+        json!({
+            "type": "create_order",
+            "order[code]": "PO-2026-001",
+            "order[kind]": "order",
+            "order[product_id]": ids.product_id.to_string(),
+            "order[formula_version]": "2",
+            "order[routing_version]": "2",
+            "order[demand_ref]": "SO-1001",
+            "order[target_quantity]": "5",
+            "order[target_unit_id]": ids.unit_ea_id.to_string(),
+            "order[due_on]": "2026-12-15",
+        }),
+    )
+    .await?;
+    let redirect = created.redirect.clone().unwrap_or_default();
+    verify(
+        "create order redirects to order detail with flash",
+        redirect.starts_with("/factory/orders/")
+            && created
+                .flash
+                .as_ref()
+                .is_some_and(|(_, m)| m == "Production order created."),
+    )?;
+    let order_id: i64 = redirect.rsplit('/').next().unwrap().parse()?;
+
+    // Illegal transitions refused on Created order
+    let bad_start = plans
+        .preview(
+            db,
+            &manager.browser,
+            &[op(
+                "factory.production_execution.order.start",
+                json!({"company_id": 1, "order_id": order_id}),
+            )],
+        )
+        .await?;
+    verify(
+        "cannot start a Created order before release",
+        bad_start["valid"] == false,
+    )?;
+
+    // Open Order Detail page -> Release -> Start -> Record Execution -> End
+    let mut detail = mount_page(
+        db,
+        pe_pages,
+        manager,
+        "order",
+        HashMap::from([("id".into(), order_id.to_string())]),
+        HashMap::new(),
+    )
+    .await?;
+    let req_rel = fire_with_permit(
+        db,
+        app,
+        "factory/production_execution.pages",
+        &mut detail,
+        manager,
+        json!({"type": "request_release"}),
+    )
+    .await?;
+    verify(
+        "release renders ConfirmDialog",
+        req_rel.html.contains("Release this production order?"),
+    )?;
+    let rel = fire_with_permit(
+        db,
+        app,
+        "factory/production_execution.pages",
+        &mut detail,
+        manager,
+        json!({"type": "confirm_release"}),
+    )
+    .await?;
+    verify(
+        "order transitioned Created -> Released",
+        rel.html.contains("Production order released.")
+            && pe.get_order(db, &manager.scope, 1, order_id).await?.status == OrderStatus::Released,
+    )?;
+
+    // Stale version conflict check via agent plan
+    let stale = plans
+        .preview(
+            db,
+            &manager.browser,
+            &[op(
+                "factory.production_execution.order.start",
+                json!({"company_id": 1, "order_id": order_id, "version": 1}),
+            )],
+        )
+        .await?;
+    verify("stale version transition refused", stale["valid"] == false)?;
+
+    let _ = fire_with_permit(
+        db,
+        app,
+        "factory/production_execution.pages",
+        &mut detail,
+        manager,
+        json!({"type": "request_start"}),
+    )
+    .await?;
+    let started = fire_with_permit(
+        db,
+        app,
+        "factory/production_execution.pages",
+        &mut detail,
+        manager,
+        json!({"type": "confirm_start"}),
+    )
+    .await?;
+    verify(
+        "order transitioned Released -> Started",
+        started.html.contains("Production order started.")
+            && pe.get_order(db, &manager.scope, 1, order_id).await?.status == OrderStatus::Started,
+    )?;
+
+    // Record operation execution through UI modal -> PageContracts -> operation.complete
+    let opened_exec = fire_with_permit(
+        db,
+        app,
+        "factory/production_execution.pages",
+        &mut detail,
+        manager,
+        json!({"type": "open_execution"}),
+    )
+    .await?;
+    verify(
+        "record execution modal opens on Started order",
+        opened_exec.html.contains("Record operation execution"),
+    )?;
+    let _ = fire_with_permit(
+        db,
+        app,
+        "factory/production_execution.pages",
+        &mut detail,
+        manager,
+        json!({
+            "type": "exec_change_head",
+            "exec[operation_code]": "FORM",
+            "exec[resource_id]": ids.resource_id.to_string(),
+            "exec[evidence]": "Shift A run #1",
+        }),
+    )
+    .await?;
+    let saved_exec = fire_with_permit(
+        db,
+        app,
+        "factory/production_execution.pages",
+        &mut detail,
+        manager,
+        json!({"type": "save_execution"}),
+    )
+    .await?;
+    verify(
+        "operation execution recorded through UI PageContracts",
+        saved_exec.html.contains("Operation execution recorded.")
+            && pe
+                .list_executions(db, &manager.scope, 1, order_id, None)
+                .await?
+                .len()
+                == 1,
+    )?;
+
+    // End / Close order
+    let req_end = fire_with_permit(
+        db,
+        app,
+        "factory/production_execution.pages",
+        &mut detail,
+        manager,
+        json!({"type": "request_end"}),
+    )
+    .await?;
+    verify(
+        "end renders ConfirmDialog",
+        req_end
+            .html
+            .contains("End and close this production order?"),
+    )?;
+    let ended = fire_with_permit(
+        db,
+        app,
+        "factory/production_execution.pages",
+        &mut detail,
+        manager,
+        json!({"type": "confirm_end"}),
+    )
+    .await?;
+    verify(
+        "order transitioned Started -> Ended",
+        ended.html.contains("Production order ended and closed.")
+            && pe.get_order(db, &manager.scope, 1, order_id).await?.status == OrderStatus::Ended,
+    )?;
+
+    // Live completion on Ended order refused
+    let now = SystemTime::now();
+    let ended_complete = plans
+        .preview(
+            db,
+            &manager.browser,
+            &[op(
+                "factory.production_execution.operation.complete",
+                json!({
+                    "company_id": 1,
+                    "order_id": order_id,
+                    "source": "live",
+                    "request_id": "after-end-1",
+                    "operation_code": "FORM",
+                    "resource_id": ids.resource_id,
+                    "operator_type": "user",
+                    "operator_id": manager.scope.user(),
+                    "started_at": jiff::Timestamp::try_from(now - Duration::from_secs(120))?.to_string(),
+                    "completed_at": jiff::Timestamp::try_from(now - Duration::from_secs(60))?.to_string(),
+                    "evidence": "Late run",
+                    "inputs": [{"item_id": ids.raw_a_id, "location_id": ids.loc_main_id, "quantity": "1", "observation": "measured"}],
+                    "outputs": [{"item_id": ids.fg_item_id, "location_id": ids.loc_main_id, "quantity": "1", "observation": "measured"}]
+                }),
+            )],
+        )
+        .await?;
+    verify(
+        "live completion on Ended order refused",
+        ended_complete["valid"] == false,
+    )?;
+
+    // 5. Full agent-only lifecycle (create -> release -> start -> end) + filtered order.list
+    let ai_order = plan_commit(
+        db,
+        plans,
+        manager,
+        &[op(
+            "factory.production_execution.order.create",
+            json!({
+                "company_id": 1,
+                "code": "PO-2026-002",
+                "kind": "batch",
+                "product_id": ids.product_id,
+                "formula_version": 2,
+                "routing_version": 2,
+                "demand_ref": "BATCH-42"
+            }),
+        )],
+    )
+    .await?;
+    let ai_order_id = ai_order["order"]["id"].as_i64().unwrap();
+    plan_commit(
+        db,
+        plans,
+        manager,
+        &[op(
+            "factory.production_execution.order.release",
+            json!({"company_id": 1, "order_id": ai_order_id, "version": 1}),
+        )],
+    )
+    .await?;
+    plan_commit(
+        db,
+        plans,
+        manager,
+        &[op(
+            "factory.production_execution.order.start",
+            json!({"company_id": 1, "order_id": ai_order_id, "version": 2}),
+        )],
+    )
+    .await?;
+    let started_list = registry
+        .read(
+            db,
+            &manager.scope,
+            "factory.production_execution.order.list",
+            &json!({"company_id": 1, "status": "started", "kind": "batch"}),
+        )
+        .await?;
+    verify(
+        "agent order.list filters by status and kind",
+        started_list["result"]
+            .as_array()
+            .is_some_and(|rows| rows.len() == 1 && rows[0]["id"] == ai_order_id),
+    )?;
+
+    // Create one Created order ready for interactive Chrome walkthrough
+    let _ = pe
+        .create_order(
+            db,
+            &manager.scope,
+            1,
+            &bilibi_factory_production_execution::NewOrder {
+                code: "PO-2026-003".into(),
+                kind: OrderKind::Order,
+                product_id: ids.product_id,
+                formula_version: 2,
+                routing_version: 2,
+                demand_ref: Some("DEMO-RUN".into()),
+                work_plan: Default::default(),
+            },
+        )
+        .await?;
+    Ok((order_id, ai_order_id))
+}

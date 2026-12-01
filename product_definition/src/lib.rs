@@ -10,6 +10,7 @@ use serde_json::{json, Value};
 use std::sync::Arc;
 use store::Kind;
 
+mod agent_operations;
 mod contributions;
 mod error;
 mod model;
@@ -119,42 +120,9 @@ impl ProductDefinition {
             scope,
             company,
             "factory.product_definition.create_definition",
-            |tx| {
-                let product = match self.products.get(tx.sql(), scope, new.product_id).await {
-                    Ok(product) => product,
-                    Err(bilibi_database::Error::NotFound) => return Err(Error::ProductNotFound),
-                    Err(error) => return Err(error.into()),
-                };
-                if product.status != "active" {
-                    return Err(Error::Invalid {
-                        field: "Product",
-                        message: "is retired",
-                    });
-                }
-                if product.kind != "goods" {
-                    return Err(Error::Invalid {
-                        field: "Product",
-                        message: "must be goods",
-                    });
-                }
-                self.inventory
-                    .get_item_on(tx.sql(), scope, company, new.item_id)
-                    .await?;
-                if tx.sql().query_opt("SELECT 1 FROM factory_product_definitions WHERE tenant_id=$1 AND company_id=$2 AND product_id=$3",&[&scope.tenant(),&company,&new.product_id]).await?.is_some() {
-                    return Err(Error::Invalid {field:"Product",message:"has already been taken"});
-                }
-                if tx.sql().query_opt("SELECT 1 FROM factory_product_definitions WHERE tenant_id=$1 AND company_id=$2 AND item_id=$3",&[&scope.tenant(),&company,&new.item_id]).await?.is_some() {
-                    return Err(Error::Invalid {field:"Item id",message:"has already been taken"});
-                }
-                store::insert(
-                    &mut tx,
-                    scope,
-                    company,
-                    Kind::Definition,
-                    json!({"product_id":new.product_id,"item_id":new.item_id}),
-                )
+            |tx| self
+                .create_definition_inner(&mut tx, scope, company, new)
                 .await
-            }
         )
     }
     /// The definition of a Core product, by the product's ID.
@@ -495,6 +463,227 @@ impl ProductDefinition {
         store::fetch(client, import.scope(), import.company(), Kind::Resource, id).await
     }
 
+    pub(crate) async fn get_on<T: DeserializeOwned>(
+        &self,
+        client: &(impl tokio_postgres::GenericClient + Sync),
+        scope: &Scope,
+        company: i64,
+        kind: Kind,
+        id: i64,
+    ) -> Result<T> {
+        bilibi_company::authorize_work_target(client, scope, company, contributions::VIEW).await?;
+        store::fetch(client, scope, company, kind, id).await
+    }
+    pub(crate) async fn list_on<T: DeserializeOwned>(
+        &self,
+        client: &(impl tokio_postgres::GenericClient + Sync),
+        scope: &Scope,
+        company: i64,
+        kind: Kind,
+        product: Option<i64>,
+        limit: Option<i64>,
+    ) -> Result<Vec<T>> {
+        let limit = match limit.unwrap_or(100) {
+            n @ 1..=500 => n,
+            _ => return Err(bilibi_database::Error::Invalid.into()),
+        };
+        bilibi_company::authorize_work_target(client, scope, company, contributions::VIEW).await?;
+        if let Some(product) = product {
+            let _: Definition =
+                store::fetch(client, scope, company, Kind::Definition, product).await?;
+        }
+        store::list(client, scope, company, kind, product, limit).await
+    }
+    pub(crate) async fn revision_on<T: DeserializeOwned>(
+        &self,
+        client: &(impl tokio_postgres::GenericClient + Sync),
+        scope: &Scope,
+        company: i64,
+        product: i64,
+        version: i32,
+        kind: Kind,
+    ) -> Result<T> {
+        bilibi_company::authorize_work_target(client, scope, company, contributions::VIEW).await?;
+        let _: Definition = store::fetch(client, scope, company, Kind::Definition, product).await?;
+        store::revision(client, scope, company, kind, product, version).await
+    }
+    pub(crate) async fn create_definition_on(
+        &self,
+        tx: &mut bilibi_database::MutationTransaction<'_>,
+        scope: &Scope,
+        company: i64,
+        new: &NewDefinition,
+    ) -> Result<Definition> {
+        bilibi_company::authorize_work_target(tx.sql(), scope, company, contributions::MANAGE)
+            .await?;
+        bilibi_company::require_writable(tx.sql(), scope, company, true).await?;
+        self.create_definition_inner(tx, scope, company, new).await
+    }
+    async fn create_definition_inner(
+        &self,
+        tx: &mut bilibi_database::MutationTransaction<'_>,
+        scope: &Scope,
+        company: i64,
+        new: &NewDefinition,
+    ) -> Result<Definition> {
+        let product = match self.products.get(tx.sql(), scope, new.product_id).await {
+            Ok(product) => product,
+            Err(bilibi_database::Error::NotFound) => return Err(Error::ProductNotFound),
+            Err(error) => return Err(error.into()),
+        };
+        if product.status != "active" {
+            return Err(Error::Invalid {
+                field: "Product",
+                message: "is retired",
+            });
+        }
+        if product.kind != "goods" {
+            return Err(Error::Invalid {
+                field: "Product",
+                message: "must be goods",
+            });
+        }
+        self.inventory
+            .get_item_on(tx.sql(), scope, company, new.item_id)
+            .await?;
+        if tx
+            .sql()
+            .query_opt(
+                "SELECT 1 FROM factory_product_definitions WHERE tenant_id=$1 AND company_id=$2 AND product_id=$3",
+                &[&scope.tenant(), &company, &new.product_id],
+            )
+            .await?
+            .is_some()
+        {
+            return Err(Error::Invalid {
+                field: "Product",
+                message: "has already been taken",
+            });
+        }
+        if tx
+            .sql()
+            .query_opt(
+                "SELECT 1 FROM factory_product_definitions WHERE tenant_id=$1 AND company_id=$2 AND item_id=$3",
+                &[&scope.tenant(), &company, &new.item_id],
+            )
+            .await?
+            .is_some()
+        {
+            return Err(Error::Invalid {
+                field: "Item id",
+                message: "has already been taken",
+            });
+        }
+        store::insert(
+            tx,
+            scope,
+            company,
+            Kind::Definition,
+            json!({"product_id":new.product_id,"item_id":new.item_id}),
+        )
+        .await
+    }
+    pub(crate) async fn create_resource_type_on(
+        &self,
+        tx: &mut bilibi_database::MutationTransaction<'_>,
+        scope: &Scope,
+        company: i64,
+        new: &NewResourceType,
+    ) -> Result<ResourceType> {
+        bilibi_company::authorize_work_target(tx.sql(), scope, company, contributions::MANAGE)
+            .await?;
+        bilibi_company::require_writable(tx.sql(), scope, company, true).await?;
+        resources::create_type(tx, scope, company, new).await
+    }
+    pub(crate) async fn update_resource_type_on(
+        &self,
+        tx: &mut bilibi_database::MutationTransaction<'_>,
+        scope: &Scope,
+        company: i64,
+        id: i64,
+        update: &ResourceTypeUpdate,
+    ) -> Result<ResourceType> {
+        bilibi_company::authorize_work_target(tx.sql(), scope, company, contributions::MANAGE)
+            .await?;
+        bilibi_company::require_writable(tx.sql(), scope, company, true).await?;
+        resources::update_type(tx, scope, company, id, update).await
+    }
+    pub(crate) async fn retire_resource_type_on(
+        &self,
+        tx: &mut bilibi_database::MutationTransaction<'_>,
+        scope: &Scope,
+        company: i64,
+        id: i64,
+    ) -> Result<ResourceType> {
+        bilibi_company::authorize_work_target(tx.sql(), scope, company, contributions::MANAGE)
+            .await?;
+        bilibi_company::require_writable(tx.sql(), scope, company, true).await?;
+        resources::retire_type(tx, scope, company, id).await
+    }
+    pub(crate) async fn create_resource_on(
+        &self,
+        tx: &mut bilibi_database::MutationTransaction<'_>,
+        scope: &Scope,
+        company: i64,
+        new: &NewResource,
+    ) -> Result<Resource> {
+        bilibi_company::authorize_work_target(tx.sql(), scope, company, contributions::MANAGE)
+            .await?;
+        bilibi_company::require_writable(tx.sql(), scope, company, true).await?;
+        resources::create(tx, scope, company, new).await
+    }
+    pub(crate) async fn update_resource_on(
+        &self,
+        tx: &mut bilibi_database::MutationTransaction<'_>,
+        scope: &Scope,
+        company: i64,
+        id: i64,
+        update: &ResourceUpdate,
+    ) -> Result<Resource> {
+        bilibi_company::authorize_work_target(tx.sql(), scope, company, contributions::MANAGE)
+            .await?;
+        bilibi_company::require_writable(tx.sql(), scope, company, true).await?;
+        resources::update(tx, scope, company, id, update).await
+    }
+    pub(crate) async fn retire_resource_on(
+        &self,
+        tx: &mut bilibi_database::MutationTransaction<'_>,
+        scope: &Scope,
+        company: i64,
+        id: i64,
+    ) -> Result<Resource> {
+        bilibi_company::authorize_work_target(tx.sql(), scope, company, contributions::MANAGE)
+            .await?;
+        bilibi_company::require_writable(tx.sql(), scope, company, true).await?;
+        resources::retire(tx, scope, company, id).await
+    }
+    pub(crate) async fn publish_formula_on(
+        &self,
+        tx: &mut bilibi_database::MutationTransaction<'_>,
+        scope: &Scope,
+        company: i64,
+        product: i64,
+        attrs: &Value,
+    ) -> Result<FormulaRevision> {
+        bilibi_company::authorize_work_target(tx.sql(), scope, company, contributions::MANAGE)
+            .await?;
+        bilibi_company::require_writable(tx.sql(), scope, company, true).await?;
+        revisions::formula(tx, &self.inventory, scope, company, product, attrs).await
+    }
+    pub(crate) async fn publish_routing_on(
+        &self,
+        tx: &mut bilibi_database::MutationTransaction<'_>,
+        scope: &Scope,
+        company: i64,
+        product: i64,
+        attrs: &Value,
+    ) -> Result<RoutingRevision> {
+        bilibi_company::authorize_work_target(tx.sql(), scope, company, contributions::MANAGE)
+            .await?;
+        bilibi_company::require_writable(tx.sql(), scope, company, true).await?;
+        revisions::routing(tx, &self.inventory, scope, company, product, attrs).await
+    }
+
     async fn select_revisions_authorized(
         &self,
         client: &(impl tokio_postgres::GenericClient + Sync),
@@ -535,20 +724,25 @@ impl ProductDefinition {
 
 inventory::submit! { Module {
     id: "factory/product_definition", layer: Layer::Domains,
-    dependencies: &["base/authz","base/database","base/menu","base/module_registry","base/tenancy","base/ui","core/company","core/product","factory/inventory"],
+    dependencies: &["base/agent_api","base/authz","base/database","base/menu","base/module_registry","base/tenancy","base/ui","core/company","core/product","factory/inventory"],
     migrations: &[
         ("factory-product-definition-001-definitions",include_str!("../migrations/001-definitions.sql")),
         ("factory-product-definition-002-core-products",include_str!("../migrations/002-core-products.sql")),
     ],
     services: &[
-        Service { id:SERVICE, factory: |services| Ok(Arc::new(ProductDefinition {
-            mutations:services.get("base/database.mutations")?,
-            inventory:services.get(bilibi_factory_inventory::SERVICE)?,
-            products:services.get(bilibi_product::SERVICE)?,
-        })) },
+        Service { id:SERVICE, factory: |services| {
+            let owner = Arc::new(ProductDefinition {
+                mutations:services.get("base/database.mutations")?,
+                inventory:services.get(bilibi_factory_inventory::SERVICE)?,
+                products:services.get(bilibi_product::SERVICE)?,
+            });
+            agent_operations::bind(owner.clone())?;
+            Ok(owner)
+        } },
         Service { id:PAGES, factory: |services| Ok(Arc::new(bilibi_ui::page::PageService::<bilibi_tenancy::Scope, bilibi_database::Error>(Arc::new(web::Pages {
             definitions:services.get(SERVICE)?,
             inventory:services.get(bilibi_factory_inventory::SERVICE)?,
+            contracts:services.get(bilibi_agent_api::page::SERVICE)?,
         })))) },
     ],
 } }

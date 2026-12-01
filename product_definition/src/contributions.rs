@@ -56,11 +56,21 @@ inventory::submit! { Contribution::new(EMBEDS,"factory/product_definition.produc
     service:crate::PAGES, operation:"product-panel", access:Access::Capability(VIEW),
 }) }
 
-// ADR 01 gap, listed so it stays visible: these pages still write through
-// the Product Definition facade rather than an operation contract.
+// Every write on Product Definition pages goes through its shared operation contract.
 inventory::submit! { Contribution::new(bilibi_module_registry::contributions::PAGE_WRITES,crate::PAGES,Provenance {
     module:"factory/product_definition",source:file!(),line:line!(),
 }, &bilibi_module_registry::contributions::PageWrites {
-    service:crate::PAGES,contracts:&[],
-    pending:bilibi_module_registry::contributions::Pending::Every {reason:"Resource types, resources, products and formula and routing publication write through the Product Definition facade; no contract yet."},
+    service:crate::PAGES,
+    contracts:&[
+        ("create_definition", "factory.product_definition.definition.create"),
+        ("publish_formula", "factory.product_definition.formula.publish"),
+        ("publish_routing", "factory.product_definition.routing.publish"),
+        ("save_type", "factory.product_definition.resource_type.create"),
+        ("save_type", "factory.product_definition.resource_type.update"),
+        ("retire_type", "factory.product_definition.resource_type.retire"),
+        ("save_resource", "factory.product_definition.resource.create"),
+        ("save_resource", "factory.product_definition.resource.update"),
+        ("retire_resource", "factory.product_definition.resource.retire"),
+    ],
+    pending:bilibi_module_registry::contributions::Pending::None,
 }) }

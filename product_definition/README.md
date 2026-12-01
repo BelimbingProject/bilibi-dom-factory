@@ -57,28 +57,17 @@ Every write rechecks `.manage` and the authorized writable company inside
   Routing inputs/outputs must be subsets of their respective formula item sets,
   and some operation must output the definition's item. It returns all three records.
 
-`process_config` accepts only `process_family` (string/null), `tolerances`,
-`output_roles` and `material_hold_rules` (object/null). Nested values remain
-company data. Quantities become decimal strings. Resource properties use the
-same definitions, normalization and validation as material properties.
+`process_config` accepts `process_family` (string/null), `properties` (object/null for company-defined physical and technical specifications with optional label, value, unit, and numeric min/max bounds where min cannot exceed max), `tolerances`, `output_roles`, and `material_hold_rules` (object/null). Nested values remain company data. Quantities become decimal strings. Resource properties use the same definitions, normalization and validation as material properties.
 
 ## Pages
 
-Two live pages, mirroring Bilimbi `ProductDefinition.Web.*Live`, each a
-`FlexTable` with the built-in column settings, drag reorder and compact rows
-(Bilimbi's lists have no sort, filter or pager, so these have none), and Factory's
-panel on the Core product page. The route guard needs
-`factory.product-definition.configuration.view` on every request and live event;
-every write-shaped event asks for `.manage` again and the facade asks once more. A
-view-only account sees the lists without controls. After a management grant is
-revoked, a refused write keeps its permission message visible while the panel
-reloads.
+Two live pages, mirroring Bilimbi `ProductDefinition.Web.*Live`, each a `FlexTable` with the built-in column settings, drag reorder and compact rows, and Factory's panel on the Core product page. The route guard needs `factory.product-definition.configuration.view` on every request and live event; every write-shaped event asks for `.manage` again and executes through its shared operation contract (`PageContracts`), which rechecks capabilities inside its transaction. A view-only account sees the lists without controls. After a management grant is revoked, a refused write keeps its permission message visible while the panel reloads.
 
 | Route | Page | Writes (flash) |
 | --- | --- | --- |
-| `/factory/resource-types` | Resource types (no menu item; the Resources page links to it) | New, Edit (code, name, property definitions as JSON), Retire behind a confirmation. "Resource type saved." / "Resource type retired." |
-| `/factory/resources` | Resources (menu: Factory → Resources) | New, Edit (type fixed), Retire behind a confirmation. "Resource saved." / "Resource retired." |
-| `/products/{id}` | **Factory** panel on the Core product page (no Factory menu item or list) | For a product with no definition, choose the output item and create it; then publish a formula or routing version from JSON. "Product definition created." / "Formula revision published." / "Routing revision published." |
+| `/factory/resource-types` | Resource types (no menu item; the Resources page links to it) | New, Edit, Retire behind `ConfirmDialog` through `resource_type.*` contracts. "Resource type saved." / "Resource type retired." |
+| `/factory/resources` | Resources (menu: Production → Resources) | New, Edit (type fixed), Retire behind `ConfirmDialog` through `resource.*` contracts. "Resource saved." / "Resource retired." |
+| `/products/{id}` | **Factory** panel on the Core product page (no Factory menu item or list) | For a product with no definition, choose the output item via `Combobox` (`definition.create`); then use the guided visual Formula & BOM Properties editor (`formula.publish`) and Routing Steps & Resources editor (`routing.publish`) with repeating row forms, `Combobox`/`MultiSelect` pickers, `Fold`, `ErrorSummary`, live compatibility guidance, and "Draft next" cloning from any revision. "Product definition created." / "Formula revision published." / "Routing revision published." |
 
 The panel is a Module Registry `Embed` in slot `record.product` for
 `EmbedContext::Record { kind: "core/product" }`. The host passes the product's
@@ -87,12 +76,17 @@ rechecks access on every event.
 
 Differences from Bilimbi, all deliberate: retire asks through the Platform's
 `ConfirmDialog` rather than `data-confirm`; the inline error is the Platform's
-alert; a form's JSON that does not decode is shown as "Property definitions is
-invalid" / "Properties is invalid" (Bilimbi hands the raw text to a changeset),
-and for revisions it reaches the facade as text so it answers "Invalid lines" /
-"Invalid operations" as in Bilimbi. The output item choices come from Inventory's
+alert; on the resource-type and resource pages, a form's JSON that does not
+decode is shown as "Property definitions is invalid" / "Properties is invalid"
+(Bilimbi hands the raw text to a changeset), while formula and routing revisions
+use the guided structured editors above and submit validated payloads through
+their shared operation contracts. The output item choices come from Inventory's
 `list_items` (at most 500, as Bilimbi). An account with no company sees
 "Company not found" (Bilimbi's nil `company_id`).
+
+## Operation contracts
+
+`factory/product_definition` contributes full read and reviewed safe-write contracts under `factory.product_definition.` (`definition.list/get/create`, `formula.list/get/publish`, `routing.list/get/publish`, `resource_type.list/get/create/update/retire`, `resource.list/get/create/update/retire`) plus the `factory.product_definition` guide. Every Product Definition page write calls its shared contract through `PageContracts` with `Pending::None`.
 
 ## Inventory and history
 
@@ -113,7 +107,8 @@ facade-validated references, not SQL dependencies on their tables. There is no
 cross-container dependency. Revisions have no edit/delete API, and PostgreSQL
 also refuses UPDATE, DELETE and TRUNCATE (stronger than the reference's
 facade-only immutability). Every saved row is audited with complete old/new data.
-There are no production seeds, agent operations, CSS or JavaScript.
+There are no production seeds, domain CSS or JavaScript. Reviewed agent
+operations are described under Operation contracts above.
 
 The pages are private (`src/web`); the crate exports only the facade and its
 service ID. Page proof: the container README's `product-definition-pages`.

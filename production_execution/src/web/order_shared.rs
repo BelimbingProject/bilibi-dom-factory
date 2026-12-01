@@ -1,0 +1,278 @@
+//! Shared helpers for the Production Orders list and detail pages:
+//! contract calls, status badges, Product lookups, and Platform UI shells.
+use super::shared as s;
+use crate::OrderStatus;
+use askama::Template;
+use bilibi_agent_api::{
+    page::{Call, PageContracts},
+    Error as ContractError,
+};
+use bilibi_database::{Db, Error as DbError, Result};
+use bilibi_datetime::{DisplayContext, Format, Precision};
+use bilibi_product::{ProductQuery, Products};
+use bilibi_tenancy::Scope;
+use bilibi_ui::{
+    Badge, BadgeKind, Choice, Combobox, ErrorSummary, Field, FlashMap, Html, InputKind, PageVariant,
+};
+use serde_json::Value;
+use std::{collections::HashMap, time::SystemTime};
+
+pub(super) fn refusal<T>(
+    outcome: std::result::Result<T, crate::Error>,
+) -> Result<std::result::Result<T, String>> {
+    match outcome {
+        Ok(value) => Ok(Ok(value)),
+        Err(
+            crate::Error::Access(DbError::Unauthorized)
+            | crate::Error::Inventory(bilibi_factory_inventory::Error::Access(DbError::Unauthorized))
+            | crate::Error::ProductDefinition(bilibi_factory_product_definition::Error::Access(
+                DbError::Unauthorized,
+            )),
+        ) => Err(DbError::Unauthorized),
+        Err(error) => Ok(Err(error.to_string())),
+    }
+}
+
+pub(super) async fn submit_contract(
+    contracts: &PageContracts,
+    db: &mut Db,
+    scope: &Scope,
+    credential: &str,
+    event: &str,
+    contract: &'static str,
+    input: &Value,
+) -> Result<std::result::Result<Value, String>> {
+    let call = Call {
+        scope,
+        credential,
+        service: crate::PAGES,
+        event,
+        contract,
+    };
+    match contracts.submit(db, &call, input.clone()).await {
+        Ok(value) => Ok(Ok(value)),
+        Err(ContractError::Backend(DbError::Unauthorized)) => Err(DbError::Unauthorized),
+        Err(ContractError::Backend(error @ DbError::StepUpRequired { .. })) => Err(error),
+        Err(ContractError::Forbidden) => Ok(Err("Access denied".into())),
+        Err(ContractError::InvalidInput(fields)) => {
+            let message = fields
+                .into_values()
+                .flatten()
+                .collect::<Vec<_>>()
+                .join("; ");
+            Ok(Err(if message.is_empty() {
+                "Invalid input".into()
+            } else {
+                message
+            }))
+        }
+        Err(error) => Ok(Err(error.to_string())),
+    }
+}
+
+pub(super) fn status_badge(status: OrderStatus) -> Result<Html> {
+    let kind = match status {
+        OrderStatus::Created => BadgeKind::Neutral,
+        OrderStatus::Released => BadgeKind::Plain,
+        OrderStatus::Started => BadgeKind::Warning,
+        OrderStatus::Ended => BadgeKind::Success,
+    };
+    s::render(Badge {
+        kind,
+        body: Html::text(status.label()),
+        ..Badge::default()
+    })
+}
+
+pub(super) fn render_instant(display: &DisplayContext, id: &str, at: SystemTime) -> Result<Html> {
+    let ts = jiff::Timestamp::try_from(at).map_err(|_| DbError::Invalid)?;
+    let r = display.render(ts, Format::DateTime, Precision::Minute);
+    s::render(s::InstantView {
+        id,
+        value: bilibi_ui::flex_table::Instant::new(
+            &r.iso,
+            &r.text,
+            &r.company,
+            &r.utc,
+            r.mode.as_str(),
+        ),
+    })
+}
+
+pub(super) fn instant_cell(display: &DisplayContext, at: SystemTime) -> Result<bilibi_ui::Cell> {
+    let ts = jiff::Timestamp::try_from(at).map_err(|_| DbError::Invalid)?;
+    let r = display.render(ts, Format::DateTime, Precision::Minute);
+    Ok(bilibi_ui::Cell::instant(
+        bilibi_ui::flex_table::Instant::new(&r.iso, &r.text, &r.company, &r.utc, r.mode.as_str()),
+    ))
+}
+
+/// Loads Core product `(code, name)` keyed by product ID; returns an empty map
+/// if the viewer does not hold `products.view` so floor viewers never fail.
+pub(super) async fn load_product_names(
+    db: &Db,
+    products: &Products,
+    scope: &Scope,
+) -> Result<HashMap<i64, (String, String)>> {
+    let client = db.get().await?;
+    let query = ProductQuery {
+        search: "",
+        status: "",
+        category: "",
+        limit: 500,
+        offset: 0,
+    };
+    match products.list(&**client, scope, &query).await {
+        Ok((list, _)) => Ok(list.into_iter().map(|p| (p.id, (p.code, p.name))).collect()),
+        Err(DbError::Forbidden) => Ok(HashMap::new()),
+        Err(error) => Err(error),
+    }
+}
+
+pub(super) fn product_label(names: &HashMap<i64, (String, String)>, product_id: i64) -> String {
+    match names.get(&product_id) {
+        Some((code, name)) => format!("{code} · {name}"),
+        None => format!("Product #{product_id}"),
+    }
+}
+
+pub(super) fn push_error(
+    summary: &mut ErrorSummary,
+    errors: &mut HashMap<String, Vec<String>>,
+    target: &str,
+    message: impl Into<String>,
+) {
+    let message = message.into();
+    summary.push(target, &message);
+    errors.entry(target.to_owned()).or_default().push(message);
+}
+
+pub(super) fn errors_for(errors: &HashMap<String, Vec<String>>, target: &str) -> Vec<String> {
+    errors.get(target).cloned().unwrap_or_default()
+}
+
+pub(super) fn grid_field(id: String, name: String, label: &str, value: &str) -> Field {
+    let mut field = Field::named(name).id(id).label(label).value(value);
+    field.wrapper_class = String::new();
+    field
+}
+
+pub(super) fn grid_combobox(
+    id: String,
+    name: String,
+    label: &str,
+    value: &str,
+    placeholder: &str,
+    options: Vec<Choice>,
+) -> Combobox {
+    let mut combo = Combobox::new(id, name)
+        .label(label)
+        .value(value)
+        .placeholder(placeholder)
+        .options(options);
+    combo.wrapper_class = String::new();
+    combo
+}
+
+pub(super) fn icon_action(
+    id: &str,
+    icon: &str,
+    label: &str,
+    event: &str,
+    name: &str,
+    value: &str,
+) -> Result<Html> {
+    let mut btn = bilibi_ui::IconButton::new(icon, label);
+    btn.id = id;
+    btn.title = label;
+    btn.event = event;
+    btn.name = name;
+    btn.value = value;
+    s::render(btn)
+}
+
+pub(super) fn hidden_row(form: &str, dom_id: &str, index: usize) -> Result<Html> {
+    s::render(
+        Field::in_form(form, "row")
+            .id(format!("{dom_id}-row"))
+            .kind(InputKind::Hidden)
+            .value(index.to_string()),
+    )
+}
+
+#[derive(Template)]
+#[template(
+    source = r#"{%- import "components.html" as ui -%}{%- import "feedback.html" as feedback -%}{% call feedback::flash_group(messages=flash) %}{% endcall %}{% call ui::page(id=id, variant=variant) %}{{ back|safe }}{% call ui::header(subtitle=subtitle, title_actions=title_actions, actions=actions) %}{{ title|safe }}{% endcall %}{{ body|safe }}{{ dialog|safe }}{% endcall %}"#,
+    ext = "html"
+)]
+pub(super) struct PageShell<'a> {
+    pub(super) flash: FlashMap<'a>,
+    pub(super) id: &'a str,
+    pub(super) variant: PageVariant,
+    pub(super) back: Html,
+    pub(super) title: Html,
+    pub(super) subtitle: &'a str,
+    pub(super) title_actions: Html,
+    pub(super) actions: Html,
+    pub(super) body: Html,
+    pub(super) dialog: Html,
+}
+
+#[derive(Template)]
+#[template(
+    source = r#"<div class="space-y-4">{% for part in parts %}{{ part|safe }}{% endfor %}</div>"#,
+    ext = "html"
+)]
+pub(super) struct Stack {
+    pub(super) parts: Vec<Html>,
+}
+
+#[derive(Template)]
+#[template(
+    source = r#"<div class="grid grid-cols-1 gap-3 sm:grid-cols-2">{% for part in parts %}{{ part|safe }}{% endfor %}</div>"#,
+    ext = "html"
+)]
+pub(super) struct Grid2 {
+    pub(super) parts: Vec<Html>,
+}
+
+#[derive(Template)]
+#[template(
+    source = r#"<div class="grid grid-cols-1 gap-3 sm:grid-cols-3">{% for part in parts %}{{ part|safe }}{% endfor %}</div>"#,
+    ext = "html"
+)]
+pub(super) struct Grid3 {
+    pub(super) parts: Vec<Html>,
+}
+
+#[derive(Template)]
+#[template(
+    source = r#"<div class="rounded-md border border-line bg-surface-sunken p-3 space-y-3"><div class="flex items-center justify-between gap-2"><span class="text-xs font-semibold text-muted">{{ heading }}</span><div class="flex items-center gap-1">{{ actions|safe }}</div></div>{{ body|safe }}</div>"#,
+    ext = "html"
+)]
+pub(super) struct RowBox<'a> {
+    pub(super) heading: &'a str,
+    pub(super) actions: Html,
+    pub(super) body: Html,
+}
+
+#[derive(Template)]
+#[template(
+    source = r#"<div class="flex flex-wrap items-center gap-2">{{ body|safe }}</div>"#,
+    ext = "html"
+)]
+pub(super) struct ButtonRow {
+    pub(super) body: Html,
+}
+
+#[derive(Template)]
+#[template(
+    source = r#"<div class="space-y-2"><div class="flex items-center justify-between gap-2"><div><h3 class="text-sm font-semibold text-ink">{{ title }}</h3>{% if !hint.is_empty() %}<p class="text-xs text-muted">{{ hint }}</p>{% endif %}</div>{{ action|safe }}</div>{{ body|safe }}</div>"#,
+    ext = "html"
+)]
+pub(super) struct SubSection<'a> {
+    pub(super) title: &'a str,
+    pub(super) hint: &'a str,
+    pub(super) action: Html,
+    pub(super) body: Html,
+}

@@ -1,14 +1,16 @@
-//! Product Definition's pages (Bilimbi `ProductDefinition.Web.*Live`): resource
-//! types and resources, plus Factory's panel on the Core product page for the
-//! product's formulas & routings. Each is a live screen over the facade; the route guard checks the view capability on every request and live
-//! event, each write-shaped event asks for manage again, and the facade asks a
-//! last time inside its transaction.
+//! Product Definition's pages: resource types, resources, and Factory's
+//! panel on the Core product page with the guided Formula & Routing editor.
+//! Every write goes through its shared operation contract (`PageContracts`).
+mod formula_editor;
 mod panel;
+mod process_config;
 mod resources;
+mod routing_editor;
 mod shared;
 mod types;
 
 use crate::ProductDefinition;
+use bilibi_agent_api::page::PageContracts;
 use bilibi_database::{Error, Result};
 use bilibi_factory_inventory::Inventory;
 use bilibi_tenancy::Scope;
@@ -23,6 +25,7 @@ use std::sync::Arc;
 pub(crate) struct Pages {
     pub(crate) definitions: Arc<ProductDefinition>,
     pub(crate) inventory: Arc<Inventory>,
+    pub(crate) contracts: Arc<PageContracts>,
 }
 
 enum Screen {
@@ -62,12 +65,13 @@ impl Screen {
         &mut self,
         db: &mut bilibi_database::Db,
         scope: &Scope,
+        credential: &str,
         payload: &serde_json::Value,
     ) -> Result<()> {
         match self {
-            Self::Types(screen) => screen.event(db, scope, payload).await,
-            Self::Resources(screen) => screen.event(db, scope, payload).await,
-            Self::Product(screen) => screen.event(db, scope, payload).await,
+            Self::Types(screen) => screen.event(db, scope, credential, payload).await,
+            Self::Resources(screen) => screen.event(db, scope, credential, payload).await,
+            Self::Product(screen) => screen.event(db, scope, credential, payload).await,
         }
     }
 
@@ -122,7 +126,9 @@ impl LiveState<Scope, Error> for Live {
                     self.0.refresh(request.db, request.scope).await?
                 }
                 LiveInput::Event(payload) => {
-                    self.0.event(request.db, request.scope, payload).await?
+                    self.0
+                        .event(request.db, request.scope, request.credential, payload)
+                        .await?
                 }
             }
             Ok(LiveBody {

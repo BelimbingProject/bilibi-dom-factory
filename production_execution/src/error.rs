@@ -8,6 +8,10 @@ pub enum Error {
     Capture(&'static str),
     #[error("Order not found")]
     OrderNotFound,
+    #[error("Invalid order status transition")]
+    InvalidOrderTransition,
+    #[error("Order is ended")]
+    OrderEnded,
     #[error("Execution not found")]
     ExecutionNotFound,
     #[error("Import not authorized")]

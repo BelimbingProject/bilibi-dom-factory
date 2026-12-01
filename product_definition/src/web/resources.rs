@@ -2,13 +2,13 @@
 //! `ProductDefinition.Web.ResourcesLive`.
 use super::shared::{self as s, Notice, PageView, Result};
 use super::Pages;
-use crate::{contributions::MANAGE, NewResource, Resource, ResourceType, ResourceUpdate};
+use crate::{contributions::MANAGE, Resource, ResourceType};
 use bilibi_database::Db;
 use bilibi_tenancy::Scope;
 use bilibi_ui::{
     Button, ButtonVariant, Choice, ConfirmDialog, Field, FlexRow, Html, InputKind, ListColumns,
 };
-use serde_json::{Map, Value};
+use serde_json::{json, Map, Value};
 
 const DENIED: &str = "You do not have permission to manage resources.";
 const FORM: &str = "resource";
@@ -101,6 +101,7 @@ impl Resources {
         &mut self,
         db: &mut Db,
         scope: &Scope,
+        credential: &str,
         payload: &Value,
     ) -> Result<()> {
         self.notice.begin();
@@ -120,7 +121,7 @@ impl Resources {
                 self.pending_retire = None;
                 return Ok(());
             }
-            "new" | "edit" | "save_resource" | "request_retire" | "retire" => {}
+            "new" | "edit" | "save_resource" | "request_retire" | "retire_resource" => {}
             _ => return Err(bilibi_database::Error::Invalid),
         }
         if !s::can(db, scope, MANAGE).await? {
@@ -136,14 +137,14 @@ impl Resources {
                 self.notice.error = None;
             }
             "edit" => self.edit(db, scope, company, payload).await?,
-            "save_resource" => self.save(db, scope, company, payload).await?,
+            "save_resource" => self.save(db, scope, credential, company, payload).await?,
             "request_retire" => match s::id(payload) {
                 Some(id) if self.resources.iter().any(|r| r.id == id && !r.retired) => {
                     self.pending_retire = Some(id);
                 }
                 _ => self.notice.fail("Resource not found"),
             },
-            _ => self.retire(db, scope, company).await?,
+            _ => self.retire(db, scope, credential, company).await?,
         }
         self.load(db, scope).await
     }
@@ -184,6 +185,7 @@ impl Resources {
         &mut self,
         db: &mut bilibi_database::Db,
         scope: &Scope,
+        credential: &str,
         company: Option<i64>,
         payload: &Value,
     ) -> Result<()> {
@@ -199,41 +201,56 @@ impl Resources {
             self.notice.fail("Company not found");
             return Ok(());
         };
-        // Bilimbi hands undecodable text to the facade, which refuses it as
-        // an invalid property map; so does a value that is not an object.
         let properties: Option<Map<String, Value>> = serde_json::from_str(&draft.properties).ok();
         let Some(properties) = properties else {
             self.draft = draft;
             self.notice.fail("Properties is invalid");
             return Ok(());
         };
-        let facade = &self.pages.definitions;
-        let done = match self.editing {
+        let (contract, input) = match self.editing {
             Some(Editing::New) => match draft.resource_type_id.trim().parse::<i64>() {
-                Ok(resource_type_id) => {
-                    let new = NewResource {
-                        code: draft.code.clone(),
-                        name: draft.name.clone(),
-                        resource_type_id,
-                        properties,
-                    };
-                    facade.create_resource(db, scope, company, &new).await
+                Ok(resource_type_id) if resource_type_id > 0 => (
+                    "factory.product_definition.resource.create",
+                    json!({
+                        "company_id": company,
+                        "code": draft.code,
+                        "name": draft.name,
+                        "resource_type_id": resource_type_id,
+                        "properties": properties,
+                    }),
+                ),
+                _ => {
+                    self.draft = draft;
+                    self.notice.fail("Resource type not found");
+                    return Ok(());
                 }
-                Err(_) => Err(crate::Error::ResourceTypeNotFound),
             },
-            Some(Editing::Resource(id)) => {
-                let update = ResourceUpdate {
-                    code: Some(draft.code.clone()),
-                    name: Some(draft.name.clone()),
-                    properties: Some(properties),
-                };
-                facade
-                    .update_resource(db, scope, company, id, &update)
-                    .await
+            Some(Editing::Resource(id)) => (
+                "factory.product_definition.resource.update",
+                json!({
+                    "company_id": company,
+                    "resource_id": id,
+                    "code": draft.code,
+                    "name": draft.name,
+                    "properties": properties,
+                }),
+            ),
+            None => {
+                self.notice.fail("Resource not found");
+                return Ok(());
             }
-            None => Err(crate::Error::ResourceNotFound),
         };
-        match s::refusal(done)? {
+        match s::submit_contract(
+            &self.pages.contracts,
+            db,
+            scope,
+            credential,
+            "save_resource",
+            contract,
+            &input,
+        )
+        .await?
+        {
             Ok(_) => {
                 self.editing = None;
                 self.notice.error = None;
@@ -251,18 +268,24 @@ impl Resources {
         &mut self,
         db: &mut bilibi_database::Db,
         scope: &Scope,
+        credential: &str,
         company: Option<i64>,
     ) -> Result<()> {
         let (Some(company), Some(id)) = (company, self.pending_retire.take()) else {
             self.notice.fail("Resource not found");
             return Ok(());
         };
-        let done = self
-            .pages
-            .definitions
-            .retire_resource(db, scope, company, id)
-            .await;
-        match s::refusal(done)? {
+        match s::submit_contract(
+            &self.pages.contracts,
+            db,
+            scope,
+            credential,
+            "retire_resource",
+            "factory.product_definition.resource.retire",
+            &json!({"company_id": company, "resource_id": id}),
+        )
+        .await?
+        {
             Ok(_) => self.notice.success("Resource retired."),
             Err(message) => self.notice.fail(message),
         }
@@ -417,7 +440,7 @@ impl Resources {
                     "A retired resource cannot be edited, and no routing can allow it afterwards.",
                 confirm: "Retire",
                 working: "Retiring…",
-                confirm_event: "retire",
+                confirm_event: "retire_resource",
                 cancel_event: "cancel_retire",
             })?,
             None => Html::EMPTY,

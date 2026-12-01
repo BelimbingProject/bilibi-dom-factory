@@ -1,14 +1,19 @@
 //! Private persistence for orders, executions and hold overrides. Every
 //! statement carries tenant and company predicates.
 use crate::{
-    model::{Approver, Execution, HoldOverride, Order, OrderKind, Source},
+    model::{
+        Approver, Execution, HoldOverride, Order, OrderKind, OrderListFilter, OrderPage,
+        OrderStatus, Source,
+    },
     Error, Result,
 };
+use bilibi_database::{Change, MutationTransaction};
 use bilibi_tenancy::Scope;
 use tokio_postgres::{GenericClient, Row};
 
 const ORDER_COLUMNS: &str =
-    "id,company_id,code,kind,product_id,formula_version,routing_version,demand_ref";
+    "id,company_id,code,kind,status,version,product_id,formula_version,routing_version,demand_ref,released_at,started_at,ended_at";
+const ORDER_AUDIT_PROJECTION: &str = "(to_jsonb(factory_production_orders) - 'traveller') || jsonb_build_object('traveller', jsonb_build_object('line_count', jsonb_array_length(traveller->'operations'), 'fingerprint', encode(sha256(convert_to(traveller::text,'UTF8')),'hex')))";
 pub(crate) const EXECUTION_COLUMNS: &str = "id,company_id,order_id,request_id,request_fingerprint,source,operation_code,resource_id,operator_type,operator_id,started_at,completed_at,inputs,outputs,variance,evidence,inventory_transaction_id,formula_version,routing_version";
 
 fn source(name: &str) -> Result<Source> {
@@ -25,10 +30,15 @@ fn order(row: &Row) -> Result<Order> {
         company_id: row.get("company_id"),
         code: row.get("code"),
         kind: OrderKind::parse(row.get("kind")).ok_or(bilibi_database::Error::Invalid)?,
+        status: OrderStatus::parse(row.get("status")).ok_or(bilibi_database::Error::Invalid)?,
+        version: row.get("version"),
         product_id: row.get("product_id"),
         formula_version: row.get("formula_version"),
         routing_version: row.get("routing_version"),
         demand_ref: row.get("demand_ref"),
+        released_at: row.get("released_at"),
+        started_at: row.get("started_at"),
+        ended_at: row.get("ended_at"),
     })
 }
 
@@ -128,6 +138,133 @@ pub(crate) async fn list_orders(
         .iter()
         .map(order)
         .collect()
+}
+
+pub(crate) async fn list_orders_filtered(
+    client: &(impl GenericClient + Sync),
+    scope: &Scope,
+    company: i64,
+    filter: &OrderListFilter,
+    limit: i64,
+) -> Result<OrderPage> {
+    let status = filter.status.map(OrderStatus::name);
+    let kind = filter.kind.map(OrderKind::name);
+    let search = filter
+        .search
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(|s| {
+            format!(
+                "%{}%",
+                s.replace('\\', "\\\\")
+                    .replace('%', "\\%")
+                    .replace('_', "\\_")
+            )
+        });
+    let offset = filter.offset.max(0);
+    let total: i64 = client
+        .query_one(
+            "SELECT count(*) FROM factory_production_orders
+             WHERE tenant_id=$1 AND company_id=$2
+               AND ($3::text IS NULL OR status=$3)
+               AND ($4::text IS NULL OR kind=$4)
+               AND ($5::text IS NULL OR code ILIKE $5 ESCAPE '\\' OR COALESCE(demand_ref,'') ILIKE $5 ESCAPE '\\')",
+            &[&scope.tenant(), &company, &status, &kind, &search],
+        )
+        .await?
+        .get(0);
+    let sql = format!(
+        "SELECT {ORDER_COLUMNS} FROM factory_production_orders
+         WHERE tenant_id=$1 AND company_id=$2
+           AND ($3::text IS NULL OR status=$3)
+           AND ($4::text IS NULL OR kind=$4)
+           AND ($5::text IS NULL OR code ILIKE $5 ESCAPE '\\' OR COALESCE(demand_ref,'') ILIKE $5 ESCAPE '\\')
+         ORDER BY id DESC LIMIT $6 OFFSET $7"
+    );
+    let orders = client
+        .query(
+            &sql,
+            &[
+                &scope.tenant(),
+                &company,
+                &status,
+                &kind,
+                &search,
+                &limit,
+                &offset,
+            ],
+        )
+        .await?
+        .iter()
+        .map(order)
+        .collect::<Result<Vec<_>>>()?;
+    Ok(OrderPage { orders, total })
+}
+
+pub(crate) async fn transition_order(
+    tx: &mut MutationTransaction<'_>,
+    scope: &Scope,
+    company: i64,
+    order_id: i64,
+    expected_from: OrderStatus,
+    target: OrderStatus,
+    expected_version: Option<i32>,
+) -> Result<Order> {
+    let lock_sql = format!(
+        "SELECT status, version, {ORDER_AUDIT_PROJECTION} AS old_row
+         FROM factory_production_orders
+         WHERE tenant_id=$1 AND company_id=$2 AND id=$3
+         FOR UPDATE"
+    );
+    let row = tx
+        .sql()
+        .query_opt(&lock_sql, &[&scope.tenant(), &company, &order_id])
+        .await?
+        .ok_or(Error::OrderNotFound)?;
+    let current = OrderStatus::parse(row.get("status")).ok_or(bilibi_database::Error::Invalid)?;
+    let version: i32 = row.get("version");
+    if let Some(expected) = expected_version {
+        if version != expected {
+            return Err(bilibi_database::Error::Conflict.into());
+        }
+    }
+    if current != expected_from {
+        return Err(Error::InvalidOrderTransition);
+    }
+    let old_row: serde_json::Value = row.get("old_row");
+    let timestamp_col = match target {
+        OrderStatus::Released => "released_at = now()",
+        OrderStatus::Started => "started_at = now()",
+        OrderStatus::Ended => "ended_at = now()",
+        OrderStatus::Created => return Err(Error::InvalidOrderTransition),
+    };
+    let update_sql = format!(
+        "UPDATE factory_production_orders
+         SET status=$4, version=version+1, {timestamp_col}, updated_at=now()
+         WHERE tenant_id=$1 AND company_id=$2 AND id=$3
+         RETURNING {ORDER_AUDIT_PROJECTION} AS saved"
+    );
+    let tenant = scope.tenant();
+    let target_name = target.name();
+    tx.mutate(move |sql| {
+        Box::pin(async move {
+            let updated = sql
+                .query_one(&update_sql, &[&tenant, &company, &order_id, &target_name])
+                .await?;
+            Ok((
+                (),
+                vec![Change {
+                    kind: "factory_production_orders".into(),
+                    id: order_id,
+                    old: old_row,
+                    new: updated.get("saved"),
+                }],
+            ))
+        })
+    })
+    .await?;
+    get_order(tx.sql(), scope, company, order_id).await
 }
 
 pub(crate) async fn get_execution(

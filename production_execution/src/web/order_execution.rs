@@ -1,0 +1,560 @@
+//! State, draft events, and validation for the Record Operation Execution modal.
+//! Submits through `PageContracts` -> `factory.production_execution.operation.complete`.
+use super::{order_shared::push_error, shared as s, time};
+use bilibi_database::Result;
+use bilibi_datetime::DisplayContext;
+use bilibi_factory_inventory::{Location, Material};
+use bilibi_factory_product_definition::SelectedRevisions;
+use bilibi_ui::ErrorSummary;
+use rust_decimal::Decimal;
+use serde_json::{json, Map, Value};
+use std::{collections::HashMap, str::FromStr};
+
+#[derive(Clone, Debug, Default)]
+pub(super) struct StockLineDraft {
+    pub(super) item_id: String,
+    pub(super) location_id: String,
+    pub(super) quantity: String,
+    pub(super) observation: String,
+    pub(super) identity_id: String,
+    pub(super) output_role: String,
+    pub(super) new_identity_kind: String,
+    pub(super) new_identity_code: String,
+}
+
+#[derive(Clone, Debug, Default)]
+pub(super) struct ExecutionDraft {
+    pub(super) open: bool,
+    pub(super) request_id: String,
+    pub(super) operation_code: String,
+    pub(super) resource_id: String,
+    pub(super) started_at: String,
+    pub(super) completed_at: String,
+    pub(super) evidence: String,
+    pub(super) inputs: Vec<StockLineDraft>,
+    pub(super) outputs: Vec<StockLineDraft>,
+    pub(super) variance_evidence: String,
+    pub(super) variance_basis: String,
+    pub(super) hold_override_reason: String,
+    pub(super) errors: HashMap<String, Vec<String>>,
+    pub(super) summary: ErrorSummary,
+}
+
+impl ExecutionDraft {
+    pub(super) fn open_fresh(
+        &mut self,
+        selected: Option<&SelectedRevisions>,
+        locations: &[Location],
+        materials: &[Material],
+        display: &DisplayContext,
+    ) {
+        self.open = true;
+        self.request_id = format!("exec:{}", jiff::Timestamp::now().as_nanosecond());
+        let now = jiff::Timestamp::now();
+        let completed = now.checked_sub(jiff::Span::new().minutes(1)).unwrap_or(now);
+        let started = now
+            .checked_sub(jiff::Span::new().minutes(6))
+            .unwrap_or(completed);
+        self.started_at = time::input(display, started).unwrap_or_default();
+        self.completed_at = time::input(display, completed).unwrap_or_default();
+        self.evidence.clear();
+        self.variance_evidence.clear();
+        self.variance_basis.clear();
+        self.hold_override_reason.clear();
+        self.clear_errors();
+        let default_loc = locations
+            .first()
+            .map(|l| l.id.to_string())
+            .unwrap_or_default();
+        if let Some(sel) = selected {
+            if let Some(first_op) = sel.routing.operations.first() {
+                self.operation_code = first_op.code.clone();
+                self.seed_for_operation(sel, &first_op.code, &default_loc, materials);
+                return;
+            }
+        }
+        self.operation_code.clear();
+        self.resource_id.clear();
+        self.inputs.clear();
+        self.outputs.clear();
+    }
+
+    pub(super) fn clear_errors(&mut self) {
+        self.errors.clear();
+        self.summary = ErrorSummary::new("exec-error-summary");
+    }
+
+    fn seed_for_operation(
+        &mut self,
+        selected: &SelectedRevisions,
+        op_code: &str,
+        default_loc: &str,
+        materials: &[Material],
+    ) {
+        self.clear_errors();
+        let Some(op) = selected
+            .routing
+            .operations
+            .iter()
+            .find(|o| o.code == op_code)
+        else {
+            return;
+        };
+        let native_unit_id = |item_id: i64| -> Option<i64> {
+            materials
+                .iter()
+                .find(|m| m.item_id == item_id)
+                .map(|m| m.native_unit.id)
+        };
+        self.resource_id = op
+            .allowed_resource_ids
+            .first()
+            .map(i64::to_string)
+            .unwrap_or_default();
+        self.inputs = op
+            .inputs
+            .iter()
+            .map(|item_id| {
+                let native = native_unit_id(*item_id);
+                let qty = selected
+                    .formula
+                    .lines
+                    .iter()
+                    .find(|l| l.role == "input" && l.item_id == *item_id)
+                    .filter(|l| native == Some(l.unit_id))
+                    .map(|l| l.quantity.clone())
+                    .unwrap_or_default();
+                StockLineDraft {
+                    item_id: item_id.to_string(),
+                    location_id: default_loc.to_owned(),
+                    quantity: qty,
+                    observation: "measured".into(),
+                    ..StockLineDraft::default()
+                }
+            })
+            .collect();
+        self.outputs = op
+            .outputs
+            .iter()
+            .map(|item_id| {
+                let native = native_unit_id(*item_id);
+                let formula_line = selected
+                    .formula
+                    .lines
+                    .iter()
+                    .find(|l| l.role == "output" && l.item_id == *item_id);
+                StockLineDraft {
+                    item_id: item_id.to_string(),
+                    location_id: default_loc.to_owned(),
+                    quantity: formula_line
+                        .filter(|l| native == Some(l.unit_id))
+                        .map(|l| l.quantity.clone())
+                        .unwrap_or_default(),
+                    observation: "measured".into(),
+                    output_role: formula_line
+                        .and_then(|l| l.output_role.clone())
+                        .unwrap_or_default(),
+                    ..StockLineDraft::default()
+                }
+            })
+            .collect();
+    }
+
+    pub(super) fn handle_event(
+        &mut self,
+        kind: &str,
+        payload: &Value,
+        selected: Option<&SelectedRevisions>,
+        locations: &[Location],
+        materials: &[Material],
+    ) -> Result<bool> {
+        let default_loc = locations
+            .first()
+            .map(|l| l.id.to_string())
+            .unwrap_or_default();
+        match kind {
+            "close_execution" => {
+                self.open = false;
+                self.clear_errors();
+            }
+            "exec_change_head" => {
+                let posted = s::form(payload, "exec")?;
+                let prev_op = self.operation_code.clone();
+                if let Some(v) = posted.get("operation_code") {
+                    self.operation_code = v.clone();
+                }
+                if let Some(v) = posted.get("resource_id") {
+                    self.resource_id = v.clone();
+                }
+                if let Some(v) = posted.get("started_at") {
+                    self.started_at = v.clone();
+                }
+                if let Some(v) = posted.get("completed_at") {
+                    self.completed_at = v.clone();
+                }
+                if let Some(v) = posted.get("evidence") {
+                    self.evidence = v.clone();
+                }
+                if self.operation_code != prev_op {
+                    if let Some(sel) = selected {
+                        let code = self.operation_code.clone();
+                        self.seed_for_operation(sel, &code, &default_loc, materials);
+                    }
+                }
+            }
+            "exec_add_input" => {
+                self.inputs.push(StockLineDraft {
+                    location_id: default_loc,
+                    observation: "measured".into(),
+                    ..StockLineDraft::default()
+                });
+            }
+            "exec_remove_input" => {
+                if let Ok(idx) = s::text(payload, "row").parse::<usize>() {
+                    if idx < self.inputs.len() {
+                        self.inputs.remove(idx);
+                        self.clear_errors();
+                    }
+                }
+            }
+            "exec_change_input" => {
+                let posted = s::form(payload, "ein")?;
+                if let Some(idx) = posted.get("row").and_then(|v| v.parse::<usize>().ok()) {
+                    if let Some(line) = self.inputs.get_mut(idx) {
+                        line.item_id = s::get(&posted, "item_id").into();
+                        line.location_id = s::get(&posted, "location_id").into();
+                        line.quantity = s::get(&posted, "quantity").into();
+                        line.observation = s::get(&posted, "observation").into();
+                        line.identity_id = s::get(&posted, "identity_id").into();
+                    }
+                }
+            }
+            "exec_add_output" => {
+                self.outputs.push(StockLineDraft {
+                    location_id: default_loc,
+                    observation: "measured".into(),
+                    ..StockLineDraft::default()
+                });
+            }
+            "exec_remove_output" => {
+                if let Ok(idx) = s::text(payload, "row").parse::<usize>() {
+                    if idx < self.outputs.len() {
+                        self.outputs.remove(idx);
+                        self.clear_errors();
+                    }
+                }
+            }
+            "exec_change_output" => {
+                let posted = s::form(payload, "eout")?;
+                if let Some(idx) = posted.get("row").and_then(|v| v.parse::<usize>().ok()) {
+                    if let Some(line) = self.outputs.get_mut(idx) {
+                        line.item_id = s::get(&posted, "item_id").into();
+                        line.location_id = s::get(&posted, "location_id").into();
+                        line.quantity = s::get(&posted, "quantity").into();
+                        line.observation = s::get(&posted, "observation").into();
+                        line.output_role = s::get(&posted, "output_role").into();
+                        line.new_identity_kind = s::get(&posted, "new_identity_kind").into();
+                        line.new_identity_code = s::get(&posted, "new_identity_code").into();
+                    }
+                }
+            }
+            "exec_change_extra" => {
+                let posted = s::form(payload, "extra")?;
+                if let Some(v) = posted.get("variance_evidence") {
+                    self.variance_evidence = v.clone();
+                }
+                if let Some(v) = posted.get("variance_basis") {
+                    self.variance_basis = v.clone();
+                }
+                if let Some(v) = posted.get("hold_override_reason") {
+                    self.hold_override_reason = v.clone();
+                }
+            }
+            _ => return Ok(false),
+        }
+        Ok(true)
+    }
+
+    pub(super) fn build_input(
+        &mut self,
+        company_id: i64,
+        order_id: i64,
+        user_id: i64,
+        display: &DisplayContext,
+    ) -> Option<Value> {
+        self.clear_errors();
+        if self.operation_code.trim().is_empty() {
+            push_error(
+                &mut self.summary,
+                &mut self.errors,
+                "exec-operation-code",
+                "Choose a routing operation.",
+            );
+        }
+        let resource_id = self
+            .resource_id
+            .trim()
+            .parse::<i64>()
+            .ok()
+            .filter(|v| *v > 0);
+        if resource_id.is_none() {
+            push_error(
+                &mut self.summary,
+                &mut self.errors,
+                "exec-resource-id",
+                "Choose an allowed resource.",
+            );
+        }
+        let started = time::parse(display, self.started_at.trim());
+        if started.is_none() {
+            push_error(
+                &mut self.summary,
+                &mut self.errors,
+                "exec-started-at",
+                "Enter a valid start date and time.",
+            );
+        }
+        let completed = time::parse(display, self.completed_at.trim());
+        if completed.is_none() {
+            push_error(
+                &mut self.summary,
+                &mut self.errors,
+                "exec-completed-at",
+                "Enter a valid completion date and time.",
+            );
+        }
+        if let (Some(s_ts), Some(c_ts)) = (started, completed) {
+            if s_ts > c_ts {
+                push_error(
+                    &mut self.summary,
+                    &mut self.errors,
+                    "exec-completed-at",
+                    "Completion time cannot be earlier than start time.",
+                );
+            }
+        }
+        if self.evidence.trim().is_empty() {
+            push_error(
+                &mut self.summary,
+                &mut self.errors,
+                "exec-evidence",
+                "Evidence cannot be blank.",
+            );
+        }
+
+        let mut inputs = Vec::new();
+        for (idx, row) in self.inputs.iter().enumerate() {
+            if row.item_id.trim().is_empty() && row.quantity.trim().is_empty() {
+                continue;
+            }
+            let dom = format!("exec-in-{idx}");
+            let item = row.item_id.trim().parse::<i64>().ok().filter(|v| *v > 0);
+            if item.is_none() {
+                push_error(
+                    &mut self.summary,
+                    &mut self.errors,
+                    &format!("{dom}-item"),
+                    format!("Input {}: choose an item.", idx + 1),
+                );
+            }
+            let loc = row
+                .location_id
+                .trim()
+                .parse::<i64>()
+                .ok()
+                .filter(|v| *v > 0);
+            if loc.is_none() {
+                push_error(
+                    &mut self.summary,
+                    &mut self.errors,
+                    &format!("{dom}-loc"),
+                    format!("Input {}: choose a stock location.", idx + 1),
+                );
+            }
+            let qty = Decimal::from_str(row.quantity.trim())
+                .ok()
+                .filter(|d| *d > Decimal::ZERO);
+            if qty.is_none() {
+                push_error(
+                    &mut self.summary,
+                    &mut self.errors,
+                    &format!("{dom}-qty"),
+                    format!("Input {}: quantity must be greater than zero.", idx + 1),
+                );
+            }
+            let ident = if row.identity_id.trim().is_empty() {
+                None
+            } else {
+                match row
+                    .identity_id
+                    .trim()
+                    .parse::<i64>()
+                    .ok()
+                    .filter(|v| *v > 0)
+                {
+                    Some(id) => Some(id),
+                    None => {
+                        push_error(
+                            &mut self.summary,
+                            &mut self.errors,
+                            &format!("{dom}-ident"),
+                            format!("Input {}: identity ID must be a positive integer.", idx + 1),
+                        );
+                        None
+                    }
+                }
+            };
+            if let (Some(item_id), Some(location_id), Some(quantity)) = (item, loc, qty) {
+                let obs = if row.observation.is_empty() {
+                    "measured"
+                } else {
+                    row.observation.as_str()
+                };
+                let mut obj = Map::new();
+                obj.insert("item_id".into(), json!(item_id));
+                obj.insert("location_id".into(), json!(location_id));
+                obj.insert("quantity".into(), json!(quantity.to_string()));
+                obj.insert("observation".into(), json!(obs));
+                if let Some(id) = ident {
+                    obj.insert("identity_id".into(), json!(id));
+                }
+                inputs.push(Value::Object(obj));
+            }
+        }
+
+        let mut outputs = Vec::new();
+        for (idx, row) in self.outputs.iter().enumerate() {
+            if row.item_id.trim().is_empty() && row.quantity.trim().is_empty() {
+                continue;
+            }
+            let dom = format!("exec-out-{idx}");
+            let item = row.item_id.trim().parse::<i64>().ok().filter(|v| *v > 0);
+            if item.is_none() {
+                push_error(
+                    &mut self.summary,
+                    &mut self.errors,
+                    &format!("{dom}-item"),
+                    format!("Output {}: choose an item.", idx + 1),
+                );
+            }
+            let loc = row
+                .location_id
+                .trim()
+                .parse::<i64>()
+                .ok()
+                .filter(|v| *v > 0);
+            if loc.is_none() {
+                push_error(
+                    &mut self.summary,
+                    &mut self.errors,
+                    &format!("{dom}-loc"),
+                    format!("Output {}: choose a stock location.", idx + 1),
+                );
+            }
+            let qty = Decimal::from_str(row.quantity.trim())
+                .ok()
+                .filter(|d| *d > Decimal::ZERO);
+            if qty.is_none() {
+                push_error(
+                    &mut self.summary,
+                    &mut self.errors,
+                    &format!("{dom}-qty"),
+                    format!("Output {}: quantity must be greater than zero.", idx + 1),
+                );
+            }
+            let new_ident = match (row.new_identity_kind.trim(), row.new_identity_code.trim()) {
+                ("", "") => None,
+                (kind @ ("lot" | "unit"), code) if !code.is_empty() => {
+                    Some(json!({"kind": kind, "code": code}))
+                }
+                _ => {
+                    push_error(
+                        &mut self.summary,
+                        &mut self.errors,
+                        &format!("{dom}-ident-code"),
+                        format!(
+                            "Output {}: provide both identity kind (lot/unit) and code, or leave both blank.",
+                            idx + 1
+                        ),
+                    );
+                    None
+                }
+            };
+            if let (Some(item_id), Some(location_id), Some(quantity)) = (item, loc, qty) {
+                let obs = if row.observation.is_empty() {
+                    "measured"
+                } else {
+                    row.observation.as_str()
+                };
+                let mut obj = Map::new();
+                obj.insert("item_id".into(), json!(item_id));
+                obj.insert("location_id".into(), json!(location_id));
+                obj.insert("quantity".into(), json!(quantity.to_string()));
+                obj.insert("observation".into(), json!(obs));
+                let role = row.output_role.trim();
+                if !role.is_empty() {
+                    obj.insert("output_role".into(), json!(role));
+                }
+                if let Some(ident) = new_ident {
+                    obj.insert("identity".into(), ident);
+                }
+                outputs.push(Value::Object(obj));
+            }
+        }
+
+        if inputs.is_empty() && outputs.is_empty() {
+            push_error(
+                &mut self.summary,
+                &mut self.errors,
+                "exec-add-output",
+                "Add at least one input or output stock line.",
+            );
+        }
+
+        let variance = match (self.variance_evidence.trim(), self.variance_basis.trim()) {
+            ("", "") => None,
+            (ev, basis) if !ev.is_empty() && !basis.is_empty() => Some(json!({
+                "shared": {
+                    "evidence": ev,
+                    "reconciliation_basis": basis,
+                }
+            })),
+            _ => {
+                push_error(
+                    &mut self.summary,
+                    &mut self.errors,
+                    "exec-variance-evidence",
+                    "Provide both variance evidence and reconciliation basis, or leave both blank.",
+                );
+                None
+            }
+        };
+
+        if !self.summary.items.is_empty() {
+            return None;
+        }
+        let mut payload = json!({
+            "company_id": company_id,
+            "order_id": order_id,
+            "source": "live",
+            "request_id": self.request_id,
+            "operation_code": self.operation_code.trim(),
+            "resource_id": resource_id.unwrap(),
+            "operator_type": "user",
+            "operator_id": user_id,
+            "started_at": started.unwrap().to_string(),
+            "completed_at": completed.unwrap().to_string(),
+            "evidence": self.evidence.trim(),
+            "inputs": inputs,
+            "outputs": outputs,
+        });
+        if let Some(var) = variance {
+            payload["variance"] = var;
+        }
+        let reason = self.hold_override_reason.trim();
+        if !reason.is_empty() {
+            payload["hold_override"] = json!({"reason": reason});
+        }
+        Some(payload)
+    }
+}
