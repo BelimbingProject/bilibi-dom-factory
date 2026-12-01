@@ -4,7 +4,7 @@ use crate::{
     orders, Completion, Execution, NewOrder, Order, ProductionExecution, ProductionTrace, Result,
     RunYield, Source, AUTHORITY,
 };
-use bilibi_database::Db;
+use bilibi_database::{Db, MutationTransaction};
 use bilibi_factory_inventory::{
     Conversion, Identity, Material, MaterialTransaction, ProductionImport,
 };
@@ -132,28 +132,91 @@ impl Importer<'_> {
                     .mutation_context("factory.production_execution.import_order"),
             )
             .await?;
+        let order = self.create_order_in(&mut tx, new).await?;
+        tx.commit().await?;
+        Ok(order)
+    }
+
+    /// Create an import order in the caller's mutation transaction. The caller
+    /// owns commit and rollback, including any other work in the transaction.
+    pub async fn create_order_in(
+        &self,
+        tx: &mut MutationTransaction<'_>,
+        new: &NewOrder,
+    ) -> Result<Order> {
         let (order, _) = self
             .owner
             .create_order_for_on(
-                &mut tx,
+                tx,
                 self.access.scope(),
                 self.access.company(),
                 new,
                 Source::Import,
             )
             .await?;
-        tx.commit().await?;
         Ok(order)
     }
+
     pub async fn complete_operation(
         &self,
-        db: &mut bilibi_database::Db,
+        db: &mut Db,
         order: i64,
         completion: &Completion,
     ) -> Result<Execution> {
+        {
+            let client = db.get().await.map_err(bilibi_database::Error::from)?;
+            self.owner
+                .completer
+                .preflight(
+                    &**client,
+                    self.access.scope(),
+                    self.access.company(),
+                    order,
+                    Source::Import,
+                    completion,
+                )
+                .await?;
+        }
+        let client = db.get_mut().await.map_err(bilibi_database::Error::from)?;
+        let mut tx = self
+            .owner
+            .mutations
+            .begin(
+                client,
+                self.access
+                    .scope()
+                    .mutation_context("factory.production_execution.complete_operation"),
+            )
+            .await?;
+        match self.complete_operation_in(&mut tx, order, completion).await {
+            Ok((execution, true)) => {
+                tx.commit().await?;
+                Ok(execution)
+            }
+            Ok((execution, false)) => {
+                tx.rollback().await?;
+                Ok(execution)
+            }
+            Err(error) => {
+                tx.rollback().await?;
+                Err(error)
+            }
+        }
+    }
+
+    /// Complete an imported operation in the caller's mutation transaction.
+    /// The boolean is false for an identical retry that recorded no new work.
+    /// The caller owns commit and rollback, including any other work.
+    pub async fn complete_operation_in(
+        &self,
+        tx: &mut MutationTransaction<'_>,
+        order: i64,
+        completion: &Completion,
+    ) -> Result<(Execution, bool)> {
         self.owner
-            .complete_operation(
-                db,
+            .completer
+            .complete_on(
+                tx,
                 self.access.scope(),
                 self.access.company(),
                 order,

@@ -1387,9 +1387,98 @@ async fn main() -> Result<(), Error> {
             .await,
         "Access denied",
     )?;
-    let imported = importer
-        .complete_operation(db, header.id, &imported_run)
-        .await?;
+    let mutations = app
+        .services
+        .get::<bilibi_database::MutationBoundary>("base/database.mutations")?;
+    let (rolled_back_order, rolled_back_execution) = {
+        let client = db.get_mut().await?;
+        let mut tx = mutations
+            .begin(
+                client,
+                principal.mutation_context("factory.production_execution.import_order"),
+            )
+            .await?;
+        let pending = importer
+            .create_order_in(
+                &mut tx,
+                &NewOrder {
+                    code: "ORD-IMPORT-ROLLBACK".into(),
+                    ..import_order.clone()
+                },
+            )
+            .await?;
+        let (execution, created) = importer
+            .complete_operation_in(&mut tx, pending.id, &imported_run)
+            .await?;
+        verify("completion joins pending import order", created)?;
+        tx.rollback().await?;
+        (pending.id, execution.id)
+    };
+    verify(
+        "caller rollback removes import order",
+        !importer
+            .list_orders(db, Some(500))
+            .await?
+            .iter()
+            .any(|order| order.id == rolled_back_order),
+    )?;
+    verify(
+        "caller rollback removes import completion",
+        importer
+            .get_execution(db, rolled_back_execution)
+            .await
+            .is_err(),
+    )?;
+    let committed_order = {
+        let client = db.get_mut().await?;
+        let mut tx = mutations
+            .begin(
+                client,
+                principal.mutation_context("factory.production_execution.import_order"),
+            )
+            .await?;
+        let order = importer
+            .create_order_in(
+                &mut tx,
+                &NewOrder {
+                    code: "ORD-IMPORT-COMMIT".into(),
+                    ..import_order.clone()
+                },
+            )
+            .await?;
+        tx.commit().await?;
+        order.id
+    };
+    verify(
+        "caller commit saves import order",
+        importer
+            .list_orders(db, Some(500))
+            .await?
+            .iter()
+            .any(|order| order.id == committed_order),
+    )?;
+    let imported = {
+        let client = db.get_mut().await?;
+        let mut tx = mutations
+            .begin(
+                client,
+                principal.mutation_context("factory.production_execution.complete_operation"),
+            )
+            .await?;
+        let (execution, created) = importer
+            .complete_operation_in(&mut tx, header.id, &imported_run)
+            .await?;
+        verify("caller transaction records import completion", created)?;
+        let (retry, created) = importer
+            .complete_operation_in(&mut tx, header.id, &imported_run)
+            .await?;
+        verify(
+            "caller transaction sees its own retry",
+            !created && retry.id == execution.id,
+        )?;
+        tx.commit().await?;
+        execution
+    };
     let posted = importer
         .get_transaction(db, imported.inventory_transaction_id)
         .await?;

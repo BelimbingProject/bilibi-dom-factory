@@ -52,14 +52,14 @@ Use the explicit import facade for order headers and the immutable evidence an i
 
 ```rust
 let importer = production_execution.importer(scope, company_id)?;
-let order = importer.create_order(&new_order).await?;
-let execution = importer.complete_operation(order.id, &completion).await?;
-let transaction = importer.get_transaction(execution.inventory_transaction_id).await?;
+let order = importer.create_order(db, &new_order).await?;
+let execution = importer.complete_operation(db, order.id, &completion).await?;
+let transaction = importer.get_transaction(db, execution.inventory_transaction_id).await?;
 ```
 
 `Importer` also exposes `get_material(item_id)` for line preparation, `get_conversion(item_id, unit_id, version)` for an exact immutable conversion, `get_run_yield(execution_id)` for native-unit totals, and `trace_backward(identity_id)` for source lots and enriched production runs. Conversion version is required: a missing version refuses instead of choosing the latest. Yield and trace use the same calculations and evidence as the ordinary reads. For a preview or revalidation holding a connection, use `get_material_on`, `get_conversion_on` and `trace_backward_on` with that client; they recheck the same import grant and company and use it for all nested reads.
 
-`Importer` also exposes `list_orders(limit)` for header recovery, `get_execution(id)` for retries, and `get_identity(id)` for output identity evidence. Each call rechecks the import grant and company; keeping an `Importer` after grant revocation grants nothing. Headers remain separate audited commits, as in `create_order`. Validation, exact revisions, ledger arithmetic, identity creation, company locks and completion atomicity are unchanged. Imports cannot use this facade to edit configuration or post ordinary receipts, transfers or corrections.
+`Importer` also exposes `list_orders(limit)` for header recovery, `get_execution(id)` for retries, and `get_identity(id)` for output identity evidence. Each call rechecks the import grant and company; keeping an `Importer` after grant revocation grants nothing. The ordinary `create_order` and `complete_operation` methods each own their transaction. To join other work, call `create_order_in` and `complete_operation_in` with a caller-owned `MutationTransaction`; the caller commits or rolls back all the work. `complete_operation_in` returns the execution and a boolean that is false for an identical retry. Refusal decisions on this path are part of the caller’s transaction. Validation, exact revisions, ledger arithmetic, identity creation, company locks and completion atomicity are unchanged. Imports cannot use this facade to edit configuration or post ordinary receipts, transfers or corrections.
 
 ### Upgrade notes for agents
 
@@ -103,8 +103,10 @@ Consuming early without a `hold_override` is `Material held`.
 A `HoldOverrideRequest` is authorized as the Scope's own user in the order's
 company with `factory.production-execution.material-hold.override` (otherwise
 `Hold override denied`); an impersonated session is refused
-(`Override refused under impersonation`). The decision runs before the posting
-transaction, so a refused attempt keeps its decision log. Callers cannot name
+(`Override refused under impersonation`). For ordinary completion calls, the
+decision runs before the posting transaction, so a refused attempt keeps its
+decision log. For `Importer::complete_operation_in`, the decision runs in the
+caller's transaction and rolls back with it. Callers cannot name
 the recorder. A live override carries only a `reason`; the user is both
 approver and recorder, and an agent is recorded as the agent acting for the
 user. An import also supplies `evidence`, the historical `occurred_at` (not
