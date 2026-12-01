@@ -23,10 +23,9 @@ Product Definition and posts through Inventory).
   `kind` (`Order` or `Batch`), `product_id` (the Core product ID of a Product Definition definition), exact `formula_version` and
   `routing_version`, and an optional opaque `demand_ref`. The revisions are
   validated through `ProductDefinition::select_revisions` and retained on the
-  order and on every execution.
-- `get_order`, `list_orders` (newest first, 50 by default, clamped to 1-500 as
-  Bilimbi does), `list_executions` (most recently completed first; 100 by
-  default, at most 500, following the bounded-read convention), `get_execution`.
+  order and on every execution. Orders start in `Created` (`version = 1`).
+- `release_order`, `start_order`, `end_order`: audited lifecycle transitions (`Created -> Released -> Started -> Ended`) recording `released_at`, `started_at`, and `ended_at` with optional `expected_version` optimistic concurrency fencing (`Conflict` on mismatch). Ending an order closes it against further live operation completions (`Order is ended`).
+- `get_order`, `list_orders`, `list_orders_filtered` (newest first, optional status/kind/search filters and pagination), `list_executions` (most recently completed first; 100 by default, at most 500), `get_execution`.
 - `complete_operation(order, Source, Completion)`: one routed operation, live
   or imported. Both validate and post identically; an import needs
   `factory.production-execution.import` instead of `configuration.manage` or
@@ -205,9 +204,15 @@ H6 adds headless order creation, live/import completion and hold-override reads 
 
 | Operation under `factory.production_execution.` | Access |
 | --- | --- |
-| `order.list`, `order.get` | `floor.view` |
+| `order.list` (optional `status`, `kind`, `search`), `order.get` | `floor.view` |
 | `execution.list`, `execution.list_in_range`, `execution.get`, `hold_override.list` | `floor.view` |
-| `order.create`, `operation.complete` | Reviewed safe write; `configuration.manage` and the facade's sibling grants |
+| `order.create`, `order.release`, `order.start`, `order.end`, `operation.complete` | Reviewed safe write; `configuration.manage` and the facade's sibling grants |
+
+## Production Orders UI
+
+`/factory/orders` (Production → Production orders) and `/factory/orders/{id}` deliver the full Production Order lifecycle UI (`Create`, `Release`, `Start`, `Record execution`, `End/Close`) using Platform `base/ui` components only (`PageVariant::List`/`Detail`, `FilterToolbar`, `FlexTable`, `Pagination`, `Combobox`, `Modal`, `ConfirmDialog`, `Facts`, `StatStrip`, `Fold`, `ErrorSummary`, `BackLink`). Every lifecycle and execution write calls its shared operation contract through `PageContracts`, declared in `PAGE_WRITES`.
+
+Run `lifecycle-and-editor` from `fixtures/walkthrough` on a freshly migrated disposable database to verify the guided Formula & Routing editor, BOM properties, full Production Order lifecycle transitions, live operation execution posting, closed-order refusal, and full AI parity; set `BILIBI_LIFECYCLE_SERVE=yes` to keep the composed app running for interactive browser verification.
 
 The searchable guide `factory.production_execution` documents inputs and workflow. Both HTTP (`/api/v1/operations`, `/api/v1/plans`, `/api/v1/plans/commit`) and MCP expose the same registry; every operation serves every door (`channels: every`) and lists no step-up, as Bilimbi has none. Direct writes are refused. Every input includes `company_id`; reads take `order_id` or `execution_id` as applicable and lists accept an optional `limit` bounded by the facade. Quantities are exact decimal strings, timestamps are RFC3339 with offsets. Pre-1970 completion/override timestamps are refused because the existing retry fingerprint cannot serialize them.
 

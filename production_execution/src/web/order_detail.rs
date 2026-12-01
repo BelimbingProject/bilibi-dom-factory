@@ -1,0 +1,414 @@
+//! `/factory/orders/{id}`: Production Order document state, loading,
+//! lifecycle transition contracts (`release`, `start`, `end`), and operation
+//! execution submission (`operation.complete`).
+use super::{order_execution::ExecutionDraft, order_shared as os, shared as s, Pages};
+use crate::{contributions as caps, traveller::Traveller, Execution, Order};
+use bilibi_database::{Db, Error, Result};
+use bilibi_datetime::DisplayContext;
+use bilibi_factory_inventory::{Item, Location, Unit};
+use bilibi_factory_product_definition::{Resource, SelectedRevisions};
+use bilibi_tenancy::Scope;
+use bilibi_ui::{BuiltinColumn, ListColumns};
+use serde_json::{json, Value};
+use std::collections::HashMap;
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum PendingTransition {
+    Release,
+    Start,
+    End,
+}
+
+pub(super) struct OrderDetail {
+    pub(super) pages: Pages,
+    pub(super) order_id: i64,
+    pub(super) order: Option<Order>,
+    pub(super) traveller: Option<Traveller>,
+    pub(super) selected: Option<SelectedRevisions>,
+    pub(super) executions: Vec<Execution>,
+    pub(super) product_names: HashMap<i64, (String, String)>,
+    pub(super) items: Vec<Item>,
+    pub(super) units: Vec<Unit>,
+    pub(super) locations: Vec<Location>,
+    pub(super) resources: Vec<Resource>,
+    pub(super) exec_columns: ListColumns,
+    pub(super) routing_columns: ListColumns,
+    pub(super) formula_columns: ListColumns,
+    pub(super) can_manage: bool,
+    pub(super) can_override: bool,
+    pub(super) display: DisplayContext,
+    pub(super) pending_transition: Option<PendingTransition>,
+    pub(super) execution_draft: ExecutionDraft,
+    pub(super) error: Option<String>,
+    pub(super) success: Option<String>,
+}
+
+impl OrderDetail {
+    pub(super) fn new(pages: &Pages, order_id: i64) -> Result<Self> {
+        let mount = |id, cols: Vec<(&str, &str)>| {
+            ListColumns::mount(
+                id,
+                cols.into_iter()
+                    .map(|(k, label)| BuiltinColumn::new(k, label))
+                    .collect(),
+            )
+            .map_err(|_| Error::Internal)
+        };
+        Ok(Self {
+            pages: pages.clone(),
+            order_id,
+            order: None,
+            traveller: None,
+            selected: None,
+            executions: Vec::new(),
+            product_names: HashMap::new(),
+            items: Vec::new(),
+            units: Vec::new(),
+            locations: Vec::new(),
+            resources: Vec::new(),
+            exec_columns: mount(
+                "order-executions-table",
+                vec![
+                    ("operation", "Operation"),
+                    ("resource", "Resource"),
+                    ("completed", "Completed"),
+                    ("source", "Source"),
+                    ("inputs", "Inputs"),
+                    ("outputs", "Outputs"),
+                    ("evidence", "Evidence"),
+                ],
+            )?,
+            routing_columns: mount(
+                "order-routing-table",
+                vec![
+                    ("sequence", "Seq"),
+                    ("code", "Operation"),
+                    ("inputs", "Inputs"),
+                    ("outputs", "Outputs"),
+                    ("resources", "Allowed resources"),
+                    ("runs", "Runs"),
+                    ("instructions", "Instructions"),
+                ],
+            )?,
+            formula_columns: mount(
+                "order-formula-table",
+                vec![
+                    ("role", "Role"),
+                    ("item", "Item"),
+                    ("quantity", "Quantity"),
+                    ("unit", "Unit"),
+                    ("details", "Details"),
+                ],
+            )?,
+            can_manage: false,
+            can_override: false,
+            display: DisplayContext::anonymous(),
+            pending_transition: None,
+            execution_draft: ExecutionDraft::default(),
+            error: None,
+            success: None,
+        })
+    }
+
+    pub(super) fn title_name(&self) -> Option<String> {
+        self.order.as_ref().map(|o| o.code.clone())
+    }
+
+    pub(super) async fn load(&mut self, db: &Db, scope: &Scope) -> Result<()> {
+        self.can_manage = s::can(db, scope, caps::MANAGE).await?;
+        self.can_override = s::can(db, scope, caps::HOLD_OVERRIDE).await?;
+        let Ok(company) = s::company(scope) else {
+            self.order = None;
+            self.error = Some("Company not found".into());
+            return Ok(());
+        };
+        let c = db.get().await?;
+        let locale = self.pages.locales.resolve(&**c, scope, None).await?.locale;
+        self.display = self
+            .pages
+            .display
+            .display(&**c, scope, scope.current_company(), locale)
+            .await?;
+        let (order, traveller) = match self
+            .pages
+            .execution
+            .get_order_traveller(db, scope, company, self.order_id)
+            .await
+        {
+            Ok(pair) => pair,
+            Err(crate::Error::OrderNotFound) => return Err(Error::NotFound),
+            Err(error) => {
+                self.error = Some(error.to_string());
+                return Ok(());
+            }
+        };
+        self.product_names = os::load_product_names(db, &self.pages.products, scope).await?;
+        self.selected = self
+            .pages
+            .product_definition
+            .select_revisions(
+                db,
+                scope,
+                company,
+                order.product_id,
+                order.formula_version,
+                order.routing_version,
+            )
+            .await
+            .ok();
+        self.executions = self
+            .pages
+            .execution
+            .list_executions(db, scope, company, order.id, None)
+            .await
+            .unwrap_or_default();
+        self.items = self
+            .pages
+            .inventory
+            .list_items(db, scope, company, None, Some(500))
+            .await
+            .unwrap_or_default();
+        self.units = self
+            .pages
+            .inventory
+            .list_units(db, scope, company, None)
+            .await
+            .unwrap_or_default();
+        self.locations = self
+            .pages
+            .inventory
+            .list_locations(db, scope, company, Some(500))
+            .await
+            .unwrap_or_default();
+        self.resources = self
+            .pages
+            .product_definition
+            .list_resources(db, scope, company, Some(500))
+            .await
+            .unwrap_or_default();
+
+        self.order = Some(order);
+        self.traveller = Some(traveller);
+        self.exec_columns
+            .load(&self.executions, |e| e.id.to_string());
+        if let Some(sel) = &self.selected {
+            self.routing_columns
+                .load(&sel.routing.operations, |op| op.code.clone());
+            self.formula_columns
+                .load(&sel.formula.lines, |l| format!("{}:{}", l.role, l.item_id));
+        }
+        Ok(())
+    }
+
+    pub(super) async fn event(
+        &mut self,
+        db: &mut Db,
+        scope: &Scope,
+        credential: &str,
+        payload: &Value,
+    ) -> Result<()> {
+        self.success = None;
+        let kind = s::text(payload, "type");
+        match kind {
+            "clear-flash" => return Ok(()),
+            "exec_grid" => {
+                let _ = self.exec_columns.handle(
+                    &bilibi_ui::params::string_values_checked(
+                        payload,
+                        bilibi_ui::params::FIELD_LIMIT,
+                    )
+                    .map_err(Error::refused)?,
+                );
+                return Ok(());
+            }
+            "routing_grid" => {
+                let _ = self.routing_columns.handle(
+                    &bilibi_ui::params::string_values_checked(
+                        payload,
+                        bilibi_ui::params::FIELD_LIMIT,
+                    )
+                    .map_err(Error::refused)?,
+                );
+                return Ok(());
+            }
+            "formula_grid" => {
+                let _ = self.formula_columns.handle(
+                    &bilibi_ui::params::string_values_checked(
+                        payload,
+                        bilibi_ui::params::FIELD_LIMIT,
+                    )
+                    .map_err(Error::refused)?,
+                );
+                return Ok(());
+            }
+            "cancel_transition" => {
+                self.pending_transition = None;
+                return Ok(());
+            }
+            _ => {}
+        }
+        if !s::can(db, scope, caps::MANAGE).await? {
+            self.pending_transition = None;
+            self.execution_draft.open = false;
+            self.error = Some("You do not have permission to manage production orders.".into());
+            return self.load(db, scope).await;
+        }
+        self.error = None;
+        match kind {
+            "request_release" => {
+                self.pending_transition = Some(PendingTransition::Release);
+                return Ok(());
+            }
+            "request_start" => {
+                self.pending_transition = Some(PendingTransition::Start);
+                return Ok(());
+            }
+            "request_end" => {
+                self.pending_transition = Some(PendingTransition::End);
+                return Ok(());
+            }
+            "confirm_release" => {
+                self.run_transition(
+                    db,
+                    scope,
+                    credential,
+                    "confirm_release",
+                    "factory.production_execution.order.release",
+                    "Production order released.",
+                )
+                .await?;
+                return Ok(());
+            }
+            "confirm_start" => {
+                self.run_transition(
+                    db,
+                    scope,
+                    credential,
+                    "confirm_start",
+                    "factory.production_execution.order.start",
+                    "Production order started.",
+                )
+                .await?;
+                return Ok(());
+            }
+            "confirm_end" => {
+                self.run_transition(
+                    db,
+                    scope,
+                    credential,
+                    "confirm_end",
+                    "factory.production_execution.order.end",
+                    "Production order ended and closed.",
+                )
+                .await?;
+                return Ok(());
+            }
+            "open_execution" => {
+                self.execution_draft.open_fresh(
+                    self.selected.as_ref(),
+                    &self.locations,
+                    &self.display,
+                );
+                return Ok(());
+            }
+            "save_execution" => {
+                self.submit_execution(db, scope, credential).await?;
+                return Ok(());
+            }
+            _ => {}
+        }
+        if self.execution_draft.handle_event(
+            kind,
+            payload,
+            self.selected.as_ref(),
+            &self.locations,
+        )? {
+            return Ok(());
+        }
+        Err(Error::Invalid)
+    }
+
+    async fn run_transition(
+        &mut self,
+        db: &mut Db,
+        scope: &Scope,
+        credential: &str,
+        event: &str,
+        contract: &'static str,
+        success_message: &str,
+    ) -> Result<()> {
+        self.pending_transition = None;
+        let Ok(company) = s::company(scope) else {
+            self.error = Some("Company not found".into());
+            return Ok(());
+        };
+        let mut input = json!({
+            "company_id": company,
+            "order_id": self.order_id,
+        });
+        if let Some(order) = &self.order {
+            input["version"] = json!(order.version);
+        }
+        match os::submit_contract(
+            &self.pages.contracts,
+            db,
+            scope,
+            credential,
+            event,
+            contract,
+            &input,
+        )
+        .await?
+        {
+            Ok(_) => {
+                self.load(db, scope).await?;
+                self.success = Some(success_message.into());
+            }
+            Err(message) => {
+                self.load(db, scope).await?;
+                self.error = Some(message);
+            }
+        }
+        Ok(())
+    }
+
+    async fn submit_execution(
+        &mut self,
+        db: &mut Db,
+        scope: &Scope,
+        credential: &str,
+    ) -> Result<()> {
+        let Ok(company) = s::company(scope) else {
+            self.error = Some("Company not found".into());
+            return Ok(());
+        };
+        let Some(input) =
+            self.execution_draft
+                .build_input(company, self.order_id, scope.user(), &self.display)
+        else {
+            return Ok(());
+        };
+        match os::submit_contract(
+            &self.pages.contracts,
+            db,
+            scope,
+            credential,
+            "save_execution",
+            "factory.production_execution.operation.complete",
+            &input,
+        )
+        .await?
+        {
+            Ok(_) => {
+                self.execution_draft.open = false;
+                self.load(db, scope).await?;
+                self.success = Some("Operation execution recorded.".into());
+            }
+            Err(message) => {
+                self.execution_draft.summary.push("exec-evidence", &message);
+                self.error = Some(message);
+            }
+        }
+        Ok(())
+    }
+}

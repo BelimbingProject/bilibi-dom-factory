@@ -30,7 +30,7 @@ pub use error::Error;
 pub use import::Importer;
 pub use model::{
     Approver, Completion, Execution, ExecutionPage, HoldOverride, HoldOverrideRequest, NewOrder,
-    Order, OrderKind, Source,
+    Order, OrderKind, OrderListFilter, OrderPage, OrderStatus, Source,
 };
 pub use outcomes::{ProductionTrace, RunYield, TraceOrder, TraceRun, UnitYield, YieldBalance};
 pub use traveller::{WorkInstruction, WorkPlan};
@@ -288,6 +288,169 @@ impl ProductionExecution {
         orders::list_orders(client, scope, company, limit).await
     }
 
+    /// Filtered, paginated company production orders, newest first.
+    pub async fn list_orders_filtered(
+        &self,
+        db: &bilibi_database::Db,
+        scope: &Scope,
+        company: i64,
+        filter: &OrderListFilter,
+    ) -> Result<OrderPage> {
+        let client = db.get().await.map_err(bilibi_database::Error::from)?;
+        self.list_orders_filtered_on(client, scope, company, filter)
+            .await
+    }
+
+    pub(crate) async fn list_orders_filtered_on(
+        &self,
+        client: &tokio_postgres::Client,
+        scope: &Scope,
+        company: i64,
+        filter: &OrderListFilter,
+    ) -> Result<OrderPage> {
+        bilibi_company::authorize_work_target(client, scope, company, contributions::FLOOR_VIEW)
+            .await?;
+        let limit = filter
+            .limit
+            .unwrap_or(DEFAULT_ORDER_LIMIT)
+            .clamp(1, MAXIMUM_LIMIT);
+        orders::list_orders_filtered(client, scope, company, filter, limit).await
+    }
+
+    pub(crate) async fn get_order_traveller(
+        &self,
+        db: &bilibi_database::Db,
+        scope: &Scope,
+        company: i64,
+        order_id: i64,
+    ) -> Result<(Order, traveller::Traveller)> {
+        let client = self.read_client(db, scope, company).await?;
+        orders::get_traveller(&**client, scope, company, order_id).await
+    }
+
+    /// Releases a `Created` order to the shop floor (`Created` -> `Released`).
+    pub async fn release_order(
+        &self,
+        db: &mut Db,
+        scope: &Scope,
+        company: i64,
+        order_id: i64,
+        expected_version: Option<i32>,
+    ) -> Result<Order> {
+        self.transition_order(
+            db,
+            scope,
+            company,
+            order_id,
+            "factory.production_execution.release_order",
+            OrderStatus::Created,
+            OrderStatus::Released,
+            expected_version,
+        )
+        .await
+    }
+
+    /// Starts a `Released` order on the shop floor (`Released` -> `Started`).
+    pub async fn start_order(
+        &self,
+        db: &mut Db,
+        scope: &Scope,
+        company: i64,
+        order_id: i64,
+        expected_version: Option<i32>,
+    ) -> Result<Order> {
+        self.transition_order(
+            db,
+            scope,
+            company,
+            order_id,
+            "factory.production_execution.start_order",
+            OrderStatus::Released,
+            OrderStatus::Started,
+            expected_version,
+        )
+        .await
+    }
+
+    /// Ends and closes a `Started` order (`Started` -> `Ended`).
+    pub async fn end_order(
+        &self,
+        db: &mut Db,
+        scope: &Scope,
+        company: i64,
+        order_id: i64,
+        expected_version: Option<i32>,
+    ) -> Result<Order> {
+        self.transition_order(
+            db,
+            scope,
+            company,
+            order_id,
+            "factory.production_execution.end_order",
+            OrderStatus::Started,
+            OrderStatus::Ended,
+            expected_version,
+        )
+        .await
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    async fn transition_order(
+        &self,
+        db: &mut Db,
+        scope: &Scope,
+        company: i64,
+        order_id: i64,
+        action: &'static str,
+        from: OrderStatus,
+        to: OrderStatus,
+        expected_version: Option<i32>,
+    ) -> Result<Order> {
+        let client = db.get_mut().await.map_err(bilibi_database::Error::from)?;
+        let mut tx = self
+            .mutations
+            .begin(client, scope.mutation_context(action))
+            .await?;
+        match self
+            .transition_order_on(
+                &mut tx,
+                scope,
+                company,
+                order_id,
+                from,
+                to,
+                expected_version,
+            )
+            .await
+        {
+            Ok(order) => {
+                tx.commit().await?;
+                Ok(order)
+            }
+            Err(error) => {
+                tx.rollback().await?;
+                Err(error)
+            }
+        }
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) async fn transition_order_on(
+        &self,
+        tx: &mut bilibi_database::MutationTransaction<'_>,
+        scope: &Scope,
+        company: i64,
+        order_id: i64,
+        from: OrderStatus,
+        to: OrderStatus,
+        expected_version: Option<i32>,
+    ) -> Result<Order> {
+        bilibi_company::authorize_work_target(tx.sql(), scope, company, contributions::MANAGE)
+            .await?;
+        bilibi_company::require_writable(tx.sql(), scope, company, true).await?;
+        orders::transition_order(tx, scope, company, order_id, from, to, expected_version).await
+    }
+
     /// An order's executions (its runs), most recently completed first (100
     /// by default, at most 500).
     pub async fn list_executions(
@@ -460,11 +623,12 @@ impl ProductionExecution {
 
 inventory::submit! { Module {
     id: "factory/production_execution", layer: Layer::Domains,
-    dependencies: &["base/agent_api","base/artifacts","base/branding","base/party_ids","base/settings","base/templates","base/authz","base/database","base/datetime","base/locale","base/menu","base/module_registry","base/tenancy","base/ui","core/company","core/user","factory/inventory","factory/product_definition"],
+    dependencies: &["base/agent_api","base/artifacts","base/branding","base/party_ids","base/settings","base/templates","base/authz","base/database","base/datetime","base/locale","base/menu","base/module_registry","base/tenancy","base/ui","core/company","core/product","core/user","factory/inventory","factory/product_definition"],
     migrations: &[("factory-production-execution-001-orders-executions",include_str!("../migrations/001-orders-executions.sql")),
         ("factory-production-execution-002-shop-floor-capture",include_str!("../migrations/002-shop-floor-capture.sql")),
         ("factory-production-execution-003-execution-range-index",include_str!("../migrations/003-execution-range-index.sql")),
-        ("factory-production-execution-004-traveller",include_str!("../migrations/003-traveller.sql"))],
+        ("factory-production-execution-004-traveller",include_str!("../migrations/003-traveller.sql")),
+        ("factory-production-execution-005-order-lifecycle",include_str!("../migrations/005-order-lifecycle.sql"))],
     services: &[Service { id:SERVICE, factory: |services| {
         let mutations: Arc<MutationBoundary> = services.get("base/database.mutations")?;
         let inventory: Arc<Inventory> = services.get(bilibi_factory_inventory::SERVICE)?;
@@ -491,6 +655,9 @@ inventory::submit! { Module {
     } }, Service { id:PAGES, factory: |services| Ok(Arc::new(bilibi_ui::page::PageService::<Scope, bilibi_database::Error>(Arc::new(web::Pages {
         execution: services.get(SERVICE)?,
         inventory: services.get(bilibi_factory_inventory::SERVICE)?,
+        product_definition: services.get(bilibi_factory_product_definition::SERVICE)?,
+        products: services.get(bilibi_product::SERVICE)?,
+        contracts: services.get(bilibi_agent_api::page::SERVICE)?,
         display: services.get("base/datetime.display")?,
         locales: services.get("base/locale.locales")?,
     })))) }],

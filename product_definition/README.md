@@ -57,28 +57,21 @@ Every write rechecks `.manage` and the authorized writable company inside
   Routing inputs/outputs must be subsets of their respective formula item sets,
   and some operation must output the definition's item. It returns all three records.
 
-`process_config` accepts only `process_family` (string/null), `tolerances`,
-`output_roles` and `material_hold_rules` (object/null). Nested values remain
-company data. Quantities become decimal strings. Resource properties use the
-same definitions, normalization and validation as material properties.
+`process_config` accepts `process_family` (string/null), `properties` (object/null for company-defined physical and technical specifications with optional label, value/target, unit, and numeric min/max bounds where min cannot exceed max), `tolerances`, `output_roles`, and `material_hold_rules` (object/null). Nested values remain company data. Quantities become decimal strings. Resource properties use the same definitions, normalization and validation as material properties.
 
 ## Pages
 
-Two live pages, mirroring Bilimbi `ProductDefinition.Web.*Live`, each a
-`FlexTable` with the built-in column settings, drag reorder and compact rows
-(Bilimbi's lists have no sort, filter or pager, so these have none), and Factory's
-panel on the Core product page. The route guard needs
-`factory.product-definition.configuration.view` on every request and live event;
-every write-shaped event asks for `.manage` again and the facade asks once more. A
-view-only account sees the lists without controls. After a management grant is
-revoked, a refused write keeps its permission message visible while the panel
-reloads.
+Two live pages, mirroring Bilimbi `ProductDefinition.Web.*Live`, each a `FlexTable` with the built-in column settings, drag reorder and compact rows, and Factory's panel on the Core product page. The route guard needs `factory.product-definition.configuration.view` on every request and live event; every write-shaped event asks for `.manage` again and executes through its shared operation contract (`PageContracts`), which rechecks capabilities inside its transaction. A view-only account sees the lists without controls. After a management grant is revoked, a refused write keeps its permission message visible while the panel reloads.
 
 | Route | Page | Writes (flash) |
 | --- | --- | --- |
-| `/factory/resource-types` | Resource types (no menu item; the Resources page links to it) | New, Edit (code, name, property definitions as JSON), Retire behind a confirmation. "Resource type saved." / "Resource type retired." |
-| `/factory/resources` | Resources (menu: Factory → Resources) | New, Edit (type fixed), Retire behind a confirmation. "Resource saved." / "Resource retired." |
-| `/products/{id}` | **Factory** panel on the Core product page (no Factory menu item or list) | For a product with no definition, choose the output item and create it; then publish a formula or routing version from JSON. "Product definition created." / "Formula revision published." / "Routing revision published." |
+| `/factory/resource-types` | Resource types (no menu item; the Resources page links to it) | New, Edit, Retire behind `ConfirmDialog` through `resource_type.*` contracts. "Resource type saved." / "Resource type retired." |
+| `/factory/resources` | Resources (menu: Production → Resources) | New, Edit (type fixed), Retire behind `ConfirmDialog` through `resource.*` contracts. "Resource saved." / "Resource retired." |
+| `/products/{id}` | **Factory** panel on the Core product page (no Factory menu item or list) | For a product with no definition, choose the output item via `Combobox` (`definition.create`); then use the guided visual Formula & BOM Properties editor (`formula.publish`) and Routing Steps & Resources editor (`routing.publish`) with repeating row forms, `Combobox`/`MultiSelect` pickers, `Fold`, `ErrorSummary`, live compatibility guidance, and "Draft next" cloning from any revision. "Product definition created." / "Formula revision published." / "Routing revision published." |
+
+## Operation contracts
+
+`factory/product_definition` contributes full read and reviewed safe-write contracts under `factory.product_definition.` (`definition.list/get/create`, `formula.list/get/publish`, `routing.list/get/publish`, `resource_type.list/get/create/update/retire`, `resource.list/get/create/update/retire`) plus the `factory.product_definition` guide. Every Product Definition page write calls its shared contract through `PageContracts` with `Pending::None`.
 
 The panel is a Module Registry `Embed` in slot `record.product` for
 `EmbedContext::Record { kind: "core/product" }`. The host passes the product's

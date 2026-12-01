@@ -26,6 +26,43 @@ impl OrderKind {
     }
 }
 
+/// Lifecycle stage of a production order: Created -> Released -> Started -> Ended.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum OrderStatus {
+    Created,
+    Released,
+    Started,
+    Ended,
+}
+impl OrderStatus {
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Created => "created",
+            Self::Released => "released",
+            Self::Started => "started",
+            Self::Ended => "ended",
+        }
+    }
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Created => "Created",
+            Self::Released => "Released",
+            Self::Started => "Started",
+            Self::Ended => "Ended",
+        }
+    }
+    pub fn parse(name: &str) -> Option<Self> {
+        match name {
+            "created" => Some(Self::Created),
+            "released" => Some(Self::Released),
+            "started" => Some(Self::Started),
+            "ended" => Some(Self::Ended),
+            _ => None,
+        }
+    }
+}
+
 /// An order or batch carrying the exact formula and routing revisions it was
 /// created with; they never change.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -34,10 +71,32 @@ pub struct Order {
     pub company_id: i64,
     pub code: String,
     pub kind: OrderKind,
+    pub status: OrderStatus,
+    pub version: i32,
     pub product_id: i64,
     pub formula_version: i32,
     pub routing_version: i32,
     pub demand_ref: Option<String>,
+    pub released_at: Option<SystemTime>,
+    pub started_at: Option<SystemTime>,
+    pub ended_at: Option<SystemTime>,
+}
+
+/// Filter and pagination parameters for listing production orders.
+#[derive(Clone, Debug, Default)]
+pub struct OrderListFilter {
+    pub status: Option<OrderStatus>,
+    pub kind: Option<OrderKind>,
+    pub search: Option<String>,
+    pub limit: Option<i64>,
+    pub offset: i64,
+}
+
+/// One filtered page of production orders with the matching total.
+#[derive(Clone, Debug)]
+pub struct OrderPage {
+    pub orders: Vec<Order>,
+    pub total: i64,
 }
 
 /// Attributes of a new order. `demand_ref` is an opaque reference to the

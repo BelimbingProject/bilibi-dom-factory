@@ -9,11 +9,73 @@ use rust_decimal::Decimal;
 use serde_json::{json, Value};
 use std::{collections::HashSet, str::FromStr};
 
+fn decimal_value(value: &Value) -> Option<Decimal> {
+    match value {
+        Value::String(s) => Decimal::from_str(s.trim())
+            .or_else(|_| Decimal::from_scientific(s.trim()))
+            .ok(),
+        Value::Number(n) => Decimal::from_str(&n.to_string()).ok(),
+        _ => None,
+    }
+}
+
+fn valid_properties(value: &Value) -> bool {
+    let Some(map) = value.as_object() else {
+        return false;
+    };
+    for (key, entry) in map {
+        let key = key.trim();
+        if key.is_empty() || key.chars().count() > 64 {
+            return false;
+        }
+        match entry {
+            Value::String(_) | Value::Number(_) | Value::Bool(_) => {}
+            Value::Object(spec) => {
+                if spec.is_empty() {
+                    return false;
+                }
+                for (field, field_val) in spec {
+                    let ok = match field.as_str() {
+                        "label" | "unit" => field_val.is_null() || field_val.is_string(),
+                        "value" | "target" => {
+                            field_val.is_null()
+                                || field_val.is_string()
+                                || field_val.is_number()
+                                || field_val.is_boolean()
+                        }
+                        "min" | "max" => field_val.is_null() || decimal_value(field_val).is_some(),
+                        _ => false,
+                    };
+                    if !ok {
+                        return false;
+                    }
+                }
+                let min = spec
+                    .get("min")
+                    .filter(|v| !v.is_null())
+                    .and_then(decimal_value);
+                let max = spec
+                    .get("max")
+                    .filter(|v| !v.is_null())
+                    .and_then(decimal_value);
+                if let (Some(min), Some(max)) = (min, max) {
+                    if min > max {
+                        return false;
+                    }
+                }
+            }
+            _ => return false,
+        }
+    }
+    true
+}
+
 fn config(value: &Value) -> Result<Value> {
     let config = value.as_object().ok_or(Error::InvalidProcessConfig)?;
     for (key, value) in config {
         if !match key.as_str() {
             "process_family" => value.is_null() || value.is_string(),
+            "properties" => value.is_null() || valid_properties(value),
             "tolerances" | "output_roles" | "material_hold_rules" => {
                 value.is_null() || value.is_object()
             }

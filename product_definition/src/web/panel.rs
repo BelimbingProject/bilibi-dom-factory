@@ -1,15 +1,17 @@
 //! Factory's panel on the Core product page: the product's manufacturing
-//! definition and its immutable formula and routing revisions (Bilimbi
-//! `ProductDefinition.Web.DefinitionsLive`, scoped to one Core product).
-use super::shared::{self as s, Notice, Result};
+//! definition and its guided visual Formula & Routing revision editors.
+use super::formula_editor::{self, FormulaEditor};
+use super::routing_editor::{self, RoutingEditor};
+use super::shared::{self as s, Notice, Result, Stack};
 use super::Pages;
-use crate::{contributions::MANAGE, Definition, FormulaRevision, NewDefinition, RoutingRevision};
+use crate::{contributions::MANAGE, Definition, FormulaRevision, Resource, RoutingRevision};
 use askama::Template;
 use bilibi_database::Db;
-use bilibi_factory_inventory::Item;
+use bilibi_factory_inventory::{Item, Unit};
 use bilibi_tenancy::Scope;
 use bilibi_ui::{
-    Alert, Card, Choice, EmptyState, FlexRow, Html, InputKind, ListColumns, RowMode, StatusKind,
+    Alert, Button, ButtonVariant, Card, Choice, Combobox, EmptyState, Fact, Facts, Form, Html,
+    ListColumns, SectionHeading, StatusKind,
 };
 use serde_json::{json, Value};
 
@@ -18,23 +20,6 @@ const PRODUCT: &str = "product";
 /// The root element the Core product page gives this embed: `product-panel-` and
 /// the contribution ID (`factory/product_definition.product`) with `.` and `/` as `-`.
 const PANEL: &str = "product-panel-factory-product_definition-product";
-const FORMULA: &str = "formula";
-const ROUTING: &str = "routing";
-
-/// A revision's JSON, one block in a normal row and one line in a compact one.
-#[derive(Template)]
-#[template(
-    source = r#"<pre class="whitespace-pre-wrap text-xs">{{ text }}</pre>"#,
-    ext = "html"
-)]
-struct Block<'a> {
-    text: &'a str,
-}
-
-#[derive(Clone, Default)]
-struct Draft {
-    values: [String; 2],
-}
 
 pub(super) struct ProductPanel {
     pages: Pages,
@@ -44,20 +29,16 @@ pub(super) struct ProductPanel {
     definition: Option<Definition>,
     item: Option<Item>,
     items: Vec<Item>,
+    units: Vec<Unit>,
+    resources: Vec<Resource>,
     formulas: Vec<FormulaRevision>,
     routings: Vec<RoutingRevision>,
     definition_draft: String,
-    formula_draft: Draft,
-    routing_draft: Draft,
+    formula_editor: FormulaEditor,
+    routing_editor: RoutingEditor,
     can_manage: bool,
     notice: Notice,
     saved: Option<&'static str>,
-}
-
-fn blank_publish() -> Draft {
-    Draft {
-        values: ["[]".into(), "{}".into()],
-    }
 }
 
 impl ProductPanel {
@@ -68,23 +49,25 @@ impl ProductPanel {
                 vec![
                     s::column("version", "Version"),
                     s::column("body", body),
-                    s::column("process_config", "Process configuration"),
+                    s::column("process_config", "Properties & config"),
                 ],
             )
         };
         Ok(Self {
             pages: pages.clone(),
             product_id,
-            formulas_columns: revisions("formula-revisions-table", "Lines")?,
-            routings_columns: revisions("routing-revisions-table", "Operations")?,
+            formulas_columns: revisions("formula-revisions-table", "Ingredients & outputs")?,
+            routings_columns: revisions("routing-revisions-table", "Operations & resources")?,
             definition: None,
             item: None,
             items: Vec::new(),
+            units: Vec::new(),
+            resources: Vec::new(),
             formulas: Vec::new(),
             routings: Vec::new(),
             definition_draft: String::new(),
-            formula_draft: blank_publish(),
-            routing_draft: blank_publish(),
+            formula_editor: FormulaEditor::default(),
+            routing_editor: RoutingEditor::default(),
             can_manage: false,
             notice: Notice::default(),
             saved: None,
@@ -96,6 +79,8 @@ impl ProductPanel {
         self.definition = None;
         self.item = None;
         self.items = Vec::new();
+        self.units = Vec::new();
+        self.resources = Vec::new();
         self.formulas = Vec::new();
         self.routings = Vec::new();
         let Some(company) = s::company(scope) else {
@@ -108,7 +93,6 @@ impl ProductPanel {
             .await
         {
             Ok(definition) => self.definition = Some(definition),
-            // No definition yet is the ordinary state of a product Factory does not make.
             Err(crate::Error::DefinitionNotFound) => {}
             Err(error) => {
                 if let Err(message) = s::refusal::<()>(Err(error))? {
@@ -117,19 +101,16 @@ impl ProductPanel {
                 return Ok(());
             }
         }
+        let items = self
+            .pages
+            .inventory
+            .list_items(db, scope, company, None, Some(500))
+            .await
+            .map_err(crate::Error::from);
+        if let Ok(items) = s::refusal(items)? {
+            self.items = items;
+        }
         let Some(definition) = self.definition.clone() else {
-            if self.can_manage {
-                let items = self
-                    .pages
-                    .inventory
-                    .list_items(db, scope, company, None, Some(500))
-                    .await
-                    .map_err(crate::Error::from);
-                match s::refusal(items)? {
-                    Ok(items) => self.items = items,
-                    Err(message) => self.notice.fail(message),
-                }
-            }
             return Ok(());
         };
         let item = self
@@ -138,8 +119,20 @@ impl ProductPanel {
             .get_item(db, scope, company, definition.item_id)
             .await
             .map_err(crate::Error::from);
-        // The output item is a label for the person; its refusal never hides the revisions.
         self.item = s::refusal(item)?.ok();
+        let units = self
+            .pages
+            .inventory
+            .list_units(db, scope, company, None)
+            .await
+            .map_err(crate::Error::from);
+        if let Ok(units) = s::refusal(units)? {
+            self.units = units;
+        }
+        let resources = facade.list_resources(db, scope, company, Some(500)).await;
+        if let Ok(resources) = s::refusal(resources)? {
+            self.resources = resources;
+        }
         let formulas = facade
             .list_formula_revisions(db, scope, company, self.product_id, None)
             .await;
@@ -164,10 +157,15 @@ impl ProductPanel {
         self.load(db, scope).await
     }
 
+    fn default_unit_id(&self) -> Option<i64> {
+        self.units.iter().find(|u| !u.retired).map(|u| u.id)
+    }
+
     pub(super) async fn event(
         &mut self,
         db: &mut Db,
         scope: &Scope,
+        credential: &str,
         payload: &Value,
     ) -> Result<()> {
         self.notice.begin();
@@ -176,7 +174,6 @@ impl ProductPanel {
         let kind = s::text(payload, "type").ok_or(bilibi_database::Error::Invalid)?;
         match kind {
             "clear-flash" => return Ok(()),
-            // Each table raises its own event, so its columns are the ones touched.
             "grid_formulas" => {
                 s::grid(&mut self.formulas_columns, payload)?;
                 return Ok(());
@@ -185,8 +182,7 @@ impl ProductPanel {
                 s::grid(&mut self.routings_columns, payload)?;
                 return Ok(());
             }
-            "create_definition" | "publish_formula" | "publish_routing" => {}
-            _ => return Err(bilibi_database::Error::Invalid),
+            _ => {}
         }
         if !s::can(db, scope, MANAGE).await? {
             self.load(db, scope).await?;
@@ -194,17 +190,53 @@ impl ProductPanel {
             return Ok(());
         }
         match kind {
-            "create_definition" => self.create_definition(db, scope, payload).await?,
-            "publish_formula" => self.publish(db, scope, payload, true).await?,
-            _ => self.publish(db, scope, payload, false).await?,
+            "create_definition" => {
+                self.create_definition(db, scope, credential, payload)
+                    .await?;
+                return Ok(());
+            }
+            "publish_formula" => {
+                self.publish_formula(db, scope, credential).await?;
+                return Ok(());
+            }
+            "publish_routing" => {
+                self.publish_routing(db, scope, credential).await?;
+                return Ok(());
+            }
+            _ => {}
         }
-        Ok(())
+        let Some(definition) = self.definition.clone() else {
+            return Err(bilibi_database::Error::Invalid);
+        };
+        let default_unit = self.default_unit_id();
+        if self.formula_editor.handle_draft_event(
+            kind,
+            payload,
+            &definition,
+            default_unit,
+            &self.formulas,
+        )? {
+            return Ok(());
+        }
+        let latest_formula = self.formulas.last();
+        if self.routing_editor.handle_draft_event(
+            kind,
+            payload,
+            &definition,
+            latest_formula,
+            &self.resources,
+            &self.routings,
+        )? {
+            return Ok(());
+        }
+        Err(bilibi_database::Error::Invalid)
     }
 
     async fn create_definition(
         &mut self,
         db: &mut bilibi_database::Db,
         scope: &Scope,
+        credential: &str,
         payload: &Value,
     ) -> Result<()> {
         let posted = s::form(payload, PRODUCT)?;
@@ -214,26 +246,28 @@ impl ProductPanel {
             self.notice.fail("Company not found");
             return Ok(());
         };
-        let item_id = draft.trim().parse::<i64>().ok();
-        let done = if let Some(item_id) = item_id {
-            self.pages
-                .definitions
-                .create_definition(
-                    db,
-                    scope,
-                    company,
-                    &NewDefinition {
-                        product_id: self.product_id,
-                        item_id,
-                    },
-                )
-                .await
-        } else {
-            Err(crate::Error::Inventory(
-                bilibi_factory_inventory::Error::ItemNotFound,
-            ))
+        let Some(item_id) = draft.trim().parse::<i64>().ok().filter(|id| *id > 0) else {
+            self.definition_draft = draft;
+            self.load(db, scope).await?;
+            self.notice.fail("Item not found");
+            return Ok(());
         };
-        match s::refusal(done)? {
+        let input = json!({
+            "company_id": company,
+            "product_id": self.product_id,
+            "item_id": item_id,
+        });
+        match s::submit_contract(
+            &self.pages.contracts,
+            db,
+            scope,
+            credential,
+            "create_definition",
+            "factory.product_definition.definition.create",
+            &input,
+        )
+        .await?
+        {
             Ok(_) => {
                 self.definition_draft = String::new();
                 self.load(db, scope).await?;
@@ -248,63 +282,43 @@ impl ProductPanel {
         Ok(())
     }
 
-    async fn publish(
+    async fn publish_formula(
         &mut self,
-        db: &mut bilibi_database::Db,
+        db: &mut Db,
         scope: &Scope,
-        payload: &Value,
-        formula: bool,
+        credential: &str,
     ) -> Result<()> {
-        let (form, first) = if formula {
-            (FORMULA, "lines")
-        } else {
-            (ROUTING, "operations")
-        };
-        let posted = s::form(payload, form)?;
-        let draft = Draft {
-            values: [s::pick(&posted, first), s::pick(&posted, "process_config")],
-        };
-        let product = self.product_id;
         let Some(company) = s::company(scope) else {
             self.notice.fail("Company not found");
             return Ok(());
         };
-        let attrs = json!({
-            first: s::decode(&draft.values[0]),
-            "process_config": s::decode(&draft.values[1]),
-        });
-        let facade = &self.pages.definitions;
-        let done = if formula {
-            facade
-                .publish_formula(db, scope, company, product, &attrs)
-                .await
-                .map(drop)
-        } else {
-            facade
-                .publish_routing(db, scope, company, product, &attrs)
-                .await
-                .map(drop)
+        let Some(definition) = self.definition.clone() else {
+            self.notice.fail("Product definition not found");
+            return Ok(());
         };
-        match s::refusal(done)? {
-            Ok(()) => {
-                if formula {
-                    self.formula_draft = blank_publish();
-                } else {
-                    self.routing_draft = blank_publish();
-                }
+        let Some(input) = self
+            .formula_editor
+            .build_publish_input(company, &definition)
+        else {
+            return Ok(());
+        };
+        match s::submit_contract(
+            &self.pages.contracts,
+            db,
+            scope,
+            credential,
+            "publish_formula",
+            "factory.product_definition.formula.publish",
+            &input,
+        )
+        .await?
+        {
+            Ok(_) => {
+                self.formula_editor = FormulaEditor::default();
                 self.load(db, scope).await?;
-                self.saved = Some(if formula {
-                    "Formula revision published."
-                } else {
-                    "Routing revision published."
-                });
+                self.saved = Some("Formula revision published.");
             }
             Err(message) => {
-                if formula {
-                    self.formula_draft = draft;
-                } else {
-                    self.routing_draft = draft;
-                }
                 self.load(db, scope).await?;
                 self.notice.fail(message);
             }
@@ -312,200 +326,77 @@ impl ProductPanel {
         Ok(())
     }
 
-    fn block(columns: &ListColumns, value: &Value) -> Result<Html> {
-        let text = s::json(value, columns.mode() != RowMode::Compact);
-        s::render(Block { text: &text })
+    async fn publish_routing(
+        &mut self,
+        db: &mut Db,
+        scope: &Scope,
+        credential: &str,
+    ) -> Result<()> {
+        let Some(company) = s::company(scope) else {
+            self.notice.fail("Company not found");
+            return Ok(());
+        };
+        let Some(definition) = self.definition.clone() else {
+            self.notice.fail("Product definition not found");
+            return Ok(());
+        };
+        let Some(input) = self
+            .routing_editor
+            .build_publish_input(company, &definition)
+        else {
+            return Ok(());
+        };
+        match s::submit_contract(
+            &self.pages.contracts,
+            db,
+            scope,
+            credential,
+            "publish_routing",
+            "factory.product_definition.routing.publish",
+            &input,
+        )
+        .await?
+        {
+            Ok(_) => {
+                self.routing_editor = RoutingEditor::default();
+                self.load(db, scope).await?;
+                self.saved = Some("Routing revision published.");
+            }
+            Err(message) => {
+                self.load(db, scope).await?;
+                self.notice.fail(message);
+            }
+        }
+        Ok(())
     }
 
-    /// A line as stored: absent optional keys stay absent, not `null`.
-    fn lines(revision: &FormulaRevision) -> Value {
-        let lines = revision
-            .lines
-            .iter()
-            .map(|line| {
-                let mut value = json!(line);
-                if let Some(map) = value.as_object_mut() {
-                    map.retain(|_, v| !v.is_null());
-                }
-                value
-            })
-            .collect();
-        Value::Array(lines)
-    }
-
-    fn formula_rows(&self) -> Result<Vec<FlexRow>> {
-        self.formulas
-            .iter()
-            .map(|formula| {
-                let mut row = FlexRow::new(formula.version.to_string());
-                row.dom_id = Some(format!("formula-revision-{}", formula.version));
-                row = s::slot(row, "version", &formula.version.to_string());
-                Ok(row
-                    .slot(
-                        "body",
-                        Self::block(&self.formulas_columns, &Self::lines(formula))?,
-                    )
-                    .slot(
-                        "process_config",
-                        Self::block(
-                            &self.formulas_columns,
-                            &Value::Object(formula.process_config.clone()),
-                        )?,
-                    ))
-            })
-            .collect()
-    }
-
-    fn routing_rows(&self) -> Result<Vec<FlexRow>> {
-        self.routings
-            .iter()
-            .map(|routing| {
-                let mut row = FlexRow::new(routing.version.to_string());
-                row.dom_id = Some(format!("routing-revision-{}", routing.version));
-                row = s::slot(row, "version", &routing.version.to_string());
-                Ok(row
-                    .slot(
-                        "body",
-                        Self::block(&self.routings_columns, &json!(routing.operations))?,
-                    )
-                    .slot(
-                        "process_config",
-                        Self::block(
-                            &self.routings_columns,
-                            &Value::Object(routing.process_config.clone()),
-                        )?,
-                    ))
-            })
-            .collect()
-    }
-
-    /// The only write before a definition exists: which item the product yields.
     fn definition_form(&self) -> Result<Html> {
-        let items = self
+        let choices: Vec<Choice> = self
             .items
             .iter()
-            .map(|item| {
-                Choice::new(
-                    format!("{} — {}", item.sku, item.title),
-                    item.id.to_string(),
-                )
-            })
+            .map(|item| Choice::new(&item.title, item.id.to_string()).detail(&item.sku))
             .collect();
-        let item = s::text_field(PRODUCT, "item_id", "Output item", &self.definition_draft)
-            .kind(InputKind::Select)
-            .prompt("Choose an item")
-            .options(items);
-        s::render(s::FormCard {
-            form_id: "product-form",
+        let combo = Combobox::new("product-item-id", "product[item_id]")
+            .label("Output item")
+            .value(&self.definition_draft)
+            .placeholder("Search items…")
+            .options(choices);
+        let submit = s::render(Button {
+            id: "create-definition-submit",
+            variant: ButtonVariant::Primary,
+            button_type: "submit",
+            body: Html::text("Create product definition"),
+            ..Button::default()
+        })?;
+        s::render(Form {
+            id: "product-form",
             event: "create_definition",
-            fields: vec![item],
-            submit: "Create product definition",
-            cancel: false,
+            body: s::render(combo)?,
+            actions: submit,
+            ..Form::default()
         })
     }
 
-    /// One revision card: its table, then the publish form when allowed.
-    fn revisions_card(&self, formula: bool, rows: Vec<FlexRow>) -> Result<Html> {
-        let (id, noun, columns, draft, form_id, event, label, hint, button) = if formula {
-            (
-                "formula-revisions",
-                "formulas",
-                &self.formulas_columns,
-                &self.formula_draft,
-                "formula-form",
-                "publish_formula",
-                "Lines (JSON)",
-                "Each line names item_id, unit_id, role, and quantity.",
-                "Publish formula version",
-            )
-        } else {
-            (
-                "routing-revisions",
-                "routings",
-                &self.routings_columns,
-                &self.routing_draft,
-                "routing-form",
-                "publish_routing",
-                "Operations (JSON)",
-                "Each operation names code, sequence, inputs, outputs, and allowed_resource_ids.",
-                "Publish routing version",
-            )
-        };
-        let (empty, reason, caption) = if formula {
-            (
-                "No formulas",
-                "Publish a formula revision to define inputs and outputs.",
-                "Formula revisions",
-            )
-        } else {
-            (
-                "No routings",
-                "Publish a routing revision to define operations.",
-                "Routing revisions",
-            )
-        };
-        let namespace = if formula { FORMULA } else { ROUTING };
-        let first = if formula { "lines" } else { "operations" };
-        let mut body = s::table_in(
-            PANEL,
-            &format!("{id}-table"),
-            if formula {
-                "grid_formulas"
-            } else {
-                "grid_routings"
-            },
-            caption,
-            columns,
-            rows,
-            false,
-            (empty, reason),
-        )?;
-        if self.can_manage {
-            body.push(&s::render(s::FormCard {
-                form_id,
-                event,
-                fields: vec![
-                    s::textarea_field(namespace, first, label, hint, &draft.values[0]),
-                    s::textarea_field(
-                        namespace,
-                        "process_config",
-                        "Process configuration (JSON)",
-                        "",
-                        &draft.values[1],
-                    ),
-                ],
-                submit: button,
-                cancel: false,
-            })?);
-        }
-        s::render(Card {
-            id,
-            title: &format!("Product {noun}"),
-            body,
-            ..Card::default()
-        })
-    }
-
-    pub(super) fn view(&self) -> Result<String> {
-        let mut body = self.notice.alert("definition-error")?;
-        if let Some(message) = self.saved {
-            body.push(&s::render(Alert {
-                kind: StatusKind::Success,
-                id: "definition-saved",
-                class: "mt-4",
-                body: Html::text(message),
-            })?);
-        }
-        body.push(&self.definition_card()?);
-        if self.definition.is_some() {
-            let mut cards = self.revisions_card(true, self.formula_rows()?)?;
-            cards.push(&self.revisions_card(false, self.routing_rows()?)?);
-            body.push(&s::render(Revisions { body: cards })?);
-        }
-        Ok(s::render(Panel { id: PANEL, body })?.as_str().to_owned())
-    }
-
-    /// What Factory knows about the product: the item it yields, or how to define one.
     fn definition_card(&self) -> Result<Html> {
         let body = if let Some(definition) = &self.definition {
             let label = match &self.item {
@@ -513,8 +404,24 @@ impl ProductPanel {
                 None => format!("Item {}", definition.item_id),
             };
             s::render(Facts {
-                label: "Output item",
-                value: &label,
+                id: "product-definition-facts",
+                items: vec![
+                    Fact {
+                        title: "Output item",
+                        id: "product-definition-item",
+                        value: Html::text(&label),
+                    },
+                    Fact {
+                        title: "Formula revisions",
+                        id: "product-definition-formula-count",
+                        value: Html::text(&self.formulas.len().to_string()),
+                    },
+                    Fact {
+                        title: "Routing revisions",
+                        id: "product-definition-routing-count",
+                        value: Html::text(&self.routings.len().to_string()),
+                    },
+                ],
             })?
         } else if self.can_manage {
             self.definition_form()?
@@ -531,12 +438,149 @@ impl ProductPanel {
             ..Card::default()
         })
     }
+
+    fn formulas_card(&self) -> Result<Html> {
+        let rows = formula_editor::revision_rows(
+            &self.formulas,
+            &self.items,
+            &self.units,
+            self.can_manage,
+        )?;
+        let table = s::table_in(
+            PANEL,
+            "formula-revisions-table",
+            "grid_formulas",
+            "Formula revisions",
+            &self.formulas_columns,
+            rows,
+            self.can_manage,
+            (
+                "No formulas",
+                "Publish a formula revision to define ingredients, outputs, and BOM properties.",
+            ),
+        )?;
+        let actions = if self.can_manage && !self.formula_editor.open {
+            s::render(Button {
+                id: "formula-new-revision",
+                variant: ButtonVariant::Primary,
+                button_type: "button",
+                event: "formula_open",
+                body: Html::text("New formula revision"),
+                ..Button::default()
+            })?
+        } else {
+            Html::EMPTY
+        };
+        let mut parts = vec![
+            s::render(SectionHeading {
+                id: "formula-revisions-heading",
+                title: "Product formulas",
+                count: Some(self.formulas.len()),
+                actions,
+                ..SectionHeading::default()
+            })?,
+            s::render(Card {
+                id: "formula-revisions",
+                inner_class: "p-0",
+                body: table,
+                ..Card::default()
+            })?,
+        ];
+        if self.can_manage && self.formula_editor.open {
+            parts.push(
+                self.formula_editor
+                    .render_editor(&self.items, &self.units)?,
+            );
+        }
+        s::render(Stack { parts })
+    }
+
+    fn routings_card(&self, definition: &Definition) -> Result<Html> {
+        let rows = routing_editor::revision_rows(
+            &self.routings,
+            &self.items,
+            &self.resources,
+            self.can_manage,
+        )?;
+        let table = s::table_in(
+            PANEL,
+            "routing-revisions-table",
+            "grid_routings",
+            "Routing revisions",
+            &self.routings_columns,
+            rows,
+            self.can_manage,
+            (
+                "No routings",
+                "Publish a routing revision to define operation steps and allowed resources.",
+            ),
+        )?;
+        let actions = if self.can_manage && !self.routing_editor.open {
+            s::render(Button {
+                id: "routing-new-revision",
+                variant: ButtonVariant::Primary,
+                button_type: "button",
+                event: "routing_open",
+                body: Html::text("New routing revision"),
+                ..Button::default()
+            })?
+        } else {
+            Html::EMPTY
+        };
+        let mut parts = vec![
+            s::render(SectionHeading {
+                id: "routing-revisions-heading",
+                title: "Product routings",
+                count: Some(self.routings.len()),
+                actions,
+                ..SectionHeading::default()
+            })?,
+            s::render(Card {
+                id: "routing-revisions",
+                inner_class: "p-0",
+                body: table,
+                ..Card::default()
+            })?,
+        ];
+        if self.can_manage && self.routing_editor.open {
+            parts.push(self.routing_editor.render_editor(
+                definition,
+                &self.items,
+                &self.resources,
+                self.formulas.last(),
+            )?);
+        }
+        s::render(Stack { parts })
+    }
+
+    pub(super) fn view(&self) -> Result<String> {
+        let mut parts = Vec::new();
+        let error = self.notice.alert("definition-error")?;
+        if !error.as_str().is_empty() {
+            parts.push(error);
+        }
+        if let Some(message) = self.saved {
+            parts.push(s::render(Alert {
+                kind: StatusKind::Success,
+                id: "definition-saved",
+                class: "mt-4",
+                body: Html::text(message),
+            })?);
+        }
+        parts.push(self.definition_card()?);
+        if let Some(definition) = &self.definition {
+            parts.push(self.formulas_card()?);
+            parts.push(self.routings_card(definition)?);
+        }
+        Ok(s::render(Panel {
+            id: PANEL,
+            body: s::render(Stack { parts })?,
+        })?
+        .as_str()
+        .to_owned())
+    }
 }
 
-/// The panel's frame: the host supplies the page and its header. Its ID is the
-/// one the Core product page gives this embed (`product-panel-` and the
-/// contribution ID with `.` and `/` as `-`); the host sends the panel's events
-/// to the element it names.
 #[derive(Template)]
 #[template(
     source = r#"<div id="{{ id }}" data-target="{{ id }}" class="space-y-5">{{ body|safe }}</div>"#,
@@ -544,25 +588,5 @@ impl ProductPanel {
 )]
 struct Panel<'a> {
     id: &'a str,
-    body: Html,
-}
-
-#[derive(Template)]
-#[template(
-    source = r#"<dl class="p-4"><dt class="text-sm text-muted">{{ label }}</dt><dd id="product-definition-item">{{ value }}</dd></dl>"#,
-    ext = "html"
-)]
-struct Facts<'a> {
-    label: &'a str,
-    value: &'a str,
-}
-
-/// The product's two revision cards, spaced as Bilimbi's `mt-5 space-y-5`.
-#[derive(Template)]
-#[template(
-    source = r#"<div class="mt-5 space-y-5">{{ body|safe }}</div>"#,
-    ext = "html"
-)]
-struct Revisions {
     body: Html,
 }

@@ -88,3 +88,8 @@ path = "src/labour_pages.rs"
 [[bin]]
 name = "factory-pages"
 path = "src/factory_pages.rs"
+
+# Guided Formula & Routing editor and Production Order lifecycle proof & browser host.
+[[bin]]
+name = "lifecycle-and-editor"
+path = "src/lifecycle_and_editor/main.rs"

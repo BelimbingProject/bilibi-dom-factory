@@ -1,14 +1,26 @@
-//! Bilimbi `ProductionExecution.Web.FloorLive`, behind one page adapter.
+//! Production Execution pages: Production Orders lifecycle (`/factory/orders`,
+//! `/factory/orders/{id}`), Shop floor (`/factory/floor`), and configuration
+//! code pages, behind one page adapter.
 mod codes;
 mod floor;
 mod labour;
+mod order_detail;
+mod order_detail_view;
+mod order_execution;
+mod order_execution_view;
+mod order_shared;
+mod orders_list;
+mod orders_list_view;
 mod shared;
 mod time;
 mod view;
 
+use bilibi_agent_api::page::PageContracts;
 use bilibi_database::Error;
 use bilibi_datetime::DisplayPolicy;
 use bilibi_factory_inventory::Inventory;
+use bilibi_factory_product_definition::ProductDefinition;
+use bilibi_product::Products;
 use bilibi_tenancy::Scope;
 use bilibi_ui::page::{
     LiveBody, LiveFuture, LiveInput, LiveRequest, LiveState, MountFuture, Page, PageBody,
@@ -20,54 +32,150 @@ use std::sync::Arc;
 pub(crate) struct Pages {
     pub(crate) execution: Arc<crate::ProductionExecution>,
     pub(crate) inventory: Arc<Inventory>,
+    pub(crate) product_definition: Arc<ProductDefinition>,
+    pub(crate) products: Arc<Products>,
+    pub(crate) contracts: Arc<PageContracts>,
     pub(crate) display: Arc<DisplayPolicy>,
     pub(crate) locales: Arc<bilibi_locale::Locales>,
 }
+
 impl Page<Scope, Error> for Pages {
     fn title(&self, operation: &str) -> Option<&'static str> {
-        if operation == "floor" {
-            Some("Shop floor")
-        } else {
-            codes::Kind::for_operation(operation)
+        match operation {
+            "orders" => Some("Production orders"),
+            "order" => Some("Production order"),
+            "floor" => Some("Shop floor"),
+            _ => codes::Kind::for_operation(operation)
                 .ok()
-                .map(|kind| kind.title())
+                .map(|kind| kind.title()),
         }
     }
+
     fn render<'a>(&'a self, request: PageRequest<'a, Scope>) -> PageFuture<'a, Error> {
         Box::pin(async move {
             let scope = request.scope.ok_or(Error::Unauthorized)?;
-            if request.operation != "floor" {
-                let mut codes = codes::Codes::new(self, request.operation)?;
-                codes.load(request.db, scope).await?;
-                return Ok(PageBody {
-                    html: codes.view()?,
-                    live: true,
-                    title: None,
-                });
+            match request.operation {
+                "orders" => {
+                    let mut list =
+                        orders_list::OrdersList::new(self, request.query, request.framed)?;
+                    list.load(request.db, scope).await?;
+                    Ok(PageBody {
+                        html: list.view()?,
+                        live: true,
+                        title: None,
+                    })
+                }
+                "order" => {
+                    let id =
+                        bilibi_ui::params::positive_id(request.path.get("id").map(String::as_str))
+                            .ok_or(Error::NotFound)?;
+                    let mut detail = order_detail::OrderDetail::new(self, id)?;
+                    detail.load(request.db, scope).await?;
+                    Ok(PageBody {
+                        html: detail.view()?,
+                        live: true,
+                        title: detail.title_name(),
+                    })
+                }
+                "floor" => {
+                    let mut floor = floor::Floor::new(self)?;
+                    floor.select(request.db, scope, request.query).await?;
+                    Ok(PageBody {
+                        html: floor.view()?,
+                        live: true,
+                        title: None,
+                    })
+                }
+                _ => {
+                    let mut codes = codes::Codes::new(self, request.operation)?;
+                    codes.load(request.db, scope).await?;
+                    Ok(PageBody {
+                        html: codes.view()?,
+                        live: true,
+                        title: None,
+                    })
+                }
             }
-            let mut floor = floor::Floor::new(self)?;
-            floor.select(request.db, scope, request.query).await?;
-            Ok(PageBody {
-                html: floor.view()?,
-                live: true,
-                title: None,
-            })
         })
     }
+
     fn mount<'a>(&'a self, request: PageRequest<'a, Scope>) -> MountFuture<'a, Scope, Error> {
         Box::pin(async move {
             let scope = request.scope.ok_or(Error::Unauthorized)?;
-            if request.operation != "floor" {
-                let mut codes = codes::Codes::new(self, request.operation)?;
-                codes.load(request.db, scope).await?;
-                return Ok(Some(Box::new(codes) as Box<dyn LiveState<Scope, Error>>));
+            match request.operation {
+                "orders" => {
+                    let mut list =
+                        orders_list::OrdersList::new(self, request.query, request.framed)?;
+                    list.load(request.db, scope).await?;
+                    Ok(Some(Box::new(list) as Box<dyn LiveState<Scope, Error>>))
+                }
+                "order" => {
+                    let id =
+                        bilibi_ui::params::positive_id(request.path.get("id").map(String::as_str))
+                            .ok_or(Error::NotFound)?;
+                    let mut detail = order_detail::OrderDetail::new(self, id)?;
+                    detail.load(request.db, scope).await?;
+                    Ok(Some(Box::new(detail) as Box<dyn LiveState<Scope, Error>>))
+                }
+                "floor" => {
+                    let mut floor = floor::Floor::new(self)?;
+                    floor.select(request.db, scope, request.query).await?;
+                    Ok(Some(Box::new(floor) as Box<dyn LiveState<Scope, Error>>))
+                }
+                _ => {
+                    let mut codes = codes::Codes::new(self, request.operation)?;
+                    codes.load(request.db, scope).await?;
+                    Ok(Some(Box::new(codes) as Box<dyn LiveState<Scope, Error>>))
+                }
             }
-            let mut floor = floor::Floor::new(self)?;
-            floor.select(request.db, scope, request.query).await?;
-            Ok(Some(Box::new(floor) as Box<dyn LiveState<Scope, Error>>))
         })
     }
 }
+
+impl LiveState<Scope, Error> for orders_list::OrdersList {
+    fn update<'a>(&'a mut self, request: LiveRequest<'a, Scope>) -> LiveFuture<'a, Error> {
+        Box::pin(async move {
+            match request.input {
+                LiveInput::Params(query) => self.params(request.db, request.scope, query).await?,
+                LiveInput::Refresh => self.load(request.db, request.scope).await?,
+                LiveInput::Event(payload) => {
+                    self.event(request.db, request.scope, request.credential, payload)
+                        .await?
+                }
+            }
+            let redirect = self.redirect.take();
+            let flash = self.redirect_flash.take();
+            Ok(LiveBody {
+                html: self.view()?,
+                query: self.query(),
+                redirect,
+                flash,
+                ..LiveBody::default()
+            })
+        })
+    }
+}
+
+impl LiveState<Scope, Error> for order_detail::OrderDetail {
+    fn update<'a>(&'a mut self, request: LiveRequest<'a, Scope>) -> LiveFuture<'a, Error> {
+        Box::pin(async move {
+            match request.input {
+                LiveInput::Params(_) | LiveInput::Refresh => {
+                    self.load(request.db, request.scope).await?
+                }
+                LiveInput::Event(payload) => {
+                    self.event(request.db, request.scope, request.credential, payload)
+                        .await?
+                }
+            }
+            Ok(LiveBody {
+                html: self.view()?,
+                ..LiveBody::default()
+            })
+        })
+    }
+}
+
 impl LiveState<Scope, Error> for floor::Floor {
     fn update<'a>(&'a mut self, request: LiveRequest<'a, Scope>) -> LiveFuture<'a, Error> {
         Box::pin(async move {

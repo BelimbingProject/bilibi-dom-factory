@@ -603,6 +603,12 @@ impl Completer {
         }
         bilibi_company::require_live(client, scope, company).await?;
         let order = orders::get_order(client, scope, company, order_id).await?;
+        if source == Source::Live
+            && order.status == crate::OrderStatus::Ended
+            && !orders::recorded(client, scope, company, &completion.request_id).await?
+        {
+            return Err(Error::OrderEnded);
+        }
         let selected = if source == Source::Import {
             let import = self
                 .inventory
@@ -697,13 +703,16 @@ impl Completer {
         }
         // The company row lock also serializes every Inventory posting.
         require_writable(tx.sql(), scope, company, true).await?;
-        tx.sql()
+        let status_row = tx
+            .sql()
             .query_opt(
-                "SELECT id FROM factory_production_orders WHERE tenant_id=$1 AND company_id=$2 AND id=$3 FOR UPDATE",
+                "SELECT status FROM factory_production_orders WHERE tenant_id=$1 AND company_id=$2 AND id=$3 FOR UPDATE",
                 &[&scope.tenant(), &company, &order.id],
             )
             .await?
             .ok_or(Error::OrderNotFound)?;
+        let current_status = crate::OrderStatus::parse(status_row.get("status"))
+            .ok_or(bilibi_database::Error::Invalid)?;
         // SystemTime's serde representation cannot encode pre-epoch times.
         // Refuse fallibly, retaining the fingerprint of every valid retry.
         let serialized = serde_json::to_value(request).map_err(|_| Error::InvalidExecution)?;
@@ -728,6 +737,9 @@ impl Completer {
                 return Err(Error::RequestIdConflict);
             }
             return Ok((execution, false));
+        }
+        if request.source == Source::Live && current_status == crate::OrderStatus::Ended {
+            return Err(Error::OrderEnded);
         }
         let transaction = self.post(tx, scope, company, order, request).await?;
         let (tenant, source) = (scope.tenant(), request.source.name());
