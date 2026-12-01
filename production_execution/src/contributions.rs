@@ -1,12 +1,12 @@
-//! Bilimbi.Factory.ProductionExecution.Contributions vocabulary. Menu and
-//! shop-floor and configuration pages.
+//! Bilimbi.Factory.ProductionExecution.Contributions vocabulary. Menu,
+//! Production Orders, shop-floor and configuration pages.
 use bilibi_authz::{CapabilityDefinition as C, RoleDefinition, VocabularyContribution, VOCABULARY};
 use bilibi_module_registry::{Contribution, Provenance};
 
 /// Reads of orders, executions and hold overrides (Bilimbi's shop floor view).
 pub(crate) const FLOOR_VIEW: &str = "factory.production-execution.floor.view";
 pub(crate) const VIEW: &str = "factory.production-execution.configuration.view";
-/// Creating orders and completing operations.
+/// Creating orders, lifecycle transitions and completing operations.
 pub(crate) const MANAGE: &str = "factory.production-execution.configuration.manage";
 /// Completing an operation from a historical source.
 pub(crate) const IMPORT: &str = "factory.production-execution.import";

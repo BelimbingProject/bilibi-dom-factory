@@ -311,9 +311,10 @@ strings (the first is the default); a currency is three upper-case letters.
 
 Materials (`/factory/materials`) sits under Production, and the `production.settings`
 group ("Settings", under Production) holds Units (`/factory/units`); each needs
-`factory.inventory.configuration.view`. Resources (Product Definition) also sits under
-Production, and Wastage reasons, Labour roles and Measurement types (Production
-Execution) sit under Settings.
+`factory.inventory.configuration.view`. Sibling Factory modules contribute their
+own menu items under `production` and `production.settings` (see
+[`product_definition/README.md`](../product_definition/README.md) and
+[`production_execution/README.md`](../production_execution/README.md)).
 
 ## Pages
 

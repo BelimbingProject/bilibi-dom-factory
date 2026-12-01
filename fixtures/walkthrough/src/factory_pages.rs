@@ -1,4 +1,4 @@
-//! V4 browser host for all twelve Factory routes. It creates no domain data;
+//! V4 browser host for all Factory routes. It creates no domain data;
 //! use a freshly migrated disposable database for the R1 empty-state sweep,
 //! or the XP1/XP2/XP3/XP4 walkthrough database for populated floor flows.
 use bilibi_authz::{grants::Grants, RoleDefinition, VocabularyContribution, VOCABULARY};

@@ -10,8 +10,8 @@ with the same module IDs, capability keys, table names and wording.
 | Module | Descriptor ID | Crate | State |
 | --- | --- | --- | --- |
 | [`inventory/`](inventory/README.md) | `factory/inventory` | `bilibi-factory-inventory` | units, stock locations and item settings (X0); item catalog (XI1); audited Material Transaction ledger, weighed receipts, transfers, consumption, corrections and stock reads (XI2); lot and unit genealogy, transforms, balances and the production posting authority (XI3); agent operations for locations, postings, stock, transaction and genealogy reads (H5); the five Inventory pages (XI4) |
-| [`product_definition/`](product_definition/README.md) | `factory/product_definition` | `bilibi-factory-product-definition` | resource types, resources, the manufacturing definition of a Core product and immutable formula/routing revisions (XD1); Resource types and Resources pages, and Factory's panel on the Core product page (XD2) |
-| [`production_execution/`](production_execution/README.md) | `factory/production_execution` | `bilibi-factory-production-execution` | production orders and live/import operation completion posted atomically through Inventory, with material hold rules and overrides (XP1); shop-floor capture and pages follow |
+| [`product_definition/`](product_definition/README.md) | `factory/product_definition` | `bilibi-factory-product-definition` | resource types, resources, the manufacturing definition of a Core product and immutable formula/routing revisions with BOM properties (XD1); Resource types and Resources pages, guided visual Formula & Routing editor on the Core product panel (XD2), and full read/reviewed safe-write operation contracts |
+| [`production_execution/`](production_execution/README.md) | `factory/production_execution` | `bilibi-factory-production-execution` | production orders with lifecycle transitions and live/import operation completion posted atomically through Inventory, with material hold rules and overrides (XP1); shop-floor capture, traces, yield and traveller PDFs (XP2); Shop floor and configuration pages (XP3/XP4); reviewed production operations (H6); Production Orders lifecycle UI (`/factory/orders`, `/factory/orders/{id}`) |
 
 Factory declares no dependency on any other Domain container, and no Domain
 depends on it; modules inside it depend on each other only through their
@@ -98,8 +98,7 @@ For XD1, use a separate freshly migrated disposable database and run
 the same fixture folder. This binary checks its runtime outcomes and exits
 nonzero on unexpected results. It covers typed properties, publication and
 concurrent version allocation, exact selection, retirement, authorization,
-tenant/company isolation, SQL immutability and audit records. No Product
-Definition pages exist until XD2; the facade walkthrough is its runnable entry.
+tenant/company isolation, SQL immutability and audit records.
 
 For H5, use a separate freshly migrated disposable database and run
 `BILIBI_FACTORY_FIXTURE=disposable cargo run --bin agent-operations` from the
@@ -122,9 +121,9 @@ For XP1, use a separate freshly migrated disposable database and run
 the same fixture folder. It checks its runtime outcomes and exits nonzero on
 unexpected ones: orders, live and imported completion posted through the
 Inventory authority, idempotent and concurrent retries, atomic rollback, hold
-rules and overrides, authorization, SQL immutability and audit. Production
-Execution has no pages until XP3/XP4; the facade walkthrough is its runnable
-entry.
+rules and overrides, authorization, SQL immutability and audit. See
+[`production_execution/README.md`](production_execution/README.md) for the
+subsequent shop-floor, reviewed-operations and lifecycle-UI walkthroughs.
 
 ## License
 

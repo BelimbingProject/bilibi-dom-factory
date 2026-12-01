@@ -69,10 +69,6 @@ Two live pages, mirroring Bilimbi `ProductDefinition.Web.*Live`, each a `FlexTab
 | `/factory/resources` | Resources (menu: Production → Resources) | New, Edit (type fixed), Retire behind `ConfirmDialog` through `resource.*` contracts. "Resource saved." / "Resource retired." |
 | `/products/{id}` | **Factory** panel on the Core product page (no Factory menu item or list) | For a product with no definition, choose the output item via `Combobox` (`definition.create`); then use the guided visual Formula & BOM Properties editor (`formula.publish`) and Routing Steps & Resources editor (`routing.publish`) with repeating row forms, `Combobox`/`MultiSelect` pickers, `Fold`, `ErrorSummary`, live compatibility guidance, and "Draft next" cloning from any revision. "Product definition created." / "Formula revision published." / "Routing revision published." |
 
-## Operation contracts
-
-`factory/product_definition` contributes full read and reviewed safe-write contracts under `factory.product_definition.` (`definition.list/get/create`, `formula.list/get/publish`, `routing.list/get/publish`, `resource_type.list/get/create/update/retire`, `resource.list/get/create/update/retire`) plus the `factory.product_definition` guide. Every Product Definition page write calls its shared contract through `PageContracts` with `Pending::None`.
-
 The panel is a Module Registry `Embed` in slot `record.product` for
 `EmbedContext::Record { kind: "core/product" }`. The host passes the product's
 ID as `product_id`, shows it only to an account holding the view capability and
@@ -87,6 +83,10 @@ use the guided structured editors above and submit validated payloads through
 their shared operation contracts. The output item choices come from Inventory's
 `list_items` (at most 500, as Bilimbi). An account with no company sees
 "Company not found" (Bilimbi's nil `company_id`).
+
+## Operation contracts
+
+`factory/product_definition` contributes full read and reviewed safe-write contracts under `factory.product_definition.` (`definition.list/get/create`, `formula.list/get/publish`, `routing.list/get/publish`, `resource_type.list/get/create/update/retire`, `resource.list/get/create/update/retire`) plus the `factory.product_definition` guide. Every Product Definition page write calls its shared contract through `PageContracts` with `Pending::None`.
 
 ## Inventory and history
 

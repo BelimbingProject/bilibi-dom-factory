@@ -1,6 +1,6 @@
 # Factory browser sweep
 
-`factory-pages` hosts all twelve Factory routes with the same disposable manager and viewer accounts. It adds no domain records and is never a production dependency or seed.
+`factory-pages` hosts all Factory routes with the same disposable manager and viewer accounts. It adds no domain records and is never a production dependency or seed.
 
 From a real Platform mount, migrate a fresh disposable PostgreSQL 18 database, then run:
 
@@ -14,11 +14,11 @@ BILIBI_FACTORY_FIXTURE=disposable \
   cargo run --bin factory-pages
 ```
 
-Sign in at the exact `APP_ORIGIN` as `manager@example.test` or `viewer@example.test`, using the Platform walkthrough password. The manager has Factory configuration, capture and supervisor permissions; the viewer can read the twelve routes and has no Factory writes. Both belong to Company 001. Existing direct grants still take precedence, including denies installed by other walkthroughs.
+Sign in at the exact `APP_ORIGIN` as `manager@example.test` or `viewer@example.test`, using the Platform walkthrough password. The manager has Factory configuration, capture and supervisor permissions; the viewer can read the Factory routes and has no Factory writes. Both belong to Company 001. Existing direct grants still take precedence, including denies installed by other walkthroughs.
 
 Set `BILIBI_ENV=development` for the disposable walkthrough commands too. Their permission-change proofs use authenticated administrative grants; the current Platform otherwise requires an enrolled second factor for those writes.
 
-Capture the empty routes before adding records: `materials`, `material-types`, `units`, `conversions`, `item-settings`, `resource-types`, `resources`, `definitions`, `floor`, `wastage-reasons`, `labour-roles`, and `measurement-types`, all under `/factory/`. Use both themes at 1440 × 1000 for the R1 reference, then a 768 × 1024 touch viewport for floor interactions. Keep screenshots, snapshots and comparisons outside the repository.
+Capture the empty routes before adding records: `materials`, `material-types`, `units`, `conversions`, `item-settings`, `resource-types`, `resources`, `orders`, `floor`, `wastage-reasons`, `labour-roles`, and `measurement-types`, all under `/factory/` (product definitions live on Core's `/products/{id}` Factory panel, and order details at `/factory/orders/{id}`). Use both themes at 1440 × 1000 for the R1 reference, then a 768 × 1024 touch viewport for floor interactions. Keep screenshots, snapshots and comparisons outside the repository.
 
 For populated floor flows, use a separate freshly migrated database. Run `production-execution`, `shop-floor`, `floor-pages`, then `labour-pages` once each with `BILIBI_FACTORY_FIXTURE=disposable` and the same `DATABASE_URL` and target directory. Finally run `factory-pages` against that database. Those walkthroughs exercise the facades and registered page adapters; the browser proves the controls and live transport. Use the order/run IDs printed by the walkthrough, rather than assuming sequence values. The root README and each module README describe their detailed contracts.
 

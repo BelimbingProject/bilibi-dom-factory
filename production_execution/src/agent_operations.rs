@@ -1,6 +1,7 @@
-//! Headless reach for Bilimbi ProductionExecution's facade-only writes.
-//! Previews execute the owner path and roll back; commits share the plan's
-//! MutationTransaction. No input or handler can supply a posting authority.
+//! Shared operation contracts for Production Execution reads, order lifecycle
+//! transitions, and operation completion. Previews execute the owner path and
+//! roll back; commits share the plan's MutationTransaction. No input or handler
+//! can supply a posting authority.
 use crate::{
     contributions::{FLOOR_VIEW, MANAGE},
     orders, Approver, Completion, Error, Execution, HoldOverride, HoldOverrideRequest, NewOrder,
