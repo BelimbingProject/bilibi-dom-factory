@@ -57,7 +57,7 @@ Every write rechecks `.manage` and the authorized writable company inside
   Routing inputs/outputs must be subsets of their respective formula item sets,
   and some operation must output the definition's item. It returns all three records.
 
-`process_config` accepts `process_family` (string/null), `properties` (object/null for company-defined physical and technical specifications with optional label, value/target, unit, and numeric min/max bounds where min cannot exceed max), `tolerances`, `output_roles`, and `material_hold_rules` (object/null). Nested values remain company data. Quantities become decimal strings. Resource properties use the same definitions, normalization and validation as material properties.
+`process_config` accepts `process_family` (string/null), `properties` (object/null for company-defined physical and technical specifications with optional label, value, unit, and numeric min/max bounds where min cannot exceed max), `tolerances`, `output_roles`, and `material_hold_rules` (object/null). Nested values remain company data. Quantities become decimal strings. Resource properties use the same definitions, normalization and validation as material properties.
 
 ## Pages
 
@@ -80,10 +80,11 @@ rechecks access on every event.
 
 Differences from Bilimbi, all deliberate: retire asks through the Platform's
 `ConfirmDialog` rather than `data-confirm`; the inline error is the Platform's
-alert; a form's JSON that does not decode is shown as "Property definitions is
-invalid" / "Properties is invalid" (Bilimbi hands the raw text to a changeset),
-and for revisions it reaches the facade as text so it answers "Invalid lines" /
-"Invalid operations" as in Bilimbi. The output item choices come from Inventory's
+alert; on the resource-type and resource pages, a form's JSON that does not
+decode is shown as "Property definitions is invalid" / "Properties is invalid"
+(Bilimbi hands the raw text to a changeset), while formula and routing revisions
+use the guided structured editors above and submit validated payloads through
+their shared operation contracts. The output item choices come from Inventory's
 `list_items` (at most 500, as Bilimbi). An account with no company sees
 "Company not found" (Bilimbi's nil `company_id`).
 
@@ -106,7 +107,8 @@ facade-validated references, not SQL dependencies on their tables. There is no
 cross-container dependency. Revisions have no edit/delete API, and PostgreSQL
 also refuses UPDATE, DELETE and TRUNCATE (stronger than the reference's
 facade-only immutability). Every saved row is audited with complete old/new data.
-There are no production seeds, agent operations, CSS or JavaScript.
+There are no production seeds, domain CSS or JavaScript. Reviewed agent
+operations are described under Operation contracts above.
 
 The pages are private (`src/web`); the crate exports only the facade and its
 service ID. Page proof: the container README's `product-definition-pages`.

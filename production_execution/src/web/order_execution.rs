@@ -3,7 +3,7 @@
 use super::{order_shared::push_error, shared as s, time};
 use bilibi_database::Result;
 use bilibi_datetime::DisplayContext;
-use bilibi_factory_inventory::Location;
+use bilibi_factory_inventory::{Location, Material};
 use bilibi_factory_product_definition::SelectedRevisions;
 use bilibi_ui::ErrorSummary;
 use rust_decimal::Decimal;
@@ -45,6 +45,7 @@ impl ExecutionDraft {
         &mut self,
         selected: Option<&SelectedRevisions>,
         locations: &[Location],
+        materials: &[Material],
         display: &DisplayContext,
     ) {
         self.open = true;
@@ -68,7 +69,7 @@ impl ExecutionDraft {
         if let Some(sel) = selected {
             if let Some(first_op) = sel.routing.operations.first() {
                 self.operation_code = first_op.code.clone();
-                self.seed_for_operation(sel, &first_op.code, &default_loc);
+                self.seed_for_operation(sel, &first_op.code, &default_loc, materials);
                 return;
             }
         }
@@ -88,7 +89,9 @@ impl ExecutionDraft {
         selected: &SelectedRevisions,
         op_code: &str,
         default_loc: &str,
+        materials: &[Material],
     ) {
+        self.clear_errors();
         let Some(op) = selected
             .routing
             .operations
@@ -96,6 +99,12 @@ impl ExecutionDraft {
             .find(|o| o.code == op_code)
         else {
             return;
+        };
+        let native_unit_id = |item_id: i64| -> Option<i64> {
+            materials
+                .iter()
+                .find(|m| m.item_id == item_id)
+                .map(|m| m.native_unit.id)
         };
         self.resource_id = op
             .allowed_resource_ids
@@ -106,13 +115,15 @@ impl ExecutionDraft {
             .inputs
             .iter()
             .map(|item_id| {
+                let native = native_unit_id(*item_id);
                 let qty = selected
                     .formula
                     .lines
                     .iter()
                     .find(|l| l.role == "input" && l.item_id == *item_id)
+                    .filter(|l| native == Some(l.unit_id))
                     .map(|l| l.quantity.clone())
-                    .unwrap_or_else(|| "1".into());
+                    .unwrap_or_default();
                 StockLineDraft {
                     item_id: item_id.to_string(),
                     location_id: default_loc.to_owned(),
@@ -126,6 +137,7 @@ impl ExecutionDraft {
             .outputs
             .iter()
             .map(|item_id| {
+                let native = native_unit_id(*item_id);
                 let formula_line = selected
                     .formula
                     .lines
@@ -135,8 +147,9 @@ impl ExecutionDraft {
                     item_id: item_id.to_string(),
                     location_id: default_loc.to_owned(),
                     quantity: formula_line
+                        .filter(|l| native == Some(l.unit_id))
                         .map(|l| l.quantity.clone())
-                        .unwrap_or_else(|| "1".into()),
+                        .unwrap_or_default(),
                     observation: "measured".into(),
                     output_role: formula_line
                         .and_then(|l| l.output_role.clone())
@@ -153,6 +166,7 @@ impl ExecutionDraft {
         payload: &Value,
         selected: Option<&SelectedRevisions>,
         locations: &[Location],
+        materials: &[Material],
     ) -> Result<bool> {
         let default_loc = locations
             .first()
@@ -184,7 +198,7 @@ impl ExecutionDraft {
                 if self.operation_code != prev_op {
                     if let Some(sel) = selected {
                         let code = self.operation_code.clone();
-                        self.seed_for_operation(sel, &code, &default_loc);
+                        self.seed_for_operation(sel, &code, &default_loc, materials);
                     }
                 }
             }
@@ -199,6 +213,7 @@ impl ExecutionDraft {
                 if let Ok(idx) = s::text(payload, "row").parse::<usize>() {
                     if idx < self.inputs.len() {
                         self.inputs.remove(idx);
+                        self.clear_errors();
                     }
                 }
             }
@@ -225,6 +240,7 @@ impl ExecutionDraft {
                 if let Ok(idx) = s::text(payload, "row").parse::<usize>() {
                     if idx < self.outputs.len() {
                         self.outputs.remove(idx);
+                        self.clear_errors();
                     }
                 }
             }

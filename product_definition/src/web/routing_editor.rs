@@ -139,6 +139,7 @@ impl RoutingEditor {
                 if let Some(idx) = s::row_index(payload, "row") {
                     if idx < self.steps.len() {
                         self.steps.remove(idx);
+                        self.clear_errors();
                     }
                 }
             }
@@ -146,6 +147,9 @@ impl RoutingEditor {
                 if let Some(idx) = s::row_index(payload, "row") {
                     if idx > 0 && idx < self.steps.len() {
                         self.steps.swap(idx - 1, idx);
+                        let (left, right) = self.steps.split_at_mut(idx);
+                        std::mem::swap(&mut left[idx - 1].sequence, &mut right[0].sequence);
+                        self.clear_errors();
                     }
                 }
             }
@@ -153,6 +157,9 @@ impl RoutingEditor {
                 if let Some(idx) = s::row_index(payload, "row") {
                     if idx + 1 < self.steps.len() {
                         self.steps.swap(idx, idx + 1);
+                        let (left, right) = self.steps.split_at_mut(idx + 1);
+                        std::mem::swap(&mut left[idx].sequence, &mut right[0].sequence);
+                        self.clear_errors();
                     }
                 }
             }
@@ -176,6 +183,7 @@ impl RoutingEditor {
                 if let Some(idx) = s::row_index(payload, "row") {
                     if idx < self.process.properties.len() {
                         self.process.properties.remove(idx);
+                        self.clear_errors();
                     }
                 }
             }
@@ -203,6 +211,7 @@ impl RoutingEditor {
                 if let Some(idx) = s::row_index(payload, "row") {
                     if idx < self.process.tolerances.len() {
                         self.process.tolerances.remove(idx);
+                        self.clear_errors();
                     }
                 }
             }
@@ -222,6 +231,7 @@ impl RoutingEditor {
                 if let Some(idx) = s::row_index(payload, "row") {
                     if idx < self.process.hold_rules.len() {
                         self.process.hold_rules.remove(idx);
+                        self.clear_errors();
                     }
                 }
             }

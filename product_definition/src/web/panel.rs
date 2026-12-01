@@ -76,6 +76,12 @@ impl ProductPanel {
 
     async fn load(&mut self, db: &Db, scope: &Scope) -> Result<()> {
         self.can_manage = s::can(db, scope, MANAGE).await?;
+        if !self.can_manage {
+            self.formula_editor.open = false;
+            self.formula_editor.clear_errors();
+            self.routing_editor.open = false;
+            self.routing_editor.clear_errors();
+        }
         self.definition = None;
         self.item = None;
         self.items = Vec::new();

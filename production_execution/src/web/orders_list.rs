@@ -148,12 +148,26 @@ impl OrdersList {
         self.load(db, scope).await
     }
 
+    fn clear_create_state(&mut self) {
+        self.draft.open = false;
+        self.draft.clear_errors();
+        self.definitions.clear();
+        self.formulas.clear();
+        self.routings.clear();
+        self.units.clear();
+    }
+
     pub(super) async fn load(&mut self, db: &Db, scope: &Scope) -> Result<()> {
-        self.can_manage = s::can(db, scope, caps::MANAGE).await?;
         self.error = None;
+        self.orders.clear();
+        self.total = 0;
+        self.product_names.clear();
+        self.can_manage = s::can(db, scope, caps::MANAGE).await?;
+        if !self.can_manage {
+            self.clear_create_state();
+        }
         let Ok(company) = s::company(scope) else {
-            self.orders.clear();
-            self.total = 0;
+            self.clear_create_state();
             self.error = Some("Company not found".into());
             return Ok(());
         };
@@ -185,21 +199,24 @@ impl OrdersList {
             limit: Some(limit),
             offset,
         };
-        match self
-            .pages
-            .execution
-            .list_orders_filtered(db, scope, company, &filter)
-            .await
-        {
+        match os::refusal(
+            self.pages
+                .execution
+                .list_orders_filtered(db, scope, company, &filter)
+                .await,
+        )? {
             Ok(page) => {
                 self.orders = page.orders;
                 self.total = page.total.max(0) as u64;
                 self.columns.load(&self.orders, |o| o.id.to_string());
             }
-            Err(error) => {
+            Err(message) => {
                 self.orders.clear();
                 self.total = 0;
-                self.error = Some(error.to_string());
+                self.product_names.clear();
+                self.clear_create_state();
+                self.error = Some(message);
+                return Ok(());
             }
         }
         if self.draft.open && self.can_manage {
@@ -209,20 +226,24 @@ impl OrdersList {
     }
 
     async fn load_create_choices(&mut self, db: &Db, scope: &Scope, company: i64) -> Result<()> {
-        if let Ok(defs) = self
-            .pages
-            .product_definition
-            .list_definitions(db, scope, company, Some(500))
-            .await
-        {
+        self.definitions.clear();
+        self.units.clear();
+        if let Ok(defs) = os::refusal(
+            self.pages
+                .product_definition
+                .list_definitions(db, scope, company, Some(500))
+                .await
+                .map_err(crate::Error::from),
+        )? {
             self.definitions = defs;
         }
-        if let Ok(units) = self
-            .pages
-            .inventory
-            .list_units(db, scope, company, None)
-            .await
-        {
+        if let Ok(units) = os::refusal(
+            self.pages
+                .inventory
+                .list_units(db, scope, company, None)
+                .await
+                .map_err(crate::Error::from),
+        )? {
             self.units = units;
         }
         self.load_revisions_for_selected_product(db, scope, company)
@@ -249,12 +270,13 @@ impl OrdersList {
             self.draft.routing_version.clear();
             return Ok(());
         };
-        if let Ok(formulas) = self
-            .pages
-            .product_definition
-            .list_formula_revisions(db, scope, company, product_id, Some(500))
-            .await
-        {
+        if let Ok(formulas) = os::refusal(
+            self.pages
+                .product_definition
+                .list_formula_revisions(db, scope, company, product_id, Some(500))
+                .await
+                .map_err(crate::Error::from),
+        )? {
             self.formulas = formulas;
             if self.draft.formula_version.is_empty()
                 || !self
@@ -269,12 +291,13 @@ impl OrdersList {
                     .unwrap_or_default();
             }
         }
-        if let Ok(routings) = self
-            .pages
-            .product_definition
-            .list_routing_revisions(db, scope, company, product_id, Some(500))
-            .await
-        {
+        if let Ok(routings) = os::refusal(
+            self.pages
+                .product_definition
+                .list_routing_revisions(db, scope, company, product_id, Some(500))
+                .await
+                .map_err(crate::Error::from),
+        )? {
             self.routings = routings;
             if self.draft.routing_version.is_empty()
                 || !self
@@ -336,9 +359,10 @@ impl OrdersList {
             _ => return Err(Error::Invalid),
         }
         if !s::can(db, scope, caps::MANAGE).await? {
-            self.draft.open = false;
+            self.clear_create_state();
+            self.load(db, scope).await?;
             self.error = Some("You do not have permission to create production orders.".into());
-            return self.load(db, scope).await;
+            return Ok(());
         }
         let Ok(company) = s::company(scope) else {
             self.error = Some("Company not found".into());

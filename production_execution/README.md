@@ -208,12 +208,6 @@ H6 adds headless order creation, live/import completion and hold-override reads 
 | `execution.list`, `execution.list_in_range`, `execution.get`, `hold_override.list` | `floor.view` |
 | `order.create`, `order.release`, `order.start`, `order.end`, `operation.complete` | Reviewed safe write; `configuration.manage` and the facade's sibling grants |
 
-## Production Orders UI
-
-`/factory/orders` (Production → Production orders) and `/factory/orders/{id}` deliver the full Production Order lifecycle UI (`Create`, `Release`, `Start`, `Record execution`, `End/Close`) using Platform `base/ui` components only (`PageVariant::List`/`Detail`, `FilterToolbar`, `FlexTable`, `Pagination`, `Combobox`, `Modal`, `ConfirmDialog`, `Facts`, `StatStrip`, `Fold`, `ErrorSummary`, `BackLink`). Every lifecycle and execution write calls its shared operation contract through `PageContracts`, declared in `PAGE_WRITES`.
-
-Run `lifecycle-and-editor` from `fixtures/walkthrough` on a freshly migrated disposable database to verify the guided Formula & Routing editor, BOM properties, full Production Order lifecycle transitions, live operation execution posting, closed-order refusal, and full AI parity; set `BILIBI_LIFECYCLE_SERVE=yes` to keep the composed app running for interactive browser verification.
-
 The searchable guide `factory.production_execution` documents inputs and workflow. Both HTTP (`/api/v1/operations`, `/api/v1/plans`, `/api/v1/plans/commit`) and MCP expose the same registry; every operation serves every door (`channels: every`) and lists no step-up, as Bilimbi has none. Direct writes are refused. Every input includes `company_id`; reads take `order_id` or `execution_id` as applicable and lists accept an optional `limit` bounded by the facade. Quantities are exact decimal strings, timestamps are RFC3339 with offsets. Pre-1970 completion/override timestamps are refused because the existing retry fingerprint cannot serialize them.
 
 `order.create` takes the `NewOrder` fields above. Commit it before using the returned ID in a completion plan. `operation.complete` takes `order_id`, `source` (`live` or `import`) and the `Completion` fields above. Omitted `unit_id` uses the immutable native unit; every non-native line must supply `conversion_version`, so publishing a newer conversion cannot silently change an approved draw. Output lines may create an identity (`kind`, `code`, optional `dimensions`); previews use symbolic identities, never predicted IDs, and commits return resolved IDs in signed posting entries. Record the order/identity in an earlier plan before citing its generated ID.
@@ -229,6 +223,12 @@ DATABASE_URL=postgres://bilibi:bilibi@127.0.0.1:5438/<disposable-db> \
 ```
 
 To exercise HTTP/MCP too, start `bilibi-web run` against that same database and set `BILIBI_FACTORY_API` to its local address when running the proof. The executable installs only disposable fixture accounts, creates actual units/materials/definitions/stock, reviews and commits production operations, and checks generated-identity/conversion evidence, import/override denial logs and revocation, replay/conflict, tenant isolation, malformed inputs, single-use plans, and whole-plan rollback after a later overdraw. The optional edge checks obtain a real device-grant token, create/complete through HTTP and consume through MCP with an authenticated agent recorder; tokens and plan codes are never printed. It adds no production routes, accounts or data.
+
+## Production Orders UI
+
+`/factory/orders` (Production → Production orders) and `/factory/orders/{id}` deliver the full Production Order lifecycle UI (`Create`, `Release`, `Start`, `Record execution`, `End/Close`) using Platform `base/ui` components only (`PageVariant::List`/`Detail`, `FilterToolbar`, `FlexTable`, `Pagination`, `Combobox`, `Modal`, `ConfirmDialog`, `Facts`, `StatStrip`, `Fold`, `ErrorSummary`, `BackLink`). Every lifecycle and execution write calls its shared operation contract through `PageContracts`, declared in `PAGE_WRITES`.
+
+Run `lifecycle-and-editor` from `fixtures/walkthrough` on a freshly migrated disposable database to verify the guided Formula & Routing editor, BOM properties, full Production Order lifecycle transitions, live operation execution posting, closed-order refusal, and full AI parity; set `BILIBI_LIFECYCLE_SERVE=yes` to keep the composed app running for interactive browser verification.
 
 
 ## Upgrade notes for agents

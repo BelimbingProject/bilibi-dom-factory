@@ -8,7 +8,7 @@ use super::{
     shared as s,
 };
 use bilibi_database::Result;
-use bilibi_factory_inventory::{Item, Location};
+use bilibi_factory_inventory::{Item, Location, Material};
 use bilibi_factory_product_definition::{Resource, SelectedRevisions};
 use bilibi_ui::{
     Button, ButtonVariant, Choice, EmptyState, Fold, Form, Html, InputKind, Modal, ModalWidth,
@@ -19,6 +19,7 @@ impl ExecutionDraft {
         &self,
         selected: Option<&SelectedRevisions>,
         items: &[Item],
+        materials: &[Material],
         locations: &[Location],
         resources: &[Resource],
         can_override: bool,
@@ -26,6 +27,13 @@ impl ExecutionDraft {
         if !self.open {
             return Ok(Html::EMPTY);
         }
+        let native_unit_code = |item_id: &str| -> Option<&str> {
+            let id = item_id.trim().parse::<i64>().ok()?;
+            materials
+                .iter()
+                .find(|m| m.item_id == id)
+                .map(|m| m.native_unit.code.as_str())
+        };
         let op = selected.and_then(|sel| {
             sel.routing
                 .operations
@@ -167,10 +175,14 @@ impl ExecutionDraft {
                 loc_choices.clone(),
             );
             loc.errors = errors_for(&self.errors, &format!("{dom}-loc"));
+            let qty_label = match native_unit_code(&line.item_id) {
+                Some(code) => format!("Quantity ({code})"),
+                None => "Quantity".into(),
+            };
             let mut qty = grid_field(
                 format!("{dom}-qty"),
                 "ein[quantity]".into(),
-                "Quantity",
+                &qty_label,
                 &line.quantity,
             );
             qty.attrs.extra.push(("inputmode".into(), "decimal".into()));
@@ -269,10 +281,14 @@ impl ExecutionDraft {
                 loc_choices.clone(),
             );
             loc.errors = errors_for(&self.errors, &format!("{dom}-loc"));
+            let qty_label = match native_unit_code(&line.item_id) {
+                Some(code) => format!("Quantity ({code})"),
+                None => "Quantity".into(),
+            };
             let mut qty = grid_field(
                 format!("{dom}-qty"),
                 "eout[quantity]".into(),
-                "Quantity",
+                &qty_label,
                 &line.quantity,
             );
             qty.attrs.extra.push(("inputmode".into(), "decimal".into()));

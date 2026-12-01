@@ -37,7 +37,7 @@ fn valid_properties(value: &Value) -> bool {
                 for (field, field_val) in spec {
                     let ok = match field.as_str() {
                         "label" | "unit" => field_val.is_null() || field_val.is_string(),
-                        "value" | "target" => {
+                        "value" => {
                             field_val.is_null()
                                 || field_val.is_string()
                                 || field_val.is_number()

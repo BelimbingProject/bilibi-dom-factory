@@ -78,18 +78,10 @@ impl ProcessConfigDraft {
                             Some(Value::Bool(b)) => b.to_string(),
                             _ => String::new(),
                         };
-                        let value = {
-                            let v = as_str("value");
-                            if v.is_empty() {
-                                as_str("target")
-                            } else {
-                                v
-                            }
-                        };
                         draft.properties.push(PropertyDraft {
                             key: key.clone(),
                             label: as_str("label"),
-                            value,
+                            value: as_str("value"),
                             unit: as_str("unit"),
                             min: as_str("min"),
                             max: as_str("max"),
@@ -313,7 +305,18 @@ impl ProcessConfigDraft {
                 );
                 continue;
             };
-            rules_map.insert(item_id.to_string(), json!({"hours": hrs}));
+            let key = item_id.to_string();
+            let entry = json!({"hours": hrs});
+            match rules_map.get_mut(&key) {
+                None => {
+                    rules_map.insert(key, entry);
+                }
+                Some(Value::Array(list)) => list.push(entry),
+                Some(existing) => {
+                    let prev = existing.take();
+                    *existing = Value::Array(vec![prev, entry]);
+                }
+            }
         }
         if !rules_map.is_empty() {
             config.insert("material_hold_rules".into(), Value::Object(rules_map));
@@ -651,7 +654,7 @@ pub(super) fn summarize_process_config(config: &Map<String, Value>, items: &[Ite
                         .unwrap_or(key);
                     let val = spec
                         .get("value")
-                        .or_else(|| spec.get("target"))
+                        .filter(|v| !v.is_null())
                         .map(|v| {
                             v.as_str()
                                 .map(str::to_owned)
@@ -662,21 +665,35 @@ pub(super) fn summarize_process_config(config: &Map<String, Value>, items: &[Ite
                         .get("unit")
                         .and_then(Value::as_str)
                         .filter(|s| !s.is_empty());
-                    let min = spec.get("min").and_then(Value::as_str);
-                    let max = spec.get("max").and_then(Value::as_str);
-                    let mut out = format!("{label}: {val}");
+                    let bound = |k: &str| match spec.get(k) {
+                        Some(Value::String(s)) if !s.is_empty() => Some(s.clone()),
+                        Some(Value::Number(n)) => Some(n.to_string()),
+                        _ => None,
+                    };
+                    let min = bound("min");
+                    let max = bound("max");
+                    let mut body = val;
                     if let Some(u) = unit {
-                        out.push(' ');
-                        out.push_str(u);
+                        if !body.is_empty() {
+                            body.push(' ');
+                        }
+                        body.push_str(u);
                     }
                     if min.is_some() || max.is_some() {
-                        out.push_str(&format!(
-                            " ({}..{})",
-                            min.unwrap_or("—"),
-                            max.unwrap_or("—")
+                        if !body.is_empty() {
+                            body.push(' ');
+                        }
+                        body.push_str(&format!(
+                            "({}..{})",
+                            min.as_deref().unwrap_or("—"),
+                            max.as_deref().unwrap_or("—")
                         ));
                     }
-                    out
+                    if body.is_empty() {
+                        label.to_owned()
+                    } else {
+                        format!("{label}: {body}")
+                    }
                 }
                 Value::String(s) => format!("{key}: {s}"),
                 other => format!("{key}: {other}"),
@@ -701,8 +718,18 @@ pub(super) fn summarize_process_config(config: &Map<String, Value>, items: &[Ite
                 .and_then(|id| items.iter().find(|i| i.id == id))
                 .map(|i| i.sku.clone())
                 .unwrap_or_else(|| format!("Item {item_key}"));
-            if let Some(hours) = rule.get("hours").and_then(Value::as_i64) {
-                parts.push(format!("Hold {item_label}: {hours}h"));
+            let mut push_hours = |entry: &Value| {
+                if let Some(hours) = entry.get("hours").and_then(Value::as_i64) {
+                    parts.push(format!("Hold {item_label}: {hours}h"));
+                }
+            };
+            match rule {
+                Value::Array(list) => {
+                    for entry in list {
+                        push_hours(entry);
+                    }
+                }
+                other => push_hours(other),
             }
         }
     }

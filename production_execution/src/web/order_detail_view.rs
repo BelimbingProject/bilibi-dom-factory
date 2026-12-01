@@ -483,6 +483,9 @@ impl OrderDetail {
     }
 
     fn dialog(&self) -> Result<Html> {
+        if !self.can_manage {
+            return Ok(Html::EMPTY);
+        }
         if let Some(transition) = self.pending_transition {
             let dialog = match transition {
                 PendingTransition::Release => ConfirmDialog {
@@ -518,6 +521,7 @@ impl OrderDetail {
         self.execution_draft.render_modal(
             self.selected.as_ref(),
             &self.items,
+            &self.materials,
             &self.locations,
             &self.resources,
             self.can_override,
@@ -610,7 +614,7 @@ fn format_property_spec(key: &str, val: &Value) -> (String, String) {
                 .to_owned();
             let v = spec
                 .get("value")
-                .or_else(|| spec.get("target"))
+                .filter(|x| !x.is_null())
                 .map(|x| {
                     x.as_str()
                         .map(str::to_owned)
@@ -621,8 +625,13 @@ fn format_property_spec(key: &str, val: &Value) -> (String, String) {
                 .get("unit")
                 .and_then(Value::as_str)
                 .filter(|s| !s.is_empty());
-            let min = spec.get("min").and_then(Value::as_str);
-            let max = spec.get("max").and_then(Value::as_str);
+            let bound = |k: &str| match spec.get(k) {
+                Some(Value::String(s)) if !s.is_empty() => Some(s.clone()),
+                Some(Value::Number(n)) => Some(n.to_string()),
+                _ => None,
+            };
+            let min = bound("min");
+            let max = bound("max");
             let mut out = v;
             if let Some(u) = unit {
                 if !out.is_empty() {
@@ -631,10 +640,13 @@ fn format_property_spec(key: &str, val: &Value) -> (String, String) {
                 out.push_str(u);
             }
             if min.is_some() || max.is_some() {
+                if !out.is_empty() {
+                    out.push(' ');
+                }
                 out.push_str(&format!(
-                    " ({}..{})",
-                    min.unwrap_or("—"),
-                    max.unwrap_or("—")
+                    "({}..{})",
+                    min.as_deref().unwrap_or("—"),
+                    max.as_deref().unwrap_or("—")
                 ));
             }
             (label, out)

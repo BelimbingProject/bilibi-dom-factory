@@ -122,6 +122,7 @@ impl FormulaEditor {
                 if let Some(idx) = s::row_index(payload, "row") {
                     if idx < self.inputs.len() {
                         self.inputs.remove(idx);
+                        self.clear_errors();
                     }
                 }
             }
@@ -146,6 +147,7 @@ impl FormulaEditor {
                 if let Some(idx) = s::row_index(payload, "row") {
                     if idx < self.outputs.len() {
                         self.outputs.remove(idx);
+                        self.clear_errors();
                     }
                 }
             }
@@ -167,6 +169,7 @@ impl FormulaEditor {
                 if let Some(idx) = s::row_index(payload, "row") {
                     if idx < self.process.properties.len() {
                         self.process.properties.remove(idx);
+                        self.clear_errors();
                     }
                 }
             }
@@ -194,6 +197,7 @@ impl FormulaEditor {
                 if let Some(idx) = s::row_index(payload, "row") {
                     if idx < self.process.tolerances.len() {
                         self.process.tolerances.remove(idx);
+                        self.clear_errors();
                     }
                 }
             }
@@ -213,6 +217,7 @@ impl FormulaEditor {
                 if let Some(idx) = s::row_index(payload, "row") {
                     if idx < self.process.hold_rules.len() {
                         self.process.hold_rules.remove(idx);
+                        self.clear_errors();
                     }
                 }
             }

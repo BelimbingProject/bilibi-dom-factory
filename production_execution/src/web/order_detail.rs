@@ -5,7 +5,7 @@ use super::{order_execution::ExecutionDraft, order_shared as os, shared as s, Pa
 use crate::{contributions as caps, traveller::Traveller, Execution, Order};
 use bilibi_database::{Db, Error, Result};
 use bilibi_datetime::DisplayContext;
-use bilibi_factory_inventory::{Item, Location, Unit};
+use bilibi_factory_inventory::{Item, Location, Material, Unit};
 use bilibi_factory_product_definition::{Resource, SelectedRevisions};
 use bilibi_tenancy::Scope;
 use bilibi_ui::{BuiltinColumn, ListColumns};
@@ -28,6 +28,7 @@ pub(super) struct OrderDetail {
     pub(super) executions: Vec<Execution>,
     pub(super) product_names: HashMap<i64, (String, String)>,
     pub(super) items: Vec<Item>,
+    pub(super) materials: Vec<Material>,
     pub(super) units: Vec<Unit>,
     pub(super) locations: Vec<Location>,
     pub(super) resources: Vec<Resource>,
@@ -63,6 +64,7 @@ impl OrderDetail {
             executions: Vec::new(),
             product_names: HashMap::new(),
             items: Vec::new(),
+            materials: Vec::new(),
             units: Vec::new(),
             locations: Vec::new(),
             resources: Vec::new(),
@@ -115,10 +117,28 @@ impl OrderDetail {
     }
 
     pub(super) async fn load(&mut self, db: &Db, scope: &Scope) -> Result<()> {
+        self.error = None;
+        self.order = None;
+        self.traveller = None;
+        self.selected = None;
+        self.executions.clear();
+        self.product_names.clear();
+        self.items.clear();
+        self.materials.clear();
+        self.units.clear();
+        self.locations.clear();
+        self.resources.clear();
         self.can_manage = s::can(db, scope, caps::MANAGE).await?;
         self.can_override = s::can(db, scope, caps::HOLD_OVERRIDE).await?;
+        if !self.can_manage {
+            self.pending_transition = None;
+            self.execution_draft.open = false;
+            self.execution_draft.clear_errors();
+        }
         let Ok(company) = s::company(scope) else {
-            self.order = None;
+            self.pending_transition = None;
+            self.execution_draft.open = false;
+            self.execution_draft.clear_errors();
             self.error = Some("Company not found".into());
             return Ok(());
         };
@@ -138,54 +158,82 @@ impl OrderDetail {
             Ok(pair) => pair,
             Err(crate::Error::OrderNotFound) => return Err(Error::NotFound),
             Err(error) => {
-                self.error = Some(error.to_string());
+                if let Err(message) = os::refusal::<()>(Err(error))? {
+                    self.pending_transition = None;
+                    self.execution_draft.open = false;
+                    self.execution_draft.clear_errors();
+                    self.error = Some(message);
+                }
                 return Ok(());
             }
         };
+        if order.status != crate::OrderStatus::Started {
+            self.execution_draft.open = false;
+            self.execution_draft.clear_errors();
+        }
         self.product_names = os::load_product_names(db, &self.pages.products, scope).await?;
-        self.selected = self
-            .pages
-            .product_definition
-            .select_revisions(
-                db,
-                scope,
-                company,
-                order.product_id,
-                order.formula_version,
-                order.routing_version,
-            )
-            .await
-            .ok();
-        self.executions = self
-            .pages
-            .execution
-            .list_executions(db, scope, company, order.id, None)
-            .await
-            .unwrap_or_default();
-        self.items = self
-            .pages
-            .inventory
-            .list_items(db, scope, company, None, Some(500))
-            .await
-            .unwrap_or_default();
-        self.units = self
-            .pages
-            .inventory
-            .list_units(db, scope, company, None)
-            .await
-            .unwrap_or_default();
-        self.locations = self
-            .pages
-            .inventory
-            .list_locations(db, scope, company, Some(500))
-            .await
-            .unwrap_or_default();
-        self.resources = self
-            .pages
-            .product_definition
-            .list_resources(db, scope, company, Some(500))
-            .await
-            .unwrap_or_default();
+        self.selected = os::refusal(
+            self.pages
+                .product_definition
+                .select_revisions(
+                    db,
+                    scope,
+                    company,
+                    order.product_id,
+                    order.formula_version,
+                    order.routing_version,
+                )
+                .await
+                .map_err(crate::Error::from),
+        )?
+        .ok();
+        self.executions = os::refusal(
+            self.pages
+                .execution
+                .list_executions(db, scope, company, order.id, None)
+                .await,
+        )?
+        .unwrap_or_default();
+        self.items = os::refusal(
+            self.pages
+                .inventory
+                .list_items(db, scope, company, None, Some(500))
+                .await
+                .map_err(crate::Error::from),
+        )?
+        .unwrap_or_default();
+        self.materials = os::refusal(
+            self.pages
+                .inventory
+                .list_materials(db, scope, company, Some(500))
+                .await
+                .map_err(crate::Error::from),
+        )?
+        .unwrap_or_default();
+        self.units = os::refusal(
+            self.pages
+                .inventory
+                .list_units(db, scope, company, None)
+                .await
+                .map_err(crate::Error::from),
+        )?
+        .unwrap_or_default();
+        self.locations = os::refusal(
+            self.pages
+                .inventory
+                .list_locations(db, scope, company, Some(500))
+                .await
+                .map_err(crate::Error::from),
+        )?
+        .unwrap_or_default();
+        self.resources = os::refusal(
+            self.pages
+                .product_definition
+                .list_resources(db, scope, company, Some(500))
+                .await
+                .map_err(crate::Error::from),
+        )?
+        .unwrap_or_default();
 
         self.order = Some(order);
         self.traveller = Some(traveller);
@@ -250,8 +298,10 @@ impl OrderDetail {
         if !s::can(db, scope, caps::MANAGE).await? {
             self.pending_transition = None;
             self.execution_draft.open = false;
+            self.execution_draft.clear_errors();
+            self.load(db, scope).await?;
             self.error = Some("You do not have permission to manage production orders.".into());
-            return self.load(db, scope).await;
+            return Ok(());
         }
         self.error = None;
         match kind {
@@ -307,6 +357,7 @@ impl OrderDetail {
                 self.execution_draft.open_fresh(
                     self.selected.as_ref(),
                     &self.locations,
+                    &self.materials,
                     &self.display,
                 );
                 return Ok(());
@@ -322,6 +373,7 @@ impl OrderDetail {
             payload,
             self.selected.as_ref(),
             &self.locations,
+            &self.materials,
         )? {
             return Ok(());
         }

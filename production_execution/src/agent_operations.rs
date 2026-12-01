@@ -326,20 +326,23 @@ impl Write {
                 )
             }
             Self::Release | Self::Start | Self::End => {
-                let (from, to, summary) = match self {
+                let (from, to, stage_field, summary) = match self {
                     Self::Release => (
                         OrderStatus::Created,
                         OrderStatus::Released,
+                        "released_at",
                         "Release the production order to the shop floor",
                     ),
                     Self::Start => (
                         OrderStatus::Released,
                         OrderStatus::Started,
+                        "started_at",
                         "Start production on the order",
                     ),
                     Self::End => (
                         OrderStatus::Started,
                         OrderStatus::Ended,
+                        "ended_at",
                         "End and close the production order",
                     ),
                     _ => unreachable!(),
@@ -364,7 +367,11 @@ impl Write {
                     )
                     .await
                     .map_err(refuse)?;
-                Ok(json!({"summary": summary, "order": order_json(&order)}))
+                let mut value = order_json(&order);
+                if review {
+                    value[stage_field] = json!("assigned when recorded");
+                }
+                Ok(json!({"summary": summary, "order": value}))
             }
             Self::Complete => {
                 let (source, completion) = completion(input)?;

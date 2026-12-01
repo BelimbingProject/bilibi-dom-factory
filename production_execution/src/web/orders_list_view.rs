@@ -61,7 +61,7 @@ impl OrdersList {
     }
 
     fn create_modal(&self) -> Result<Html> {
-        if !self.draft.open {
+        if !self.can_manage || !self.draft.open {
             return Ok(Html::EMPTY);
         }
         let product_choices: Vec<Choice> = self

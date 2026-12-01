@@ -39,7 +39,10 @@ pub(super) fn refusal<T>(
 ) -> Result<std::result::Result<T, String>> {
     match outcome {
         Ok(value) => Ok(Ok(value)),
-        Err(Error::Access(DbError::Unauthorized)) => Err(DbError::Unauthorized),
+        Err(
+            Error::Access(DbError::Unauthorized)
+            | Error::Inventory(bilibi_factory_inventory::Error::Access(DbError::Unauthorized)),
+        ) => Err(DbError::Unauthorized),
         Err(error) => Ok(Err(error.to_string())),
     }
 }

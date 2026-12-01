@@ -17,6 +17,22 @@ use bilibi_ui::{
 use serde_json::Value;
 use std::{collections::HashMap, time::SystemTime};
 
+pub(super) fn refusal<T>(
+    outcome: std::result::Result<T, crate::Error>,
+) -> Result<std::result::Result<T, String>> {
+    match outcome {
+        Ok(value) => Ok(Ok(value)),
+        Err(
+            crate::Error::Access(DbError::Unauthorized)
+            | crate::Error::Inventory(bilibi_factory_inventory::Error::Access(DbError::Unauthorized))
+            | crate::Error::ProductDefinition(bilibi_factory_product_definition::Error::Access(
+                DbError::Unauthorized,
+            )),
+        ) => Err(DbError::Unauthorized),
+        Err(error) => Ok(Err(error.to_string())),
+    }
+}
+
 pub(super) async fn submit_contract(
     contracts: &PageContracts,
     db: &mut Db,
