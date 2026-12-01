@@ -320,6 +320,22 @@ pub(crate) async fn update(
     let item_before = items::fetch(tx.sql(), scope, company_id, item_id, true).await?;
     let settings = settings::effective(tx.sql(), store, scope, company_id).await?;
     let item = items::updated(&item_before, update, &settings)?;
+    if item.currency_code != item_before.currency_code {
+        let posted: bool = tx
+            .sql()
+            .query_one(
+                "SELECT EXISTS(SELECT 1 FROM factory_inventory_transaction_entries WHERE tenant_id=$1 AND company_id=$2 AND material_id=$3)",
+                &[&scope.tenant(), &company_id, &id],
+            )
+            .await?
+            .get(0);
+        if posted {
+            return Err(Error::Invalid(vec![FieldError {
+                field: "currency_code",
+                message: "cannot change once transactions are recorded".into(),
+            }]));
+        }
+    }
     Ok(tx
         .mutate(move |sql| {
             Box::pin(async move {

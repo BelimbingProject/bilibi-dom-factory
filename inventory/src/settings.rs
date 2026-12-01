@@ -154,3 +154,22 @@ pub(crate) async fn configure(
     }
     effective(tx.sql(), settings, scope, company_id).await
 }
+
+/// The company's configured IANA timezone (`localization.timezone`), falling
+/// back to `UTC` when unset or unrecognised.
+pub(crate) async fn company_timezone(
+    client: &(impl GenericClient + Sync),
+    settings: &Settings,
+    scope: &Scope,
+    company_id: i64,
+) -> Result<String, Error> {
+    let resolved = settings
+        .get(client, scope, target(company_id)?, "localization.timezone")
+        .await?;
+    Ok(resolved
+        .value
+        .as_str()
+        .filter(|zone| bilibi_datetime::valid_timezone(zone))
+        .unwrap_or("UTC")
+        .to_owned())
+}

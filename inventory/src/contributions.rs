@@ -76,6 +76,14 @@ bilibi_menu::contribute!(
         .requires(Requirement::Capability(CONFIGURATION_VIEW))
         .order(20)
 );
+bilibi_menu::contribute!(
+    "factory/inventory",
+    MenuItem::page("production.valuation", "Valuation", "/factory/valuation")
+        .company_scoped()
+        .under("production")
+        .requires(Requirement::Capability(CONFIGURATION_VIEW))
+        .order(25)
+);
 
 const TENANT_OR_COMPANY: &[ScopeKind] = &[ScopeKind::Tenant, ScopeKind::Company];
 
@@ -144,11 +152,24 @@ page!(
     "/factory/materials",
     "materials"
 );
+page!(
+    "factory/inventory.valuation",
+    "/factory/valuation",
+    "valuation"
+);
+page!(
+    "factory/inventory.closings",
+    "/factory/closings",
+    "closings"
+);
 
-// ADR 01 gap, listed so it stays visible: these pages still write through
-// the Inventory facade rather than an operation contract (`base/agent_api`).
+// ADR 01: valuation and period closings write through declared contracts;
+// the five earlier configuration pages remain listed under `pending`.
 inventory::submit! { Contribution::new(bilibi_module_registry::contributions::PAGE_WRITES, crate::web::SERVICE, provenance!(), &bilibi_module_registry::contributions::PageWrites {
     service: crate::web::SERVICE,
-    contracts: &[],
+    contracts: &[
+        ("save_cost_basis", crate::agent_valuation::COST_BASIS_CONTRACT),
+        ("commit_closing", crate::agent_valuation::CLOSING_RECORD_CONTRACT),
+    ],
     pending: bilibi_module_registry::contributions::Pending::Every { reason: "Material types, materials, units, conversions and item settings write through the Inventory facade; no contract yet." },
 }) }

@@ -73,6 +73,20 @@ pub enum Error {
     InvalidItemStatuses,
     #[error("Invalid default currency")]
     InvalidDefaultCurrency,
+    #[error("Inventory period {0} is closed")]
+    PeriodClosed(String),
+    #[error("Earlier inventory period {0} must be closed first")]
+    PriorPeriodOpen(String),
+    #[error("Earlier inventory period {0} needs recalculation first")]
+    PriorPeriodNeedsRecalculation(String),
+    #[error("Inventory period {0} is already closed and current")]
+    PeriodAlreadyClosed(String),
+    #[error("Period closing not found")]
+    ClosingNotFound,
+    #[error("Transaction entry not found")]
+    TransactionEntryNotFound,
+    #[error("Cost basis applies only to receipt or output stock entries")]
+    InvalidCostBasisTarget,
     #[error("{}", fields(.0))]
     Invalid(Vec<FieldError>),
     /// A denied capability, a failed write or a database fault.

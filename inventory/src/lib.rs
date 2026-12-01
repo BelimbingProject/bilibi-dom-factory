@@ -25,8 +25,11 @@ use std::sync::Arc;
 
 mod access;
 mod agent_operations;
+mod agent_valuation;
 mod authority;
 mod balance;
+mod closing;
+mod closing_read;
 mod contributions;
 mod conversions;
 mod error;
@@ -38,9 +41,12 @@ mod ledger_request;
 mod locations;
 mod material_types;
 mod materials;
+mod posting_cost;
 mod property;
 mod settings;
 mod units;
+mod valuation;
+mod valuation_model;
 mod web;
 
 pub use authority::{PostingAuthority, ProductionImport, POSTING_AUTHORITIES};
@@ -63,6 +69,7 @@ pub use rust_decimal::Decimal;
 pub use serde_json::{Map, Value};
 pub use settings::ItemSettings;
 pub use units::{NewUnit, Unit};
+pub use valuation_model::*;
 
 /// The service ID of [`Inventory`].
 pub const SERVICE: &str = "factory/inventory.inventory";
@@ -146,7 +153,18 @@ impl Inventory {
             .mutations
             .begin(client, scope.mutation_context(action))
             .await?;
-        match ledger::post(&mut tx, scope, company_id, kind, request, authority, None).await {
+        match ledger::post(
+            &mut tx,
+            &self.settings,
+            scope,
+            company_id,
+            kind,
+            request,
+            authority,
+            None,
+        )
+        .await
+        {
             Ok(saved) => {
                 tx.commit().await?;
                 Ok(saved)
@@ -173,7 +191,17 @@ impl Inventory {
         authority: &'static PostingAuthority,
     ) -> Result<MaterialTransaction> {
         let authority = self.registered(authority)?;
-        ledger::post(tx, scope, company_id, kind, request, authority, None).await
+        ledger::post(
+            tx,
+            &self.settings,
+            scope,
+            company_id,
+            kind,
+            request,
+            authority,
+            None,
+        )
+        .await
     }
 
     /// [`Inventory::record_production_consumption`] on the caller's transaction.
@@ -1247,8 +1275,9 @@ inventory::submit! {
         id: "factory/inventory",
         layer: Layer::Domains,
         dependencies: &[
-            "base/agent_api", "base/authz", "base/database", "base/menu", "base/module_registry", "base/party_ids",
-            "base/settings", "base/tenancy", "base/ui", "core/company",
+            "base/agent_api", "base/authz", "base/database", "base/datetime", "base/locale",
+            "base/menu", "base/module_registry", "base/party_ids", "base/settings",
+            "base/tenancy", "base/ui", "core/company",
         ],
         migrations: &[
             (
@@ -1266,6 +1295,10 @@ inventory::submit! {
             (
                 "factory-inventory-004-genealogy",
                 include_str!("../migrations/004-genealogy.sql"),
+            ),
+            (
+                "factory-inventory-005-valuation",
+                include_str!("../migrations/005-valuation.sql"),
             ),
         ],
         services: &[Service {
@@ -1289,6 +1322,9 @@ inventory::submit! {
                 Ok(Arc::new(bilibi_ui::page::PageService::<Scope, bilibi_database::Error>(
                     Arc::new(web::Pages {
                         inventory: services.get(SERVICE)?,
+                        contracts: services.get(bilibi_agent_api::page::SERVICE)?,
+                        display: services.get("base/datetime.display")?,
+                        locales: services.get("base/locale.locales")?,
                     }),
                 )))
             },

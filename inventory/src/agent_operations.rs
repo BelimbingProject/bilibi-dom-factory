@@ -15,6 +15,7 @@
 //! as `Unregistered posting authority`.
 use crate::{
     access,
+    agent_valuation::instant,
     contributions::{CONFIGURATION_MANAGE, CONFIGURATION_VIEW},
     ledger::{self, MaterialTransaction},
     ledger_request::TransactionKind,
@@ -33,7 +34,7 @@ use serde_json::{json, Value};
 use std::{
     collections::{BTreeMap, BTreeSet},
     sync::{Arc, OnceLock},
-    time::{SystemTime, UNIX_EPOCH},
+    time::SystemTime,
 };
 
 type Refusal = bilibi_agent_api::Error;
@@ -47,7 +48,7 @@ pub(crate) fn bind(inventory: Arc<Inventory>) -> bilibi_module_registry::Result<
         bilibi_module_registry::RegistryError::Service("duplicate inventory agent binding".into())
     })
 }
-fn inventory() -> Outcome<&'static Arc<Inventory>> {
+pub(crate) fn inventory() -> Outcome<&'static Arc<Inventory>> {
     BOUND
         .get()
         .ok_or(Refusal::Backend(bilibi_database::Error::Internal))
@@ -56,7 +57,7 @@ fn inventory() -> Outcome<&'static Arc<Inventory>> {
 /// An access failure keeps its kind (the plan reports a denial as a missing
 /// capability); every refusal that is the input's own is an invalid input
 /// carrying the text a person sees, under the field it concerns.
-fn refuse(error: Error) -> Refusal {
+pub(crate) fn refuse(error: Error) -> Refusal {
     let text = error.to_string();
     match error {
         Error::Access(error) => Refusal::Backend(error),
@@ -75,62 +76,38 @@ fn refuse(error: Error) -> Refusal {
         }
         Error::RequestIdConflict => bilibi_agent_api::invalid("request_id", text),
         Error::TransactionNotFound => bilibi_agent_api::invalid("transaction_id", text),
+        Error::TransactionEntryNotFound | Error::InvalidCostBasisTarget => {
+            bilibi_agent_api::invalid("transaction_entry_id", text)
+        }
+        Error::ClosingNotFound => bilibi_agent_api::invalid("closing_id", text),
+        Error::PeriodClosed(_) => bilibi_agent_api::invalid("effective_at", text),
+        Error::PriorPeriodOpen(_)
+        | Error::PriorPeriodNeedsRecalculation(_)
+        | Error::PeriodAlreadyClosed(_) => bilibi_agent_api::invalid("period_month", text),
         _ => bilibi_agent_api::invalid("request", text),
     }
 }
 
-fn integer(input: &Value, field: &str) -> Outcome<i64> {
+pub(crate) fn integer(input: &Value, field: &str) -> Outcome<i64> {
     input[field]
         .as_i64()
         .filter(|value| *value > 0)
         .ok_or_else(|| bilibi_agent_api::invalid(field, "must be a positive integer"))
 }
-fn optional(input: &Value, field: &str) -> Outcome<Option<i64>> {
+pub(crate) fn optional(input: &Value, field: &str) -> Outcome<Option<i64>> {
     match &input[field] {
         Value::Null => Ok(None),
         _ => integer(input, field).map(Some),
     }
 }
-fn limit(input: &Value) -> Outcome<Option<i64>> {
+pub(crate) fn limit(input: &Value) -> Outcome<Option<i64>> {
     optional(input, "limit")
 }
 
-/// A timestamp as RFC 3339 UTC with microseconds, from the epoch by the
-/// proleptic Gregorian calendar.
-fn instant(at: SystemTime) -> String {
-    let micros = match at.duration_since(UNIX_EPOCH) {
-        Ok(after) => after.as_micros() as i64,
-        Err(before) => -(before.duration().as_micros() as i64),
-    };
-    let seconds = micros.div_euclid(1_000_000);
-    let (days, second) = (seconds.div_euclid(86_400), seconds.rem_euclid(86_400));
-    let z = days + 719_468;
-    let era = z.div_euclid(146_097);
-    let day_of_era = z.rem_euclid(146_097);
-    let year_of_era =
-        (day_of_era - day_of_era / 1460 + day_of_era / 36_524 - day_of_era / 146_096) / 365;
-    let day_of_year = day_of_era - (365 * year_of_era + year_of_era / 4 - year_of_era / 100);
-    let shifted_month = (5 * day_of_year + 2) / 153;
-    let day = day_of_year - (153 * shifted_month + 2) / 5 + 1;
-    let month = if shifted_month < 10 {
-        shifted_month + 3
-    } else {
-        shifted_month - 9
-    };
-    let year = year_of_era + era * 400 + i64::from(month <= 2);
-    format!(
-        "{year:04}-{month:02}-{day:02}T{:02}:{:02}:{:02}.{:06}Z",
-        second / 3600,
-        second % 3600 / 60,
-        second % 60,
-        micros.rem_euclid(1_000_000)
-    )
-}
-
-fn unit_json(unit: &Unit) -> Value {
+pub(crate) fn unit_json(unit: &Unit) -> Value {
     json!({"id":unit.id,"code":unit.code,"name":unit.name,"retired":unit.retired})
 }
-fn location_json(location: &Location) -> Value {
+pub(crate) fn location_json(location: &Location) -> Value {
     json!({"id":location.id,"code":location.code,"name":location.name})
 }
 fn entry_json(entry: &Entry) -> Value {
@@ -143,6 +120,7 @@ fn entry_json(entry: &Entry) -> Value {
         "observation":entry.observation.map(crate::Observation::name),
         "identity_id":entry.identity_id,"evidence":entry.evidence,
         "output_role":entry.output_role,"reconciliation_basis":entry.reconciliation_basis,
+        "unit_cost":entry.unit_cost,"extended_cost":entry.extended_cost,"currency_code":entry.currency_code,
     })
 }
 fn transaction_json(transaction: &MaterialTransaction) -> Value {
@@ -421,9 +399,18 @@ async fn review_posting(
         .is_some();
     let pairs = touched(&request);
     let before = stock_figures(tx, tenant, company, &pairs).await?;
-    let posted = ledger::post(tx, scope, company, kind, &request, None, None)
-        .await
-        .map_err(refuse)?;
+    let posted = ledger::post(
+        tx,
+        &inventory()?.settings,
+        scope,
+        company,
+        kind,
+        &request,
+        None,
+        None,
+    )
+    .await
+    .map_err(refuse)?;
     let after = stock_figures(tx, tenant, company, &pairs).await?;
     let entries: Vec<Value> = posted
         .entries
@@ -520,9 +507,18 @@ impl WriteHandler for Write {
                     let mut request = parse_posting(input)?;
                     request.effective_at = effective(tx.sql(), input).await?;
                     transaction_json(
-                        &ledger::post(tx, scope, company, *kind, &request, None, None)
-                            .await
-                            .map_err(refuse)?,
+                        &ledger::post(
+                            tx,
+                            &inventory()?.settings,
+                            scope,
+                            company,
+                            *kind,
+                            &request,
+                            None,
+                            None,
+                        )
+                        .await
+                        .map_err(refuse)?,
                     )
                 }
             };
@@ -531,16 +527,16 @@ impl WriteHandler for Write {
     }
 }
 
-fn id_schema() -> Value {
+pub(crate) fn id_schema() -> Value {
     json!({"type":"integer","minimum":1})
 }
-fn company_schema() -> Value {
+pub(crate) fn company_schema() -> Value {
     json!({"type":"integer","minimum":1,"description":"The company whose inventory this is."})
 }
-fn limit_schema() -> Value {
+pub(crate) fn limit_schema() -> Value {
     json!({"type":"integer","minimum":1,"maximum":500,"description":"Most rows to return; 100 by default."})
 }
-fn object(required: &[&str], properties: Value) -> Value {
+pub(crate) fn object(required: &[&str], properties: Value) -> Value {
     json!({"type":"object","required":required,"properties":properties})
 }
 fn quantity_schema(signed: bool) -> Value {
@@ -596,11 +592,17 @@ fn line_schema(kind: TransactionKind) -> Value {
     }
     if kind == TransactionKind::Receipt {
         map.insert("identity".into(), identity_schema());
+        map.insert("unit_cost".into(), json!({"type":"string","maxLength":40,"x-bilibi-money":true,"description":"Non-negative cost per line unit in the item's currency."}));
+        map.insert("extended_cost".into(), json!({"type":"string","maxLength":40,"x-bilibi-money":true,"description":"Non-negative total inflow cost for this receipt line."}));
     } else {
         map.insert(
             "identity_id".into(),
             json!({"type":"integer","minimum":1,"description":"Cite a lot or unit identity of this item's material."}),
         );
+        if kind == TransactionKind::Correction {
+            map.insert("unit_cost".into(), json!({"type":"string","maxLength":40,"x-bilibi-money":true,"description":"Optional non-negative cost per line unit when correcting a receipt or output."}));
+            map.insert("extended_cost".into(), json!({"type":"string","maxLength":40,"x-bilibi-money":true,"description":"Optional non-negative cost magnitude when correcting a receipt or output."}));
+        }
     }
     object(&required, properties)
 }
@@ -717,7 +719,7 @@ fn trace_schema() -> Value {
         }),
     )
 }
-fn one(description: &'static str) -> Value {
+pub(crate) fn one(description: &'static str) -> Value {
     json!({"type":"object","description":description})
 }
 fn location_output() -> Value {
@@ -789,6 +791,6 @@ inventory::submit! { Contribution::new(DEFINITIONS, "factory/inventory.agent", P
         write!("factory.inventory.consumption.record", "Record a consumption", "Draw stock from locations under locks; stock can never go negative and concurrent requests cannot spend it twice.", ["consumption","consume","issue","draw","stock"], consumption_schema, posted_output, Write::Post(TransactionKind::Consumption)),
         write!("factory.inventory.correction.record", "Record a correction", "Append signed adjustments to an earlier transaction with a reason. The original never changes.", ["correction","adjust","fix","count","stock"], correction_schema, posted_output, Write::Post(TransactionKind::Correction)),
     ],
-    guides: &[Guide { key:"factory.inventory", title:"Inventory", summary:"Stock locations, the append-only Material Transaction ledger and lot or unit genealogy.", keywords:&["inventory","stock","ledger","receipt","transfer","consumption","correction","location","genealogy"], capability:CONFIGURATION_VIEW,
-        body:"Inventory keeps an append-only, signed Material Transaction ledger: stock at a location is the exact sum of its stock entries in the material's native unit. Every operation names a company_id. Quantities, native quantities and factors are decimal strings, never floats.\n\nA material is an item registered once with a fixed native unit; the item master and materials are managed on the Materials page, not here. Find locations with factory.inventory.location.list (create one with factory.inventory.location.create, in its own plan before any posting that names it, because a plan's reviews read committed data). Read stock with factory.inventory.stock.position and history with factory.inventory.transaction.list and .get.\n\nPostings are factory.inventory.receipt.record, transfer.record, consumption.record and correction.record. Each is a reviewed safe write: the review runs the real posting and rolls it back, so it shows every entry with its exact native quantity and the stock before and after, and refuses what the commit would refuse (insufficient stock, retired material, unknown location or conversion, a request_id reused with different content). Give every posting a request_id that is unique in the company; repeating an identical request returns the original transaction and changes nothing. A quantity is positive and may name unit_id (and conversion_version) to be converted to the native unit; the observed quantity and the conversion used are kept. observation says how the quantity was known: measured, declared, counted or derived. A receipt may carry receipt_measurement (supplier_declared, measured_gross, tare, net where gross minus tare equals net, unit_id and weighing_point_ref) with exactly one measured line of the same net and unit, and a line may create a lot or unit identity with a code (a unit may carry width, length and thickness). A later transfer, consumption or correction cites that identity with identity_id. A transfer line names from_location_id and to_location_id; the others name location_id. A correction names corrects_transaction_id and a reason, and its quantities are signed adjustments.\n\nIdentities are read with factory.inventory.identity.get, .positions and .draws; factory.inventory.identity.trace follows transforms backward to source receipts or forward to descendant outputs. factory.inventory.transaction.balance and .corrections show a transaction net of its corrections.\n\nProduction postings (outputs, transforms, and consumption or corrections that carry production context) belong to Production Execution and are refused here as an unregistered posting authority." }],
+    guides: &[Guide { key:"factory.inventory", title:"Inventory", summary:"Stock locations, the append-only Material Transaction ledger, lot or unit genealogy, WACD valuation and monthly period closings.", keywords:&["inventory","stock","ledger","receipt","transfer","consumption","correction","location","genealogy","valuation","wacd","cost","closing"], capability:CONFIGURATION_VIEW,
+        body:"Inventory keeps an append-only, signed Material Transaction ledger and a Weighted Average Date (WACD) cost ledger: stock at a location is the exact sum of its stock entries in the material's native unit, and valuation is the exact sum of its cost entries in the item's currency. Every operation names a company_id. Quantities, native quantities, factors, unit costs and extended costs are decimal strings, never floats.\n\nA material is an item registered once with a fixed native unit; the item master and materials are managed on the Materials page. Find locations with factory.inventory.location.list (create one with factory.inventory.location.create, in its own plan before any posting that names it, because a plan's reviews read committed data). Read stock with factory.inventory.stock.position and history with factory.inventory.transaction.list and .get.\n\nPostings are factory.inventory.receipt.record, transfer.record, consumption.record and correction.record. Each is a reviewed safe write: the review runs the real posting and rolls it back, so it shows every entry with its exact native quantity, unit cost and extended cost and the stock before and after, and refuses what the commit would refuse (insufficient stock, closed period, retired material, unknown location or conversion, a request_id reused with different content). Give every posting a request_id that is unique in the company; repeating an identical request returns the original transaction and changes nothing. A receipt line may supply unit_cost and/or extended_cost in the item's currency; consumption and transfers are valued automatically from WACD stock. Settle or revise the cost basis of an existing receipt or output stock entry with factory.inventory.cost_basis.record.\n\nRead current or as-of valuations with factory.inventory.valuation.list, .get and .entries. Preview and record monthly WACD inventory closings and recalculations with factory.inventory.closing.preview, .record, .list and .get: closing a calendar month recalculates inflows before outflows on each effective date, posts append-only period_adjustment cost entries and records an immutable closing run.\n\nIdentities are read with factory.inventory.identity.get, .positions and .draws; factory.inventory.identity.trace follows transforms backward to source receipts or forward to descendant outputs. factory.inventory.transaction.balance and .corrections show a transaction net of its corrections.\n\nProduction postings (outputs, transforms, and consumption or corrections that carry production context) belong to Production Execution and are refused here as an unregistered posting authority." }],
 }) }

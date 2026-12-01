@@ -40,6 +40,10 @@ and a company ID; the company must be live and inside the scope's tenant.
 | `get_transaction`, `list_transactions`, `get_stock_position` | `…configuration.view` | transaction entries and current stock; lists newest ID first, optionally by item, default 100 / maximum 500 |
 | `list_corrections`, `get_transaction_balance` | `…configuration.view` | corrections of a transaction (and of those), and its balance net of them |
 | `get_identity`, `get_identity_positions`, `trace_backward`, `trace_forward`, `list_identity_draws` | `…configuration.view` | lot and unit genealogy |
+| `list_material_valuations`, `get_material_valuation`, `list_cost_entries` | `…configuration.view` | company-wide Weighted Average Date (WACD) stock valuation, per-location breakdown and append-only cost ledger entries (also `_on` connection variants) |
+| `record_cost_basis` | `…configuration.manage` | append-only inflow cost-basis settlement or revision on a receipt or production output stock entry (requires `reason` when the month is closed) |
+| `preview_period_closing`, `list_period_closings`, `get_period_closing` | `…configuration.view` | deterministic dry-run monthly WACD closing preview and immutable closing runs with material summary lines and posted period adjustments |
+| `close_period` | `…configuration.manage` | closes an open calendar month or posts a superseding recalculation run (`note` required on recalculation), recording append-only `period_adjustment` cost entries |
 | `posting_authority_registered` | none | whether a reference is a contributed authority |
 
 Every read and write needs an explicit desk in the target company and a company that is not
@@ -70,7 +74,11 @@ none.
 | `transaction.list`, `.get`, `.corrections`, `.balance` | read | `list_transactions` (newest first, `item_id`, `limit`), `get_transaction`, `list_corrections`, `get_transaction_balance` |
 | `identity.get`, `.positions`, `.draws`, `.trace` | read | `get_identity`, `get_identity_positions`, `list_identity_draws`, and `trace_backward`/`trace_forward` by `direction` |
 | `location.create` | safe write | `create_location` |
-| `receipt.record`, `transfer.record`, `consumption.record`, `correction.record` | safe write | the facade's four ordinary postings, with weighed receipts, lot or unit identities (receipt lines), identity citations and signed corrections |
+| `receipt.record`, `transfer.record`, `consumption.record`, `correction.record` | safe write | the facade's four ordinary postings, with weighed receipts, lot or unit identities (receipt lines), identity citations, optional inflow `unit_cost` or `extended_cost` on receipts and inflow corrections, and signed corrections |
+| `valuation.list`, `valuation.get`, `valuation.entries` | read | `list_material_valuations`, `get_material_valuation` and `list_cost_entries` |
+| `closing.preview`, `closing.list`, `closing.get` | read | `preview_period_closing`, `list_period_closings` and `get_period_closing` |
+| `cost_basis.record` | safe write | `record_cost_basis`: settles or revises the inflow cost basis of a receipt or production output stock entry |
+| `closing.record` | safe write | `close_period`: records a monthly WACD closing or recalculation run and posts append-only `period_adjustment` cost entries |
 
 A write is a reviewed safe write: `preview` and `commit` through
 `base/agent_api.plans`, never a direct call. The preview runs the real code
@@ -282,6 +290,16 @@ configuration only), so these facade checks are the Rust port's.
 `commerce.inventory.manage` is declared for grants in adopted databases and
 gates nothing yet.
 
+## Inventory valuation and monthly closing
+
+Inventory tracks stock value through a generic Weighted Average Date (WACD) cost ledger (`factory_inventory_cost_entries`) alongside the quantity ledger, without adding accounting-chart coupling or mutating earlier observations. Once any stock entry exists for a material, `update_material` refuses changing the currency code of that material so every cost entry for the item stays in one currency.
+
+- **Operational costing at post time.** Receipts, production outputs, transform outputs and positive stock corrections accept an optional non-negative `unit_cost` or `extended_cost` on `StockLine` (never both). When an inflow gives `unit_cost` per native unit, PostgreSQL computes `extended_cost = round(native_quantity * unit_cost, 12)`; when an inflow gives `extended_cost`, PostgreSQL computes `unit_cost = round(extended_cost / native_quantity, 12)`. A transform output with no explicit cost absorbs a quantity-proportional share of the valued input cost in the same transaction (`derived_transform`). Transfers move stock between locations at the current company-wide running average unit cost without changing company-wide total value (`transfer`). Consumptions, transform inputs and negative corrections issue stock at the current company-wide running average unit cost (`wacd_issue` or `correction_pro_rata`), clearing the remaining booked value to exact zero when an issue brings company-wide on-hand stock to zero.
+- **Landed and late invoice cost settlements.** When a supplier invoice, freight bill or batch cost sheet arrives after a receipt or production output was posted, `record_cost_basis` appends a `cost_basis` entry (`explicit`) carrying the delta between the settled inflow cost and the currently booked inflow cost on that stock entry. Earlier rows never change, and repeating the same `request_id` with identical fields returns the original `CostEntry`.
+- **Sequential monthly closing and WACD recalculation.** Period boundaries follow calendar months in `localization.timezone` from Base Settings (`UTC` when unset). Operational postings into a closed month are refused (`Period closed`), whereas `record_cost_basis` into a closed month is accepted when `reason` explains the revision, marking the current closing run of that month (and any closed later months) as needing recalculation. On each calendar day inside the month, `factory_inventory_calculate_period_wacd` processes all inflows (`receipt`, `output`, transform outputs, positive corrections and `cost_basis` deltas) before outflows (`consumption`, transform inputs, transfers and negative corrections), recomputing daily weighted-average unit costs in PostgreSQL `numeric(36,12)` / `numeric(48,12)` and emitting append-only `period_adjustment` entries only where booked outflow or transfer costs differ from recalculated WACD costs. Months close in chronological order (`Prior period open`, `Prior period needs recalculation`), and recalculating a closed month requires a `note` and records a new immutable run (`run_number + 1`) that supersedes the prior run without deleting or overwriting prior runs or lines.
+
+Run `cargo run -p bilibi-factory-inventory --example valuation-walkthrough` against an empty disposable PostgreSQL 18 database to verify multi-material, multi-month WACD valuation, back-dated receipts, multi-stage transform cost absorption, cost-basis settlements, cascading recalculation runs, agent operation parity and database append-only triggers.
+
 ## Sibling callers
 
 `get_item_on`, `get_material_on`, `get_unit_on`, `get_conversion_on` and
@@ -309,7 +327,7 @@ strings (the first is the default); a currency is three upper-case letters.
 
 ## Menu
 
-Materials (`/factory/materials`) sits under Production, and the `production.settings`
+Materials (`/factory/materials`) and Valuation (`/factory/valuation`) sit under Production, and the `production.settings`
 group ("Settings", under Production) holds Units (`/factory/units`); each needs
 `factory.inventory.configuration.view`. Sibling Factory modules contribute their
 own menu items under `production` and `production.settings` (see
@@ -331,6 +349,8 @@ and the facade a third time.
 | `/factory/materials` | `materials` | list; New material (item, native unit, type, JSON values), Edit, Retire |
 | `/factory/conversions` | `conversions` | materials table, then the picked material's versions table and the Publish conversion form |
 | `/factory/item-settings` | `item_settings` | the company's own statuses and default currency, beside the effective values |
+| `/factory/valuation` | `valuation` | WACD stock valuation balances (with cut-off date and location breakdown), append-only cost ledger tab, and Settle cost basis modal calling `factory.inventory.cost_basis.record` via `PageContracts` |
+| `/factory/closings` | `closings` | live monthly WACD closing and recalculation preview, Close period / Post recalculation modal calling `factory.inventory.closing.record` via `PageContracts`, and immutable closing-run inspection |
 
 Lists are `FlexTable` over built-in `ListColumns` (column settings, drag
 reorder, row height, compact rows). Bilimbi's tables have no sort, filter or
@@ -363,3 +383,5 @@ values. Conversion rows are append-only (UPDATE, DELETE and TRUNCATE are
 refused) and never name the material's native unit. The adopted Belimbing
 defaults for status (`draft`) and currency are not carried: both come from
 the company's settings or the request.
+
+Migration `factory-inventory-005-valuation`: `factory_inventory_closings`, `factory_inventory_closing_lines` and `factory_inventory_cost_entries`, plus the in-memory `factory_inventory_calculate_period_wacd` PL/pgSQL function. All three tables carry `tenant_id` and `company_id` with composite foreign keys to `companies(tenant_id, id)` and company-local records, a `BEFORE INSERT` stock-entry ownership trigger on `factory_inventory_cost_entries`, and append-only UPDATE/DELETE/TRUNCATE triggers (`factory_inventory_ledger_refuse_change`), except `superseded_by_closing_id` on `factory_inventory_closings`, which a dedicated trigger permits setting once from `NULL` to a newer run of the same period. A partial unique index enforces at most one `posting` cost entry per stock transaction entry while permitting later `cost_basis` and `period_adjustment` entries against that same stock entry.

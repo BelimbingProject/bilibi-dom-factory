@@ -175,6 +175,7 @@ impl Inventory {
         };
         ledger::post(
             tx,
+            &self.settings,
             import.scope(),
             import.company(),
             kind,

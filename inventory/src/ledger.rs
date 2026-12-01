@@ -36,6 +36,9 @@ pub struct Entry {
     pub evidence: Option<String>,
     pub output_role: Option<String>,
     pub reconciliation_basis: Option<String>,
+    pub unit_cost: Option<String>,
+    pub extended_cost: Option<String>,
+    pub currency_code: Option<String>,
 }
 
 #[derive(Clone, Debug)]
@@ -92,7 +95,7 @@ pub(crate) async fn read(
     id: i64,
 ) -> Result<MaterialTransaction, Error> {
     let row = client.query_opt("SELECT * FROM factory_inventory_transactions WHERE tenant_id=$1 AND company_id=$2 AND id=$3", &[&tenant,&company,&id]).await?.ok_or(Error::TransactionNotFound)?;
-    let entries = client.query("SELECT to_jsonb(e) || jsonb_build_object('native_quantity',e.native_quantity::text,'recorded_quantity',e.recorded_quantity::text,'item_id',m.item_id,'conversion_version',c.version) AS entry FROM factory_inventory_transaction_entries e LEFT JOIN factory_inventory_materials m ON m.company_id=e.company_id AND m.id=e.material_id LEFT JOIN factory_inventory_unit_conversions c ON c.company_id=e.company_id AND c.id=e.conversion_id WHERE e.tenant_id=$1 AND e.company_id=$2 AND e.transaction_id=$3 ORDER BY e.id", &[&tenant,&company,&id]).await?.iter().map(|r| serde_json::from_value(r.get("entry")).map_err(|_| bilibi_database::Error::Invalid.into())).collect::<Result<Vec<Entry>,Error>>()?;
+    let entries = client.query("SELECT to_jsonb(e) || jsonb_build_object('native_quantity',e.native_quantity::text,'recorded_quantity',e.recorded_quantity::text,'item_id',m.item_id,'conversion_version',c.version,'unit_cost',CASE WHEN e.role='stock' THEN (SELECT (CASE WHEN e.native_quantity<>0 THEN round(abs(COALESCE(sum(ce.extended_cost),0)/e.native_quantity),12) ELSE COALESCE(max(ce.unit_cost),0) END)::numeric(36,12)::text FROM factory_inventory_cost_entries ce WHERE ce.company_id=e.company_id AND ce.transaction_entry_id=e.id) END,'extended_cost',CASE WHEN e.role='stock' THEN (SELECT COALESCE(sum(ce.extended_cost),0)::numeric(48,12)::text FROM factory_inventory_cost_entries ce WHERE ce.company_id=e.company_id AND ce.transaction_entry_id=e.id) END,'currency_code',CASE WHEN e.role='stock' THEN (SELECT max(ce.currency_code) FROM factory_inventory_cost_entries ce WHERE ce.company_id=e.company_id AND ce.transaction_entry_id=e.id) END) AS entry FROM factory_inventory_transaction_entries e LEFT JOIN factory_inventory_materials m ON m.company_id=e.company_id AND m.id=e.material_id LEFT JOIN factory_inventory_unit_conversions c ON c.company_id=e.company_id AND c.id=e.conversion_id WHERE e.tenant_id=$1 AND e.company_id=$2 AND e.transaction_id=$3 ORDER BY e.id", &[&tenant,&company,&id]).await?.iter().map(|r| serde_json::from_value(r.get("entry")).map_err(|_| bilibi_database::Error::Invalid.into())).collect::<Result<Vec<Entry>,Error>>()?;
     let mut context = BTreeMap::new();
     for (key, column) in [
         ("operation_execution", "operation_execution_ref"),
@@ -255,6 +258,10 @@ struct Planned {
     identity_id: Option<i64>,
     #[serde(skip)]
     new_identity: Option<NewIdentity>,
+    #[serde(skip)]
+    unit_cost: Option<Decimal>,
+    #[serde(skip)]
+    extended_cost: Option<Decimal>,
     output_role: Option<String>,
     evidence: Option<String>,
     reconciliation_basis: Option<String>,
@@ -287,6 +294,8 @@ impl Planned {
             observation: None,
             identity_id: None,
             new_identity: None,
+            unit_cost: None,
+            extended_cost: None,
             output_role: None,
             evidence: None,
             reconciliation_basis: None,
@@ -301,6 +310,7 @@ fn negate(quantity: &str) -> String {
 
 pub(crate) async fn post(
     tx: &mut MutationTransaction<'_>,
+    settings: &bilibi_settings::Settings,
     scope: &Scope,
     company: i64,
     kind: TransactionKind,
@@ -374,12 +384,50 @@ pub(crate) async fn post(
     }
     validate_identities(tx, tenant, company, kind, &entries).await?;
     stock_suffices(tx, tenant, company, &entries).await?;
-    let effective = request.effective_at;
+    let timezone = crate::settings::company_timezone(tx.sql(), settings, scope, company).await?;
+    let eff_row = tx
+        .sql()
+        .query_one(
+            "SELECT COALESCE($1::timestamptz, clock_timestamp()), (COALESCE($1::timestamptz, clock_timestamp()) AT TIME ZONE $2)::date::text",
+            &[&request.effective_at, &timezone],
+        )
+        .await?;
+    let effective: SystemTime = eff_row.get(0);
+    let effective_date: String = eff_row.get(1);
+    crate::posting_cost::ensure_period_open(tx.sql(), tenant, company, &effective_date).await?;
+    let stock_plans: Vec<crate::posting_cost::StockEntryPlan<'_>> = entries
+        .iter()
+        .filter(|e| e.stock())
+        .map(|e| crate::posting_cost::StockEntryPlan {
+            position: e.position,
+            material_id: e.material_id.expect("stock material"),
+            location_id: e.location_id.expect("stock location"),
+            native_unit_id: e.native_unit_id,
+            native_quantity: &e.native_quantity,
+            recorded_quantity: e.recorded_quantity.expect("stock recorded quantity"),
+            unit_cost: e.unit_cost,
+            extended_cost: e.extended_cost,
+        })
+        .collect();
+    let planned_costs = crate::posting_cost::plan_posting_costs(
+        tx,
+        scope,
+        &crate::posting_cost::PostingCostInput {
+            company,
+            kind,
+            request: &request,
+            stock_entries: &stock_plans,
+            materials_map: &materials,
+            effective_date: &effective_date,
+            timezone: &timezone,
+        },
+    )
+    .await?;
     let module = authority.map(PostingAuthority::module);
     let id = tx.mutate(move |sql| Box::pin(async move {
         let measurement = request.receipt_measurement.as_ref().map(|m| json!(m));
         let context = |key: &str| request.context.get(key);
-        let row = sql.query_one("INSERT INTO factory_inventory_transactions(tenant_id,company_id,kind,request_id,request_fingerprint,actor_type,actor_id,evidence,receipt_measurement,reason,corrects_transaction_id,posting_authority,operation_execution_ref,order_or_batch_ref,work_centre_ref,shipment_ref,destination_ref,effective_at,recorded_at) VALUES($1,$2,$3,$4,$5,'user',$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,COALESCE($17,clock_timestamp()),clock_timestamp()) RETURNING id,to_jsonb(factory_inventory_transactions) AS saved", &[&tenant,&company,&kind.name(),&request.request_id,&fingerprint,&actor,&request.evidence,&measurement,&request.reason,&request.corrects_transaction_id,&module,&context("operation_execution"),&context("order_or_batch"),&context("work_centre"),&context("shipment"),&context("destination"),&effective]).await?;
+        let row = sql.query_one("INSERT INTO factory_inventory_transactions(tenant_id,company_id,kind,request_id,request_fingerprint,actor_type,actor_id,evidence,receipt_measurement,reason,corrects_transaction_id,posting_authority,operation_execution_ref,order_or_batch_ref,work_centre_ref,shipment_ref,destination_ref,effective_at,recorded_at) VALUES($1,$2,$3,$4,$5,'user',$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,LEAST($17,clock_timestamp()),clock_timestamp()) RETURNING id,to_jsonb(factory_inventory_transactions) AS saved", &[&tenant,&company,&kind.name(),&request.request_id,&fingerprint,&actor,&request.evidence,&measurement,&request.reason,&request.corrects_transaction_id,&module,&context("operation_execution"),&context("order_or_batch"),&context("work_centre"),&context("shipment"),&context("destination"),&effective]).await?;
         let id: i64 = row.get("id");
         let mut changes = vec![Change { kind:"factory_inventory_transactions".into(),id,old:json!({}),new:row.get("saved") }];
         let mut entry_ids = Vec::with_capacity(entries.len());
@@ -394,6 +442,22 @@ pub(crate) async fn post(
             entry_ids.push(row.get::<_, i64>("id"));
             changes.push(Change {kind:"factory_inventory_transaction_entries".into(),id:row.get("id"),old:json!({}),new:row.get("saved")});
         }
+        crate::posting_cost::insert_posting_costs(
+            sql,
+            &crate::posting_cost::PostingCostWrite {
+                tenant,
+                company,
+                transaction_id: id,
+                actor,
+                effective_date: &effective_date,
+                evidence: &request.evidence,
+                reason: request.reason.as_deref(),
+            },
+            &entry_ids,
+            &planned_costs,
+            &mut changes,
+        )
+        .await?;
         for (input, output) in links {
             let row = sql.query_one("INSERT INTO factory_inventory_genealogy_links(tenant_id,company_id,transaction_id,input_entry_id,output_entry_id) VALUES($1,$2,$3,$4,$5) RETURNING id,to_jsonb(factory_inventory_genealogy_links) AS saved", &[&tenant,&company,&id,&entry_ids[input],&entry_ids[output]]).await?;
             changes.push(Change {kind:"factory_inventory_genealogy_links".into(),id:row.get("id"),old:json!({}),new:row.get("saved")});
@@ -508,6 +572,8 @@ async fn stock(
         observation: Some(line.observation),
         identity_id: line.identity_id,
         new_identity: line.identity.clone(),
+        unit_cost: line.unit_cost,
+        extended_cost: line.extended_cost,
         output_role: line.output_role.clone(),
         evidence: line.evidence.clone(),
         reconciliation_basis: None,
@@ -578,6 +644,8 @@ async fn variance(
                 output_role: None,
                 evidence: Some(evidence.to_owned()),
                 reconciliation_basis: Some(basis.to_owned()),
+                unit_cost: None,
+                extended_cost: None,
             }
         })
         .collect())
