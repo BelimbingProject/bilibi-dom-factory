@@ -646,12 +646,19 @@ async fn main() -> Result<(), BoxError> {
         .iter()
         .find(|l| l.item_id == mat_a.item_id)
         .expect("MAT-A preview line");
+    let usd_total = oct_preview
+        .totals
+        .iter()
+        .find(|t| t.currency_code == "USD")
+        .expect("USD preview total");
     check(
-        "Oct 2026 WACD preview computes exact MAT-A closing (110 kg @ 12.50 = 1375.00, adjustment -85.00)",
+        "Oct 2026 WACD preview computes exact MAT-A closing, inflow_value and PostgreSQL currency totals",
         eq_dec(&line_a.closing_quantity, "110")
             && eq_dec(&line_a.closing_unit_cost, "12.5")
             && eq_dec(&line_a.closing_value, "1375")
-            && eq_dec(&line_a.adjustment_value, "-85"),
+            && eq_dec(&line_a.inflow_value, "2460")
+            && eq_dec(&line_a.adjustment_value, "-85")
+            && eq_dec(&usd_total.closing_value, "2250"),
     )?;
 
     // Close Oct 2026 (Run 1) via PageContracts::submit (`commit_closing`) to prove UI write contract!
@@ -1080,6 +1087,1006 @@ async fn main() -> Result<(), BoxError> {
             && all_entries
                 .iter()
                 .any(|e| e.entry_kind == CostEntryKind::PeriodAdjustment),
+    )?;
+
+    // 6. Edge-case & regression proofs in isolated company 2.
+    let c2 = 2_i64;
+    let kg2 = inv
+        .create_unit(
+            db,
+            &manager.scope,
+            c2,
+            &NewUnit {
+                code: "kg".into(),
+                name: "Kilogram".into(),
+            },
+        )
+        .await?;
+    let bag2 = inv
+        .create_unit(
+            db,
+            &manager.scope,
+            c2,
+            &NewUnit {
+                code: "bag".into(),
+                name: "25 kg Bag".into(),
+            },
+        )
+        .await?;
+    let loc1 = inv
+        .create_location(
+            db,
+            &manager.scope,
+            c2,
+            &NewLocation {
+                code: "LOC1".into(),
+                name: "Location 1".into(),
+            },
+        )
+        .await?;
+    let loc2 = inv
+        .create_location(
+            db,
+            &manager.scope,
+            c2,
+            &NewLocation {
+                code: "LOC2".into(),
+                name: "Location 2".into(),
+            },
+        )
+        .await?;
+    let loc3 = inv
+        .create_location(
+            db,
+            &manager.scope,
+            c2,
+            &NewLocation {
+                code: "LOC3".into(),
+                name: "Location 3".into(),
+            },
+        )
+        .await?;
+
+    let m_conv = inv
+        .create_material(
+            db,
+            &manager.scope,
+            c2,
+            &make_item("C2-CONV", "Converted Material", "USD"),
+            kg2.id,
+            &MaterialTyping::default(),
+        )
+        .await?;
+    inv.define_conversion(db, &manager.scope, c2, m_conv.item_id, bag2.id, dec("25"))
+        .await?;
+    let conv_tx = inv
+        .record_receipt(
+            db,
+            &manager.scope,
+            c2,
+            &PostingRequest {
+                request_id: "c2-conv-unit-cost".into(),
+                evidence: "PO-C2-CONV".into(),
+                effective_at: Some(utc_time(2026, 11, 1, 8)),
+                lines: vec![StockLine {
+                    item_id: m_conv.item_id,
+                    location_id: Some(loc1.id),
+                    quantity: dec("4"),
+                    unit_id: Some(bag2.id),
+                    observation: Observation::Measured,
+                    unit_cost: Some(dec("10")),
+                    ..StockLine::default()
+                }],
+                ..PostingRequest::default()
+            },
+        )
+        .await?;
+    let conv_entry = conv_tx
+        .entries
+        .iter()
+        .find(|e| e.role == "stock")
+        .expect("conv stock entry");
+    check(
+        "converted receipt unit_cost is per native unit (4 bags = 100 kg @ 10/kg -> 1000.00)",
+        eq_dec(conv_entry.extended_cost.as_deref().unwrap_or(""), "1000")
+            && eq_dec(conv_entry.unit_cost.as_deref().unwrap_or(""), "10"),
+    )?;
+    let both_on_line = inv
+        .record_receipt(
+            db,
+            &manager.scope,
+            c2,
+            &PostingRequest {
+                request_id: "c2-both-line-costs".into(),
+                evidence: "PO-C2-BOTH".into(),
+                effective_at: Some(utc_time(2026, 11, 1, 9)),
+                lines: vec![StockLine {
+                    item_id: m_conv.item_id,
+                    location_id: Some(loc1.id),
+                    quantity: dec("10"),
+                    observation: Observation::Measured,
+                    unit_cost: Some(dec("10")),
+                    extended_cost: Some(dec("100")),
+                    ..StockLine::default()
+                }],
+                ..PostingRequest::default()
+            },
+        )
+        .await;
+    let both_on_basis = inv
+        .record_cost_basis(
+            db,
+            &manager.scope,
+            c2,
+            &CostBasisRequest {
+                request_id: "c2-both-basis-costs".into(),
+                transaction_entry_id: conv_entry.id,
+                unit_cost: Some(dec("11")),
+                extended_cost: Some(dec("1100")),
+                evidence: "INV-C2-BOTH".into(),
+                reason: None,
+            },
+        )
+        .await;
+    check(
+        "simultaneous unit_cost and extended_cost refused on StockLine and CostBasisRequest",
+        matches!(both_on_line, Err(InvError::Invalid(_)))
+            && matches!(both_on_basis, Err(InvError::Invalid(_))),
+    )?;
+
+    // WACD per-location valuation share and rounding remainder absorption.
+    let m_loc = inv
+        .create_material(
+            db,
+            &manager.scope,
+            c2,
+            &make_item("C2-LOC", "Multi-Location Material", "USD"),
+            kg2.id,
+            &MaterialTyping::default(),
+        )
+        .await?;
+    inv.record_receipt(
+        db,
+        &manager.scope,
+        c2,
+        &PostingRequest {
+            request_id: "c2-loc-r1".into(),
+            evidence: "PO-C2-L1".into(),
+            effective_at: Some(utc_time(2026, 11, 1, 8)),
+            lines: vec![StockLine {
+                item_id: m_loc.item_id,
+                location_id: Some(loc1.id),
+                quantity: dec("100"),
+                observation: Observation::Measured,
+                unit_cost: Some(dec("10")),
+                ..StockLine::default()
+            }],
+            ..PostingRequest::default()
+        },
+    )
+    .await?;
+    inv.record_receipt(
+        db,
+        &manager.scope,
+        c2,
+        &PostingRequest {
+            request_id: "c2-loc-r2".into(),
+            evidence: "PO-C2-L2".into(),
+            effective_at: Some(utc_time(2026, 11, 1, 9)),
+            lines: vec![StockLine {
+                item_id: m_loc.item_id,
+                location_id: Some(loc2.id),
+                quantity: dec("100"),
+                observation: Observation::Measured,
+                unit_cost: Some(dec("20")),
+                ..StockLine::default()
+            }],
+            ..PostingRequest::default()
+        },
+    )
+    .await?;
+    inv.record_consumption(
+        db,
+        &manager.scope,
+        c2,
+        &PostingRequest {
+            request_id: "c2-loc-c1".into(),
+            evidence: "ISS-C2-L1".into(),
+            effective_at: Some(utc_time(2026, 11, 1, 10)),
+            lines: vec![StockLine {
+                item_id: m_loc.item_id,
+                location_id: Some(loc1.id),
+                quantity: dec("100"),
+                observation: Observation::Measured,
+                ..StockLine::default()
+            }],
+            ..PostingRequest::default()
+        },
+    )
+    .await?;
+    let loc_val = inv
+        .get_material_valuation(db, &manager.scope, c2, m_loc.item_id, None)
+        .await?;
+    check(
+        "WACD location valuation omits zero-stock LOC1 and values LOC2 at company pool 1500.00",
+        loc_val.locations.len() == 1
+            && loc_val.locations[0].location.id == loc2.id
+            && eq_dec(&loc_val.locations[0].on_hand_quantity, "100")
+            && eq_dec(&loc_val.locations[0].total_value, "1500"),
+    )?;
+    let m_rem = inv
+        .create_material(
+            db,
+            &manager.scope,
+            c2,
+            &make_item("C2-REM", "Remainder Share Material", "USD"),
+            kg2.id,
+            &MaterialTyping::default(),
+        )
+        .await?;
+    inv.record_receipt(
+        db,
+        &manager.scope,
+        c2,
+        &PostingRequest {
+            request_id: "c2-rem-r1".into(),
+            evidence: "PO-C2-REM".into(),
+            effective_at: Some(utc_time(2026, 11, 1, 8)),
+            lines: vec![
+                StockLine {
+                    item_id: m_rem.item_id,
+                    location_id: Some(loc1.id),
+                    quantity: dec("10"),
+                    observation: Observation::Measured,
+                    extended_cost: Some(dec("3.33")),
+                    ..StockLine::default()
+                },
+                StockLine {
+                    item_id: m_rem.item_id,
+                    location_id: Some(loc2.id),
+                    quantity: dec("10"),
+                    observation: Observation::Measured,
+                    extended_cost: Some(dec("3.33")),
+                    ..StockLine::default()
+                },
+                StockLine {
+                    item_id: m_rem.item_id,
+                    location_id: Some(loc3.id),
+                    quantity: dec("10"),
+                    observation: Observation::Measured,
+                    extended_cost: Some(dec("3.34")),
+                    ..StockLine::default()
+                },
+            ],
+            ..PostingRequest::default()
+        },
+    )
+    .await?;
+    let rem_val = inv
+        .get_material_valuation(db, &manager.scope, c2, m_rem.item_id, None)
+        .await?;
+    check(
+        "WACD location shares absorb rounding remainder on last stocked location",
+        rem_val.locations.len() == 3
+            && eq_dec(&rem_val.locations[0].total_value, "3.333333333333")
+            && eq_dec(&rem_val.locations[1].total_value, "3.333333333333")
+            && eq_dec(&rem_val.locations[2].total_value, "3.333333333334"),
+    )?;
+
+    // Back-dated draws driving stock negative at effective_at or any later point are refused.
+    let backdated_before_rcpt = inv
+        .record_consumption(
+            db,
+            &manager.scope,
+            c2,
+            &PostingRequest {
+                request_id: "c2-backdated-neg".into(),
+                evidence: "ISS-C2-NEG".into(),
+                effective_at: Some(utc_time(2026, 10, 25, 10)),
+                lines: vec![StockLine {
+                    item_id: m_loc.item_id,
+                    location_id: Some(loc2.id),
+                    quantity: dec("60"),
+                    observation: Observation::Measured,
+                    ..StockLine::default()
+                }],
+                ..PostingRequest::default()
+            },
+        )
+        .await;
+    let m_dip = inv
+        .create_material(
+            db,
+            &manager.scope,
+            c2,
+            &make_item("C2-DIP", "Interim Dip Material", "USD"),
+            kg2.id,
+            &MaterialTyping::default(),
+        )
+        .await?;
+    inv.record_receipt(
+        db,
+        &manager.scope,
+        c2,
+        &PostingRequest {
+            request_id: "c2-dip-r1".into(),
+            evidence: "PO-C2-DIP1".into(),
+            effective_at: Some(utc_time(2026, 11, 1, 8)),
+            lines: vec![StockLine {
+                item_id: m_dip.item_id,
+                location_id: Some(loc1.id),
+                quantity: dec("100"),
+                observation: Observation::Measured,
+                unit_cost: Some(dec("10")),
+                ..StockLine::default()
+            }],
+            ..PostingRequest::default()
+        },
+    )
+    .await?;
+    inv.record_consumption(
+        db,
+        &manager.scope,
+        c2,
+        &PostingRequest {
+            request_id: "c2-dip-c1".into(),
+            evidence: "ISS-C2-DIP1".into(),
+            effective_at: Some(utc_time(2026, 11, 15, 8)),
+            lines: vec![StockLine {
+                item_id: m_dip.item_id,
+                location_id: Some(loc1.id),
+                quantity: dec("80"),
+                observation: Observation::Measured,
+                ..StockLine::default()
+            }],
+            ..PostingRequest::default()
+        },
+    )
+    .await?;
+    inv.record_receipt(
+        db,
+        &manager.scope,
+        c2,
+        &PostingRequest {
+            request_id: "c2-dip-r2".into(),
+            evidence: "PO-C2-DIP2".into(),
+            effective_at: Some(utc_time(2026, 11, 20, 8)),
+            lines: vec![StockLine {
+                item_id: m_dip.item_id,
+                location_id: Some(loc1.id),
+                quantity: dec("50"),
+                observation: Observation::Measured,
+                unit_cost: Some(dec("10")),
+                ..StockLine::default()
+            }],
+            ..PostingRequest::default()
+        },
+    )
+    .await?;
+    let backdated_interim_dip = inv
+        .record_consumption(
+            db,
+            &manager.scope,
+            c2,
+            &PostingRequest {
+                request_id: "c2-dip-backdated".into(),
+                evidence: "ISS-C2-DIP-BACK".into(),
+                effective_at: Some(utc_time(2026, 11, 10, 8)),
+                lines: vec![StockLine {
+                    item_id: m_dip.item_id,
+                    location_id: Some(loc1.id),
+                    quantity: dec("40"),
+                    observation: Observation::Measured,
+                    ..StockLine::default()
+                }],
+                ..PostingRequest::default()
+            },
+        )
+        .await;
+    check(
+        "back-dated draws causing negative stock at or after effective_at fail with InsufficientStock",
+        matches!(backdated_before_rcpt, Err(InvError::InsufficientStock))
+            && matches!(backdated_interim_dip, Err(InvError::InsufficientStock)),
+    )?;
+
+    // Transform with both explicit and derived outputs does not double-count explicit output cost.
+    let m_tin = inv
+        .create_material(
+            db,
+            &manager.scope,
+            c2,
+            &make_item("C2-TIN", "Transform Input", "USD"),
+            kg2.id,
+            &MaterialTyping::default(),
+        )
+        .await?;
+    let m_texp = inv
+        .create_material(
+            db,
+            &manager.scope,
+            c2,
+            &make_item("C2-TEXP", "Transform Explicit Output", "USD"),
+            kg2.id,
+            &MaterialTyping::default(),
+        )
+        .await?;
+    let m_tder = inv
+        .create_material(
+            db,
+            &manager.scope,
+            c2,
+            &make_item("C2-TDER", "Transform Derived Output", "USD"),
+            kg2.id,
+            &MaterialTyping::default(),
+        )
+        .await?;
+    inv.record_receipt(
+        db,
+        &manager.scope,
+        c2,
+        &PostingRequest {
+            request_id: "c2-tin-r1".into(),
+            evidence: "PO-C2-TIN".into(),
+            effective_at: Some(utc_time(2026, 11, 2, 8)),
+            lines: vec![StockLine {
+                item_id: m_tin.item_id,
+                location_id: Some(loc1.id),
+                quantity: dec("100"),
+                observation: Observation::Measured,
+                unit_cost: Some(dec("10")),
+                ..StockLine::default()
+            }],
+            ..PostingRequest::default()
+        },
+    )
+    .await?;
+    inv.record_transform(
+        db,
+        &manager.scope,
+        c2,
+        &PostingRequest {
+            request_id: "c2-xform-mixed".into(),
+            evidence: "BATCH-C2-MIX".into(),
+            effective_at: Some(utc_time(2026, 11, 3, 8)),
+            inputs: vec![StockLine {
+                item_id: m_tin.item_id,
+                location_id: Some(loc1.id),
+                quantity: dec("100"),
+                observation: Observation::Measured,
+                ..StockLine::default()
+            }],
+            outputs: vec![
+                StockLine {
+                    item_id: m_texp.item_id,
+                    location_id: Some(loc1.id),
+                    quantity: dec("20"),
+                    observation: Observation::Measured,
+                    extended_cost: Some(dec("40")),
+                    ..StockLine::default()
+                },
+                StockLine {
+                    item_id: m_tder.item_id,
+                    location_id: Some(loc1.id),
+                    quantity: dec("80"),
+                    observation: Observation::Measured,
+                    ..StockLine::default()
+                },
+            ],
+            ..PostingRequest::default()
+        },
+        &AUTHORITY,
+    )
+    .await?;
+
+    // Same-day derived transform output correction and same-material transform root match.
+    let m_tsrc = inv
+        .create_material(
+            db,
+            &manager.scope,
+            c2,
+            &make_item("C2-TSRC", "Correction Source", "USD"),
+            kg2.id,
+            &MaterialTyping::default(),
+        )
+        .await?;
+    let m_tdst = inv
+        .create_material(
+            db,
+            &manager.scope,
+            c2,
+            &make_item("C2-TDST", "Correction Output", "USD"),
+            kg2.id,
+            &MaterialTyping::default(),
+        )
+        .await?;
+    inv.record_receipt(
+        db,
+        &manager.scope,
+        c2,
+        &PostingRequest {
+            request_id: "c2-tsrc-r1".into(),
+            evidence: "PO-C2-TSRC".into(),
+            effective_at: Some(utc_time(2026, 11, 4, 8)),
+            lines: vec![StockLine {
+                item_id: m_tsrc.item_id,
+                location_id: Some(loc1.id),
+                quantity: dec("50"),
+                observation: Observation::Measured,
+                unit_cost: Some(dec("12")),
+                ..StockLine::default()
+            }],
+            ..PostingRequest::default()
+        },
+    )
+    .await?;
+    let tx_tdst = inv
+        .record_transform(
+            db,
+            &manager.scope,
+            c2,
+            &PostingRequest {
+                request_id: "c2-tdst-xform".into(),
+                evidence: "BATCH-C2-CORR".into(),
+                effective_at: Some(utc_time(2026, 11, 4, 9)),
+                inputs: vec![StockLine {
+                    item_id: m_tsrc.item_id,
+                    location_id: Some(loc1.id),
+                    quantity: dec("50"),
+                    observation: Observation::Measured,
+                    ..StockLine::default()
+                }],
+                outputs: vec![StockLine {
+                    item_id: m_tdst.item_id,
+                    location_id: Some(loc1.id),
+                    quantity: dec("50"),
+                    observation: Observation::Measured,
+                    ..StockLine::default()
+                }],
+                ..PostingRequest::default()
+            },
+            &AUTHORITY,
+        )
+        .await?;
+    inv.record_production_correction(
+        db,
+        &manager.scope,
+        c2,
+        &PostingRequest {
+            request_id: "c2-tdst-corr".into(),
+            evidence: "CORR-C2-TDST".into(),
+            reason: Some("Output recount on same day".into()),
+            corrects_transaction_id: Some(tx_tdst.id),
+            effective_at: Some(utc_time(2026, 11, 4, 10)),
+            lines: vec![StockLine {
+                item_id: m_tdst.item_id,
+                location_id: Some(loc1.id),
+                quantity: dec("-5"),
+                observation: Observation::Counted,
+                ..StockLine::default()
+            }],
+            ..PostingRequest::default()
+        },
+        &AUTHORITY,
+    )
+    .await?;
+
+    let m_rw = inv
+        .create_material(
+            db,
+            &manager.scope,
+            c2,
+            &make_item("C2-RW", "Same-Material Rework", "USD"),
+            kg2.id,
+            &MaterialTyping::default(),
+        )
+        .await?;
+    inv.record_receipt(
+        db,
+        &manager.scope,
+        c2,
+        &PostingRequest {
+            request_id: "c2-rw-r1".into(),
+            evidence: "PO-C2-RW".into(),
+            effective_at: Some(utc_time(2026, 11, 4, 8)),
+            lines: vec![StockLine {
+                item_id: m_rw.item_id,
+                location_id: Some(loc1.id),
+                quantity: dec("50"),
+                observation: Observation::Measured,
+                unit_cost: Some(dec("10")),
+                ..StockLine::default()
+            }],
+            ..PostingRequest::default()
+        },
+    )
+    .await?;
+    let tx_rw = inv
+        .record_transform(
+            db,
+            &manager.scope,
+            c2,
+            &PostingRequest {
+                request_id: "c2-rw-xform".into(),
+                evidence: "BATCH-C2-RW".into(),
+                effective_at: Some(utc_time(2026, 11, 4, 9)),
+                inputs: vec![StockLine {
+                    item_id: m_rw.item_id,
+                    location_id: Some(loc1.id),
+                    quantity: dec("20"),
+                    observation: Observation::Measured,
+                    ..StockLine::default()
+                }],
+                outputs: vec![StockLine {
+                    item_id: m_rw.item_id,
+                    location_id: Some(loc2.id),
+                    quantity: dec("20"),
+                    observation: Observation::Measured,
+                    ..StockLine::default()
+                }],
+                ..PostingRequest::default()
+            },
+            &AUTHORITY,
+        )
+        .await?;
+    inv.record_production_correction(
+        db,
+        &manager.scope,
+        c2,
+        &PostingRequest {
+            request_id: "c2-rw-corr".into(),
+            evidence: "CORR-C2-RW".into(),
+            reason: Some("Trim output weight adjustment".into()),
+            corrects_transaction_id: Some(tx_rw.id),
+            effective_at: Some(utc_time(2026, 11, 4, 10)),
+            lines: vec![StockLine {
+                item_id: m_rw.item_id,
+                location_id: Some(loc2.id),
+                quantity: dec("-5"),
+                observation: Observation::Counted,
+                ..StockLine::default()
+            }],
+            ..PostingRequest::default()
+        },
+        &AUTHORITY,
+    )
+    .await?;
+
+    // Transfer correction updates WACD pool and clears to exact zero on full consumption.
+    let m_xfer = inv
+        .create_material(
+            db,
+            &manager.scope,
+            c2,
+            &make_item("C2-XFER", "Transfer Loss Material", "USD"),
+            kg2.id,
+            &MaterialTyping::default(),
+        )
+        .await?;
+    inv.record_receipt(
+        db,
+        &manager.scope,
+        c2,
+        &PostingRequest {
+            request_id: "c2-xfer-r1".into(),
+            evidence: "PO-C2-XFER".into(),
+            effective_at: Some(utc_time(2026, 11, 5, 8)),
+            lines: vec![StockLine {
+                item_id: m_xfer.item_id,
+                location_id: Some(loc1.id),
+                quantity: dec("100"),
+                observation: Observation::Measured,
+                unit_cost: Some(dec("10")),
+                ..StockLine::default()
+            }],
+            ..PostingRequest::default()
+        },
+    )
+    .await?;
+    let tx_xfer = inv
+        .record_transfer(
+            db,
+            &manager.scope,
+            c2,
+            &PostingRequest {
+                request_id: "c2-xfer-move".into(),
+                evidence: "XFER-C2-1".into(),
+                effective_at: Some(utc_time(2026, 11, 5, 9)),
+                lines: vec![StockLine {
+                    item_id: m_xfer.item_id,
+                    from_location_id: Some(loc1.id),
+                    to_location_id: Some(loc2.id),
+                    quantity: dec("100"),
+                    observation: Observation::Measured,
+                    ..StockLine::default()
+                }],
+                ..PostingRequest::default()
+            },
+        )
+        .await?;
+    inv.record_correction(
+        db,
+        &manager.scope,
+        c2,
+        &PostingRequest {
+            request_id: "c2-xfer-loss".into(),
+            evidence: "CORR-C2-XFER".into(),
+            reason: Some("Transit loss on arrival".into()),
+            corrects_transaction_id: Some(tx_xfer.id),
+            effective_at: Some(utc_time(2026, 11, 6, 9)),
+            lines: vec![StockLine {
+                item_id: m_xfer.item_id,
+                location_id: Some(loc2.id),
+                quantity: dec("-10"),
+                observation: Observation::Counted,
+                ..StockLine::default()
+            }],
+            ..PostingRequest::default()
+        },
+    )
+    .await?;
+
+    // Cost-basis settlement on a period-adjusted transform output.
+    let m_ain = inv
+        .create_material(
+            db,
+            &manager.scope,
+            c2,
+            &make_item("C2-AIN", "Adjusted Input", "USD"),
+            kg2.id,
+            &MaterialTyping::default(),
+        )
+        .await?;
+    let m_aout = inv
+        .create_material(
+            db,
+            &manager.scope,
+            c2,
+            &make_item("C2-AOUT", "Adjusted Output", "USD"),
+            kg2.id,
+            &MaterialTyping::default(),
+        )
+        .await?;
+    inv.record_receipt(
+        db,
+        &manager.scope,
+        c2,
+        &PostingRequest {
+            request_id: "c2-ain-r1".into(),
+            evidence: "PO-C2-AIN1".into(),
+            effective_at: Some(utc_time(2026, 11, 2, 8)),
+            lines: vec![StockLine {
+                item_id: m_ain.item_id,
+                location_id: Some(loc1.id),
+                quantity: dec("50"),
+                observation: Observation::Measured,
+                unit_cost: Some(dec("10")),
+                ..StockLine::default()
+            }],
+            ..PostingRequest::default()
+        },
+    )
+    .await?;
+    let tx_aout = inv
+        .record_transform(
+            db,
+            &manager.scope,
+            c2,
+            &PostingRequest {
+                request_id: "c2-aout-xform".into(),
+                evidence: "BATCH-C2-AOUT".into(),
+                effective_at: Some(utc_time(2026, 11, 3, 8)),
+                inputs: vec![StockLine {
+                    item_id: m_ain.item_id,
+                    location_id: Some(loc1.id),
+                    quantity: dec("50"),
+                    observation: Observation::Measured,
+                    ..StockLine::default()
+                }],
+                outputs: vec![StockLine {
+                    item_id: m_aout.item_id,
+                    location_id: Some(loc1.id),
+                    quantity: dec("50"),
+                    observation: Observation::Measured,
+                    ..StockLine::default()
+                }],
+                ..PostingRequest::default()
+            },
+            &AUTHORITY,
+        )
+        .await?;
+    let aout_entry = tx_aout
+        .entries
+        .iter()
+        .find(|e| e.item_id == Some(m_aout.item_id) && e.role == "stock")
+        .expect("aout output entry");
+    inv.record_receipt(
+        db,
+        &manager.scope,
+        c2,
+        &PostingRequest {
+            request_id: "c2-ain-r2".into(),
+            evidence: "PO-C2-AIN2".into(),
+            effective_at: Some(utc_time(2026, 11, 2, 10)),
+            lines: vec![StockLine {
+                item_id: m_ain.item_id,
+                location_id: Some(loc1.id),
+                quantity: dec("50"),
+                observation: Observation::Measured,
+                unit_cost: Some(dec("14")),
+                ..StockLine::default()
+            }],
+            ..PostingRequest::default()
+        },
+    )
+    .await?;
+
+    let c2_nov_r1 = inv
+        .close_period(
+            db,
+            &manager.scope,
+            c2,
+            &ClosePeriodRequest {
+                request_id: "c2-nov-close-r1".into(),
+                period_year: 2026,
+                period_month: 11,
+                note: Some("Company 2 November close".into()),
+            },
+        )
+        .await?;
+    let c2_line = |item_id: i64| {
+        &c2_nov_r1
+            .lines
+            .iter()
+            .find(|l| l.line.item_id == item_id)
+            .expect("c2 line")
+            .line
+    };
+    check(
+        "transform recalculation subtracts explicit output cost before allocating derived outputs",
+        eq_dec(&c2_line(m_texp.item_id).closing_value, "40")
+            && eq_dec(&c2_line(m_tder.item_id).closing_value, "960")
+            && eq_dec(&c2_line(m_tder.item_id).adjustment_value, "0"),
+    )?;
+    check(
+        "same-day derived transform output correction and same-material rework match cleanly",
+        eq_dec(&c2_line(m_tdst.item_id).closing_quantity, "45")
+            && eq_dec(&c2_line(m_tdst.item_id).closing_value, "540")
+            && eq_dec(&c2_line(m_rw.item_id).closing_quantity, "45")
+            && eq_dec(&c2_line(m_rw.item_id).closing_value, "450"),
+    )?;
+    check(
+        "transfer correction updates WACD pool to 90 kg / 900.00",
+        eq_dec(&c2_line(m_xfer.item_id).closing_quantity, "90")
+            && eq_dec(&c2_line(m_xfer.item_id).closing_value, "900"),
+    )?;
+    check(
+        "Nov Run 1 adjusts derived transform output C2-AOUT from 500 to 600",
+        eq_dec(&c2_line(m_aout.item_id).closing_value, "600")
+            && eq_dec(&c2_line(m_aout.item_id).adjustment_value, "100"),
+    )?;
+
+    // Back-dated posting before closed Nov 2026 (into unclosed Oct 2026) is refused.
+    let before_closed = inv
+        .record_receipt(
+            db,
+            &manager.scope,
+            c2,
+            &PostingRequest {
+                request_id: "c2-oct-before-nov-close".into(),
+                evidence: "PO-C2-OLD".into(),
+                effective_at: Some(utc_time(2026, 10, 15, 10)),
+                lines: vec![StockLine {
+                    item_id: m_conv.item_id,
+                    location_id: Some(loc1.id),
+                    quantity: dec("10"),
+                    observation: Observation::Measured,
+                    unit_cost: Some(dec("10")),
+                    ..StockLine::default()
+                }],
+                ..PostingRequest::default()
+            },
+        )
+        .await;
+    check(
+        "operational posting back-dated before closed Nov 2026 refused with PeriodClosed",
+        matches!(before_closed, Err(InvError::PeriodClosed(ref p)) if p == "2026-11"),
+    )?;
+
+    // Settle C2-AOUT (currently 600 after +100 period_adjustment) to 700 -> delta +100, survives Run 2,
+    // then settle back to original posting cost 500 -> delta -200 (not refused as unchanged).
+    let cb_aout_700 = inv
+        .record_cost_basis(
+            db,
+            &manager.scope,
+            c2,
+            &CostBasisRequest {
+                request_id: "c2-aout-settle-700".into(),
+                transaction_entry_id: aout_entry.id,
+                unit_cost: None,
+                extended_cost: Some(dec("700")),
+                evidence: "BATCH-SHEET-700".into(),
+                reason: Some("Settle adjusted transform output to 700".into()),
+            },
+        )
+        .await?;
+    let aout_val_700 = inv
+        .get_material_valuation(db, &manager.scope, c2, m_aout.item_id, None)
+        .await?;
+    let c2_nov_r2 = inv
+        .close_period(
+            db,
+            &manager.scope,
+            c2,
+            &ClosePeriodRequest {
+                request_id: "c2-nov-close-r2".into(),
+                period_year: 2026,
+                period_month: 11,
+                note: Some("Recalculate after settling C2-AOUT to 700".into()),
+            },
+        )
+        .await?;
+    let r2_aout = &c2_nov_r2
+        .lines
+        .iter()
+        .find(|l| l.line.item_id == m_aout.item_id)
+        .expect("r2 aout")
+        .line;
+    let cb_aout_500 = inv
+        .record_cost_basis(
+            db,
+            &manager.scope,
+            c2,
+            &CostBasisRequest {
+                request_id: "c2-aout-settle-500".into(),
+                transaction_entry_id: aout_entry.id,
+                unit_cost: None,
+                extended_cost: Some(dec("500")),
+                evidence: "BATCH-SHEET-500".into(),
+                reason: Some("Revise transform output back to 500".into()),
+            },
+        )
+        .await?;
+    let aout_val_500 = inv
+        .get_material_valuation(db, &manager.scope, c2, m_aout.item_id, None)
+        .await?;
+    check(
+        "record_cost_basis on period-adjusted transform output reconciles against total booked cost",
+        eq_dec(&cb_aout_700.extended_cost, "100")
+            && eq_dec(&aout_val_700.summary.total_value, "700")
+            && eq_dec(&r2_aout.closing_value, "700")
+            && eq_dec(&r2_aout.adjustment_value, "0")
+            && eq_dec(&cb_aout_500.extended_cost, "-200")
+            && eq_dec(&aout_val_500.summary.total_value, "500"),
+    )?;
+
+    // Consume remaining 90 kg of transfer-corrected C2-XFER in Dec 2026 -> exact 0 value.
+    inv.record_consumption(
+        db,
+        &manager.scope,
+        c2,
+        &PostingRequest {
+            request_id: "c2-xfer-drain".into(),
+            evidence: "ISS-C2-XFER-DRAIN".into(),
+            effective_at: None,
+            lines: vec![StockLine {
+                item_id: m_xfer.item_id,
+                location_id: Some(loc2.id),
+                quantity: dec("90"),
+                observation: Observation::Measured,
+                ..StockLine::default()
+            }],
+            ..PostingRequest::default()
+        },
+    )
+    .await?;
+    let xfer_drained = inv
+        .get_material_valuation(db, &manager.scope, c2, m_xfer.item_id, None)
+        .await?;
+    check(
+        "draining remaining stock after transfer correction clears value to exact 0",
+        eq_dec(&xfer_drained.summary.on_hand_quantity, "0")
+            && eq_dec(&xfer_drained.summary.total_value, "0")
+            && xfer_drained.locations.is_empty(),
     )?;
 
     println!("ALL VALUATION WALKTHROUGH CHECKS PASSED.");

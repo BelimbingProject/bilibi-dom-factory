@@ -14,7 +14,7 @@ use super::{
     },
     Ctx,
 };
-use crate::{ClosingPreviewLine, Decimal, PeriodClosing};
+use crate::{ClosingPreviewLine, CurrencyClosingTotal, PeriodClosing};
 use bilibi_database::{Db, Result};
 use bilibi_datetime::DisplayContext;
 use bilibi_ui::{
@@ -23,10 +23,7 @@ use bilibi_ui::{
     InputKind, Modal, ModalWidth, PageVariant, Pagination, SectionHeading, StatItem, StatKind,
     StatStrip, StatusKind, TableEmpty,
 };
-use std::{
-    collections::{BTreeMap, BTreeSet},
-    str::FromStr,
-};
+use std::collections::BTreeSet;
 
 impl Closings {
     pub(super) async fn render(&mut self, db: &Db, ctx: &Ctx<'_>) -> Result<String> {
@@ -217,7 +214,7 @@ impl Closings {
             ..SectionHeading::default()
         })?;
 
-        let closing_totals_text = summarize_preview_totals(&preview.lines);
+        let closing_totals_text = format_currency_totals(&preview.totals);
         out.push(&render(StatStrip {
             id: "closings-preview-stats",
             title: "Preview figures",
@@ -352,15 +349,7 @@ impl Closings {
                 } else {
                     status_badge(BadgeKind::Success, "Current")
                 };
-                let totals = if r.totals.is_empty() {
-                    "0.00".into()
-                } else {
-                    r.totals
-                        .iter()
-                        .map(|t| format_money(&t.closing_value, &t.currency_code))
-                        .collect::<Vec<_>>()
-                        .join(" · ")
-                };
+                let totals = format_currency_totals(&r.totals);
                 let mut row = FlexRow::new(r.id.to_string())
                     .cell(
                         "period",
@@ -592,17 +581,6 @@ impl Closings {
     }
 
     fn preview_line_row(l: &ClosingPreviewLine, prefix: &str) -> FlexRow {
-        let inflows = match (
-            Decimal::from_str(&l.receipt_value),
-            Decimal::from_str(&l.output_value),
-        ) {
-            (Ok(r), Ok(o)) => format_money(&(r + o).to_string(), &l.currency_code),
-            _ => format!(
-                "{} + {}",
-                format_money(&l.receipt_value, &l.currency_code),
-                format_money(&l.output_value, &l.currency_code)
-            ),
-        };
         let mut row = FlexRow::new(l.item_id.to_string())
             .cell("sku", Cell::text(&l.sku))
             .cell("title", Cell::text(&l.title))
@@ -610,7 +588,10 @@ impl Closings {
                 "opening",
                 Cell::text(format_money(&l.opening_value, &l.currency_code)),
             )
-            .cell("inflows", Cell::text(inflows))
+            .cell(
+                "inflows",
+                Cell::text(format_money(&l.inflow_value, &l.currency_code)),
+            )
             .cell(
                 "issues",
                 Cell::text(format_money(&l.issue_value, &l.currency_code)),
@@ -708,21 +689,13 @@ impl Closings {
     }
 }
 
-fn summarize_preview_totals(lines: &[ClosingPreviewLine]) -> String {
-    if lines.is_empty() {
+fn format_currency_totals(totals: &[CurrencyClosingTotal]) -> String {
+    if totals.is_empty() {
         return "0.00".into();
     }
-    let mut sums: BTreeMap<&str, Decimal> = BTreeMap::new();
-    for line in lines {
-        if let Ok(val) = Decimal::from_str(&line.closing_value) {
-            *sums.entry(line.currency_code.as_str()).or_default() += val;
-        }
-    }
-    if sums.is_empty() {
-        return "—".into();
-    }
-    sums.into_iter()
-        .map(|(curr, total)| format_money(&total.to_string(), curr))
+    totals
+        .iter()
+        .map(|t| format_money(&t.closing_value, &t.currency_code))
         .collect::<Vec<_>>()
         .join(" · ")
 }

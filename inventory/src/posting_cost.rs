@@ -30,9 +30,9 @@ pub(crate) struct StockEntryPlan<'a> {
     pub position: usize,
     pub material_id: i64,
     pub location_id: i64,
+    pub identity_id: Option<i64>,
     pub native_unit_id: i64,
     pub native_quantity: &'a str,
-    pub recorded_quantity: Decimal,
     pub unit_cost: Option<Decimal>,
     pub extended_cost: Option<Decimal>,
 }
@@ -57,8 +57,7 @@ pub(crate) struct PostingCostWrite<'a> {
     pub reason: Option<&'a str>,
 }
 
-/// Refuses an operational movement whose effective calendar date falls inside
-/// an already closed monthly period.
+/// Refuses an operational movement dated on or before any closed monthly period.
 pub(crate) async fn ensure_period_open(
     client: &(impl GenericClient + Sync),
     tenant: i64,
@@ -67,7 +66,7 @@ pub(crate) async fn ensure_period_open(
 ) -> Result<(), Error> {
     if let Some(row) = client
         .query_opt(
-            "SELECT period_year,period_month FROM factory_inventory_closings WHERE tenant_id=$1 AND company_id=$2 AND $3::text::date BETWEEN period_start AND period_end LIMIT 1",
+            "SELECT period_year,period_month FROM factory_inventory_closings WHERE tenant_id=$1 AND company_id=$2 AND $3::text::date <= period_end ORDER BY period_year ASC, period_month ASC LIMIT 1",
             &[&tenant, &company, &effective_date],
         )
         .await?
@@ -116,45 +115,24 @@ async fn material_pool(
 
 async fn explicit_inflow_cost(
     client: &(impl GenericClient + Sync),
-    recorded_quantity: Decimal,
     native_quantity: &str,
     unit_cost: Option<Decimal>,
     extended_cost: Option<Decimal>,
 ) -> Result<(String, String), Error> {
-    if let (Some(uc), Some(ec)) = (unit_cost, extended_cost) {
-        let agrees: bool = client
-            .query_one(
-                "SELECT round($1::numeric * $2::numeric, 12) = round($3::numeric, 12)",
-                &[&recorded_quantity.abs(), &uc, &ec],
-            )
-            .await?
-            .get(0);
-        if !agrees {
-            return Err(invalid(
-                "lines",
-                "extended_cost must equal quantity times unit_cost",
-            ));
-        }
-    }
     let row = client
         .query_one(
             "WITH calc AS (
                SELECT CASE
-                 WHEN $4::numeric IS NOT NULL THEN round($4::numeric, 12)
-                 WHEN $3::numeric IS NOT NULL THEN round($1::numeric * $3::numeric, 12)
+                 WHEN $3::numeric IS NOT NULL THEN round($3::numeric, 12)
+                 WHEN $2::numeric IS NOT NULL THEN round(abs($1::text::numeric) * $2::numeric, 12)
                  ELSE 0::numeric
                END AS ext
              )
              SELECT
-               round(ext / abs($2::text::numeric), 12)::numeric(36,12)::text,
+               round(ext / abs($1::text::numeric), 12)::numeric(36,12)::text,
                ext::numeric(48,12)::text
              FROM calc",
-            &[
-                &recorded_quantity.abs(),
-                &native_quantity,
-                &unit_cost,
-                &extended_cost,
-            ],
+            &[&native_quantity, &unit_cost, &extended_cost],
         )
         .await?;
     Ok((row.get(0), row.get(1)))
@@ -238,7 +216,6 @@ pub(crate) async fn plan_posting_costs(
             for entry in input.stock_entries {
                 let (uc, ec) = explicit_inflow_cost(
                     tx.sql(),
-                    entry.recorded_quantity,
                     entry.native_quantity,
                     entry.unit_cost,
                     entry.extended_cost,
@@ -376,13 +353,14 @@ async fn plan_transform_costs(
         if entry.unit_cost.is_some() || entry.extended_cost.is_some() {
             let (uc, ec) = explicit_inflow_cost(
                 tx.sql(),
-                entry.recorded_quantity,
                 entry.native_quantity,
                 entry.unit_cost,
                 entry.extended_cost,
             )
             .await?;
-            explicit_exts.push(ec.clone());
+            if single_input_currency && input_currency.as_deref() == Some(cur.as_str()) {
+                explicit_exts.push(ec.clone());
+            }
             planned.push(PlannedCost {
                 entry_position: entry.position,
                 material_id: entry.material_id,
@@ -506,8 +484,16 @@ async fn plan_correction_costs(
                         round(abs(COALESCE((SELECT sum(c.extended_cost) FROM factory_inventory_cost_entries c WHERE c.company_id=e.company_id AND c.transaction_entry_id=e.id), 0) / e.native_quantity), 12)::numeric(36,12)::text AS root_uc
                  FROM factory_inventory_transaction_entries e
                  WHERE e.tenant_id=$1 AND e.company_id=$2 AND e.transaction_id=$3 AND e.material_id=$4 AND e.role='stock'
-                 ORDER BY e.id LIMIT 1",
-                &[&tenant, &company, &root_id, &entry.material_id],
+                 ORDER BY (e.identity_id IS NOT DISTINCT FROM $5) DESC, (e.location_id = $6) DESC, e.id
+                 LIMIT 1",
+                &[
+                    &tenant,
+                    &company,
+                    &root_id,
+                    &entry.material_id,
+                    &entry.identity_id,
+                    &entry.location_id,
+                ],
             )
             .await?;
         let inflow_root = root_kind == "receipt"
@@ -523,40 +509,13 @@ async fn plan_correction_costs(
             ));
         }
         let cur = currencies[&entry.material_id].clone();
-        if root_kind == "transfer" {
-            let uc = pools[&entry.material_id].2.clone();
-            let sign = if entry.native_quantity.starts_with('-') {
-                -1_i32
-            } else {
-                1_i32
-            };
-            let ec: String = tx
-                .sql()
-                .query_one(
-                    "SELECT ($1::integer * round(abs($2::text::numeric) * $3::text::numeric, 12))::numeric(48,12)::text",
-                    &[&sign, &entry.native_quantity, &uc],
-                )
-                .await?
-                .get(0);
-            planned.push(PlannedCost {
-                entry_position: entry.position,
-                material_id: entry.material_id,
-                location_id: entry.location_id,
-                native_unit_id: entry.native_unit_id,
-                currency_code: cur,
-                cost_source: CostSource::Transfer,
-                native_quantity: entry.native_quantity.to_owned(),
-                unit_cost: uc,
-                extended_cost: ec,
-            });
-        } else if inflow_root {
+        if inflow_root {
             let pool = pools.get_mut(&entry.material_id).expect("material pool");
             let (source, base_uc, unsigned_ec) = if entry.unit_cost.is_some()
                 || entry.extended_cost.is_some()
             {
                 let (uc, ec) = explicit_inflow_cost(
                     tx.sql(),
-                    entry.recorded_quantity,
                     entry.native_quantity,
                     entry.unit_cost,
                     entry.extended_cost,
@@ -596,17 +555,31 @@ async fn plan_correction_costs(
                            ELSE raw_ext
                          END AS ext
                        FROM d
+                     ), next_pool AS (
+                       SELECT
+                         ext,
+                         cur_q + q AS next_q,
+                         CASE WHEN cur_q + q <= 0 THEN 0::numeric ELSE GREATEST(0::numeric, cur_v + ext) END AS next_v
+                       FROM calc
                      )
                      SELECT
                        ext::numeric(48,12)::text,
-                       (cur_q + q)::numeric(36,12)::text,
-                       (CASE WHEN cur_q + q <= 0 THEN 0::numeric ELSE GREATEST(0::numeric, cur_v + ext) END)::numeric(48,12)::text
-                     FROM calc",
-                    &[&pool.0, &pool.1, &entry.native_quantity, &unsigned_ec],
+                       next_q::numeric(36,12)::text,
+                       next_v::numeric(48,12)::text,
+                       (CASE WHEN next_q > 0 THEN round(next_v / next_q, 12) ELSE $5::text::numeric END)::numeric(36,12)::text
+                     FROM next_pool",
+                    &[
+                        &pool.0,
+                        &pool.1,
+                        &entry.native_quantity,
+                        &unsigned_ec,
+                        &pool.2,
+                    ],
                 )
                 .await?;
             pool.0 = row.get(1);
             pool.1 = row.get(2);
+            pool.2 = row.get(3);
             planned.push(PlannedCost {
                 entry_position: entry.position,
                 material_id: entry.material_id,
@@ -630,15 +603,24 @@ async fn plan_correction_costs(
                 let row = tx
                     .sql()
                     .query_one(
-                        "SELECT
-                           round($3::text::numeric * $4::text::numeric, 12)::numeric(48,12)::text,
-                           ($1::text::numeric + $3::text::numeric)::numeric(36,12)::text,
-                           ($2::text::numeric + round($3::text::numeric * $4::text::numeric, 12))::numeric(48,12)::text",
+                        "WITH calc AS (
+                           SELECT
+                             round($3::text::numeric * $4::text::numeric, 12) AS ext,
+                             $1::text::numeric + $3::text::numeric AS next_q,
+                             $2::text::numeric + round($3::text::numeric * $4::text::numeric, 12) AS next_v
+                         )
+                         SELECT
+                           ext::numeric(48,12)::text,
+                           next_q::numeric(36,12)::text,
+                           next_v::numeric(48,12)::text,
+                           (CASE WHEN next_q > 0 THEN round(next_v / next_q, 12) ELSE $4::text::numeric END)::numeric(36,12)::text
+                         FROM calc",
                         &[&pool.0, &pool.1, &entry.native_quantity, &uc],
                     )
                     .await?;
                 pool.0 = row.get(1);
                 pool.1 = row.get(2);
+                pool.2 = row.get(3);
                 (uc, row.get(0))
             };
             planned.push(PlannedCost {

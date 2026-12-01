@@ -502,7 +502,11 @@ impl Valuation {
         row.dom_id = Some(format!("cost-entry-{prefix}-{}", e.id));
         if manage
             && e.entry_kind == CostEntryKind::Posting
-            && matches!(e.transaction_kind.as_str(), "receipt" | "output")
+            && !e.native_quantity.starts_with('-')
+            && matches!(
+                e.transaction_kind.as_str(),
+                "receipt" | "output" | "transform"
+            )
         {
             row.actions = render(IconButton {
                 id: &format!("settle-cost-basis-{prefix}-{}", e.transaction_entry_id),

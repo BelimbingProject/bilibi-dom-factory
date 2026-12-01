@@ -3,8 +3,8 @@
 //! postings, immutable closing snapshots and sequential period guards.
 use crate::{
     access, closing_read, ledger_request::invalid, settings, ClosePeriodRequest, ClosingPreview,
-    ClosingPreviewLine, Error, Inventory, PeriodClosing, PeriodClosingSummary,
-    PlannedCostAdjustment, Unit,
+    ClosingPreviewLine, CurrencyClosingTotal, Error, Inventory, PeriodClosing,
+    PeriodClosingSummary, PlannedCostAdjustment, Unit,
 };
 use bilibi_database::{Change, Db, MutationTransaction};
 use bilibi_settings::Settings;
@@ -215,6 +215,7 @@ async fn calculate(
                 receipt_value: str_of(item, "receipt_value"),
                 output_quantity: str_of(item, "output_quantity"),
                 output_value: str_of(item, "output_value"),
+                inflow_value: str_of(item, "inflow_value"),
                 issue_quantity: str_of(item, "issue_quantity"),
                 issue_value: str_of(item, "issue_value"),
                 prior_booked_value: str_of(item, "prior_booked_value"),
@@ -252,6 +253,8 @@ async fn calculate(
         }
     }
 
+    let totals: Vec<CurrencyClosingTotal> = serde_json::from_value(calculated["totals"].clone())
+        .map_err(|_| bilibi_database::Error::Invalid)?;
     let already_current =
         supersedes_closing_id.is_some() && !needs_recalculation && adjustments.is_empty();
     let lines = raw_lines.iter().map(|r| r.line.clone()).collect();
@@ -269,6 +272,7 @@ async fn calculate(
             needs_recalculation: needs_recalculation
                 || (supersedes_closing_id.is_some() && !adjustments.is_empty()),
             already_current,
+            totals,
             lines,
             adjustments,
         },

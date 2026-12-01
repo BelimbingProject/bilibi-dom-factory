@@ -116,6 +116,12 @@ fn validate_cost_basis(request: &CostBasisRequest) -> Result<CostBasisRequest, E
             "must be provided when settled total cost is blank",
         ));
     }
+    if r.unit_cost.is_some() && r.extended_cost.is_some() {
+        return Err(invalid(
+            "extended_cost",
+            "cannot be provided when settled unit cost is given",
+        ));
+    }
     for (name, slot) in [
         ("unit_cost", &mut r.unit_cost),
         ("extended_cost", &mut r.extended_cost),
@@ -209,7 +215,7 @@ pub(crate) async fn record_cost_basis_on(
     let period_closed: bool = tx
         .sql()
         .query_one(
-            "SELECT EXISTS(SELECT 1 FROM factory_inventory_closings WHERE tenant_id=$1 AND company_id=$2 AND $3::text::date BETWEEN period_start AND period_end)",
+            "SELECT EXISTS(SELECT 1 FROM factory_inventory_closings WHERE tenant_id=$1 AND company_id=$2 AND $3::text::date <= period_end)",
             &[&tenant, &company, &eff_date],
         )
         .await?
@@ -222,22 +228,6 @@ pub(crate) async fn record_cost_basis_on(
     }
 
     let native_qty: String = target.get("native_qty");
-    if let (Some(uc), Some(ec)) = (request.unit_cost, request.extended_cost) {
-        let agrees: bool = tx
-            .sql()
-            .query_one(
-                "SELECT round($1::text::numeric * $2::numeric, 12) = round($3::numeric, 12)",
-                &[&native_qty, &uc, &ec],
-            )
-            .await?
-            .get(0);
-        if !agrees {
-            return Err(invalid(
-                "extended_cost",
-                "must equal native quantity times settled unit cost",
-            ));
-        }
-    }
     let calc = tx
         .sql()
         .query_one(
@@ -245,7 +235,6 @@ pub(crate) async fn record_cost_basis_on(
                SELECT COALESCE(sum(extended_cost), 0) AS basis
                FROM factory_inventory_cost_entries
                WHERE tenant_id=$1 AND company_id=$2 AND transaction_entry_id=$3
-                 AND entry_kind IN ('posting', 'cost_basis')
              ), tgt AS (
                SELECT CASE
                  WHEN $6::numeric IS NOT NULL THEN round($6::numeric, 12)
@@ -498,26 +487,55 @@ pub(crate) async fn get_valuation(
     let summary = read_material_valuation(&row);
     let loc_rows = client
         .query(
-            "SELECT
-               l.id, l.code, l.name,
-               COALESCE((
-                 SELECT sum(e.native_quantity)
-                 FROM factory_inventory_transaction_entries e
-                 JOIN factory_inventory_transactions t ON t.company_id=e.company_id AND t.id=e.transaction_id
-                 WHERE e.tenant_id=$1 AND e.company_id=$2 AND e.material_id=$3 AND e.location_id=l.id AND e.role='stock'
-                   AND ($4::text IS NULL OR (t.effective_at AT TIME ZONE $5)::date <= $4::text::date)
-               ), 0)::numeric(36,12)::text AS qty,
-               COALESCE((
-                 SELECT sum(c.extended_cost)
-                 FROM factory_inventory_cost_entries c
-                 JOIN factory_inventory_transactions t ON t.company_id=c.company_id AND t.id=c.transaction_id
-                 WHERE c.tenant_id=$1 AND c.company_id=$2 AND c.material_id=$3 AND c.location_id=l.id
-                   AND ($4::text IS NULL OR (t.effective_at AT TIME ZONE $5)::date <= $4::text::date)
-               ), 0)::numeric(48,12)::text AS val
-             FROM factory_inventory_locations l
-             WHERE l.tenant_id=$1 AND l.company_id=$2
-             ORDER BY l.code",
-            &[&scope.tenant(), &company, &material_id, &as_of, &timezone],
+            "WITH loc_qty AS (
+               SELECT
+                 l.id, l.code, l.name,
+                 COALESCE((
+                   SELECT sum(e.native_quantity)
+                   FROM factory_inventory_transaction_entries e
+                   JOIN factory_inventory_transactions t ON t.company_id=e.company_id AND t.id=e.transaction_id
+                   WHERE e.tenant_id=$1 AND e.company_id=$2 AND e.material_id=$3 AND e.location_id=l.id AND e.role='stock'
+                     AND ($4::text IS NULL OR (t.effective_at AT TIME ZONE $5)::date <= $4::text::date)
+                 ), 0) AS qty
+               FROM factory_inventory_locations l
+               WHERE l.tenant_id=$1 AND l.company_id=$2
+             ), stocked AS (
+               SELECT
+                 id, code, name, qty,
+                 row_number() OVER (ORDER BY code, id) AS rn,
+                 count(*) OVER () AS cnt,
+                 sum(qty) OVER () AS tot_qty
+               FROM loc_qty
+               WHERE qty > 0
+             ), shares AS (
+               SELECT
+                 id, code, name, qty, rn, cnt,
+                 $6::text::numeric AS pool_val,
+                 round($6::text::numeric * qty / tot_qty, 12) AS prelim
+               FROM stocked
+             ), valued AS (
+               SELECT
+                 id, code, name, qty,
+                 CASE
+                   WHEN rn = cnt THEN GREATEST(0::numeric, pool_val - COALESCE(sum(prelim) OVER (ORDER BY rn ROWS BETWEEN UNBOUNDED PRECEDING AND 1 PRECEDING), 0))
+                   ELSE prelim
+                 END AS val
+               FROM shares
+             )
+             SELECT
+               id, code, name,
+               qty::numeric(36,12)::text AS qty,
+               val::numeric(48,12)::text AS val
+             FROM valued
+             ORDER BY code, id",
+            &[
+                &scope.tenant(),
+                &company,
+                &material_id,
+                &as_of,
+                &timezone,
+                &summary.total_value,
+            ],
         )
         .await?;
     let locations = loc_rows
@@ -531,9 +549,6 @@ pub(crate) async fn get_valuation(
             },
             on_hand_quantity: r.get("qty"),
             total_value: r.get("val"),
-        })
-        .filter(|loc| {
-            loc.on_hand_quantity != "0.000000000000" || loc.total_value != "0.000000000000"
         })
         .collect();
     Ok(MaterialValuationDetail {

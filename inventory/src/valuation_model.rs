@@ -129,7 +129,7 @@ pub struct MaterialValuation {
     pub last_effective_date: Option<String>,
 }
 
-/// One stock location's booked quantity and value for a material.
+/// One stock location's on-hand quantity and WACD valuation share for a material.
 #[derive(Clone, Debug)]
 pub struct LocationValuation {
     pub location: Location,
@@ -185,6 +185,7 @@ pub struct ClosingPreviewLine {
     pub receipt_value: String,
     pub output_quantity: String,
     pub output_value: String,
+    pub inflow_value: String,
     pub issue_quantity: String,
     pub issue_value: String,
     pub prior_booked_value: String,
@@ -228,6 +229,7 @@ pub struct ClosingPreview {
     pub supersedes_closing_id: Option<i64>,
     pub needs_recalculation: bool,
     pub already_current: bool,
+    pub totals: Vec<CurrencyClosingTotal>,
     pub lines: Vec<ClosingPreviewLine>,
     pub adjustments: Vec<PlannedCostAdjustment>,
 }

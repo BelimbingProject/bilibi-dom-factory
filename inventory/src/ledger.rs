@@ -383,17 +383,18 @@ pub(crate) async fn post(
         entry.position = position;
     }
     validate_identities(tx, tenant, company, kind, &entries).await?;
-    stock_suffices(tx, tenant, company, &entries).await?;
     let timezone = crate::settings::company_timezone(tx.sql(), settings, scope, company).await?;
     let eff_row = tx
         .sql()
         .query_one(
-            "SELECT COALESCE($1::timestamptz, clock_timestamp()), (COALESCE($1::timestamptz, clock_timestamp()) AT TIME ZONE $2)::date::text",
+            "WITH eff AS (SELECT LEAST(COALESCE($1::timestamptz, clock_timestamp()), clock_timestamp()) AS ts)
+             SELECT ts, (ts AT TIME ZONE $2)::date::text FROM eff",
             &[&request.effective_at, &timezone],
         )
         .await?;
     let effective: SystemTime = eff_row.get(0);
     let effective_date: String = eff_row.get(1);
+    stock_suffices(tx, tenant, company, &entries, effective).await?;
     crate::posting_cost::ensure_period_open(tx.sql(), tenant, company, &effective_date).await?;
     let stock_plans: Vec<crate::posting_cost::StockEntryPlan<'_>> = entries
         .iter()
@@ -402,9 +403,9 @@ pub(crate) async fn post(
             position: e.position,
             material_id: e.material_id.expect("stock material"),
             location_id: e.location_id.expect("stock location"),
+            identity_id: e.identity_id,
             native_unit_id: e.native_unit_id,
             native_quantity: &e.native_quantity,
-            recorded_quantity: e.recorded_quantity.expect("stock recorded quantity"),
             unit_cost: e.unit_cost,
             extended_cost: e.extended_cost,
         })
@@ -702,22 +703,37 @@ async fn validate_identities(
     Ok(())
 }
 
-/// Every position a posting draws down must hold, before the posting, all it
-/// draws there: the location's whole stock, then the cited identity's stock
-/// there, then the unidentified pool for an unidentified draw. The posting's
-/// own additions never cover its draws; the material locks make these reads
-/// current.
+/// Every position a posting draws down must hold, at `effective` and at every
+/// subsequent timestamp, all it draws there: the location's whole stock, then
+/// the cited identity's stock there, then the unidentified pool for an
+/// unidentified draw. The posting's own additions never cover its draws; the
+/// material locks make these reads current.
 async fn stock_suffices(
     tx: &mut MutationTransaction<'_>,
     tenant: i64,
     company: i64,
     entries: &[Planned],
+    effective: SystemTime,
 ) -> Result<(), Error> {
-    let draws = Value::Array(
+    if !entries
+        .iter()
+        .any(|entry| entry.stock() && entry.negative())
+    {
+        return Ok(());
+    }
+    let stock_rows = Value::Array(
         entries
             .iter()
-            .filter(|entry| entry.stock() && entry.negative())
-            .map(|entry| json!(entry))
+            .filter(|entry| entry.stock())
+            .map(|entry| {
+                json!({
+                    "material_id": entry.material_id,
+                    "location_id": entry.location_id,
+                    "identity_id": entry.identity_id,
+                    "native_quantity": entry.native_quantity,
+                    "creates_identity": entry.new_identity.is_some(),
+                })
+            })
             .collect(),
     );
     let checks = [
@@ -736,17 +752,44 @@ async fn stock_suffices(
         (
             "p.material_id,p.location_id",
             "e.material_id=p.material_id AND e.location_id=p.location_id AND e.identity_id IS NULL",
-            "AND p.identity_id IS NULL",
+            "AND p.identity_id IS NULL AND NOT p.creates_identity",
             Error::InsufficientUnidentifiedStock,
         ),
     ];
     for (group, matched, filter, error) in checks {
         let sql = format!(
-            "SELECT NOT EXISTS(SELECT 1 FROM jsonb_to_recordset($3) AS p(material_id bigint,location_id bigint,identity_id bigint,native_quantity numeric) WHERE true {filter} GROUP BY {group} HAVING -sum(p.native_quantity) > (SELECT COALESCE(sum(e.native_quantity),0) FROM factory_inventory_transaction_entries e WHERE e.tenant_id=$1 AND e.company_id=$2 AND e.role='stock' AND {matched}))"
+            "WITH pos AS (
+               SELECT {group}, sum(CASE WHEN p.native_quantity<0 THEN p.native_quantity ELSE 0 END) AS draw_delta, sum(p.native_quantity) AS net_delta
+               FROM jsonb_to_recordset($3) AS p(material_id bigint,location_id bigint,identity_id bigint,native_quantity numeric,creates_identity boolean)
+               WHERE true {filter} GROUP BY {group}
+               HAVING sum(CASE WHEN p.native_quantity<0 THEN p.native_quantity ELSE 0 END)<0
+             )
+             SELECT NOT EXISTS (
+               SELECT 1 FROM pos p CROSS JOIN LATERAL (
+                 WITH base AS (
+                   SELECT COALESCE(sum(e.native_quantity),0) AS qty
+                   FROM factory_inventory_transaction_entries e JOIN factory_inventory_transactions t ON t.company_id=e.company_id AND t.id=e.transaction_id
+                   WHERE e.tenant_id=$1 AND e.company_id=$2 AND e.role='stock' AND {matched} AND t.effective_at<=$4
+                 ), later_tx AS (
+                   SELECT t.effective_at, t.id AS tx_id,
+                          sum(CASE WHEN e.native_quantity<0 THEN e.native_quantity ELSE 0 END) AS tx_draw,
+                          sum(e.native_quantity) AS tx_net
+                   FROM factory_inventory_transaction_entries e JOIN factory_inventory_transactions t ON t.company_id=e.company_id AND t.id=e.transaction_id
+                   WHERE e.tenant_id=$1 AND e.company_id=$2 AND e.role='stock' AND {matched} AND t.effective_at>$4
+                   GROUP BY t.effective_at, t.id
+                 ), running AS (
+                   SELECT (SELECT qty FROM base)+p.draw_delta AS bal
+                   UNION ALL
+                   SELECT (SELECT qty FROM base)+p.net_delta+COALESCE(sum(tx_net) OVER (ORDER BY effective_at,tx_id ROWS BETWEEN UNBOUNDED PRECEDING AND 1 PRECEDING),0)+tx_draw AS bal
+                   FROM later_tx
+                 )
+                 SELECT 1 FROM running WHERE bal<0 LIMIT 1
+               ) bad
+             )"
         );
         let sufficient: bool = tx
             .sql()
-            .query_one(&sql, &[&tenant, &company, &draws])
+            .query_one(&sql, &[&tenant, &company, &stock_rows, &effective])
             .await?
             .get(0);
         if !sufficient {

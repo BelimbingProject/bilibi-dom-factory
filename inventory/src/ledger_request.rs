@@ -77,14 +77,15 @@ pub struct StockLine {
     pub identity_id: Option<i64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub identity: Option<NewIdentity>,
-    /// Optional non-negative cost per recorded unit (or native unit when
-    /// `unit_id` is omitted) on receipts, production outputs and inflow
-    /// corrections. Consumption, transform inputs and transfers derive their
-    /// cost from Weighted Average Date (WACD) stock.
+    /// Optional non-negative cost per native unit on receipts, production
+    /// outputs, transform outputs and inflow corrections (mutually exclusive
+    /// with `extended_cost`). Consumption, transform inputs and transfers
+    /// derive their cost from Weighted Average Date (WACD) stock.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub unit_cost: Option<Decimal>,
     /// Optional non-negative total extended cost of the line's quantity in the
-    /// item's currency on receipts, production outputs and inflow corrections.
+    /// item's currency on receipts, production outputs, transform outputs and
+    /// inflow corrections (mutually exclusive with `unit_cost`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub extended_cost: Option<Decimal>,
 }
@@ -427,6 +428,9 @@ fn validate_lines(
             return Err(fail(
                 "cost is derived from weighted average stock and not accepted on this line",
             ));
+        }
+        if line.unit_cost.is_some() && line.extended_cost.is_some() {
+            return Err(fail("unit_cost and extended_cost cannot both be provided"));
         }
         for (name, slot) in [
             ("unit_cost", &mut line.unit_cost),

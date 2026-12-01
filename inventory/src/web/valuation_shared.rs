@@ -19,7 +19,10 @@ pub(super) async fn display_context(
 ) -> Result<DisplayContext> {
     let client = db.get().await?;
     let locale = pages.locales.resolve(&**client, scope, None).await?.locale;
-    pages.display.display(&**client, scope, None, locale).await
+    pages
+        .display
+        .display(&**client, scope, scope.current_company(), locale)
+        .await
 }
 
 pub(super) fn contract_call<'a>(
