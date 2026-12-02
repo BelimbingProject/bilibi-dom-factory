@@ -799,46 +799,6 @@ impl Inventory {
         units::get(client, scope, company_id, id).await
     }
 
-    /// The company's item settings: its own overrides, else its tenant's.
-    pub async fn item_settings(
-        &self,
-        db: &Db,
-        scope: &Scope,
-        company_id: i64,
-    ) -> Result<ItemSettings> {
-        connection!(db, client);
-        settings::read(client, &self.settings, scope, company_id).await
-    }
-
-    /// The company's own overrides; a field the company inherits is `None`.
-    pub async fn item_setting_overrides(
-        &self,
-        db: &Db,
-        scope: &Scope,
-        company_id: i64,
-    ) -> Result<ItemSettings> {
-        connection!(db, client);
-        settings::overrides(client, &self.settings, scope, company_id).await
-    }
-
-    /// Configures the company's item statuses and default currency as one
-    /// write. `None` removes an override.
-    pub async fn configure_item_settings(
-        &self,
-        db: &mut Db,
-        scope: &Scope,
-        company_id: i64,
-        new: &ItemSettings,
-    ) -> Result<ItemSettings> {
-        audited!(
-            self,
-            db,
-            scope,
-            "factory.inventory.configure_item_settings",
-            |tx| { settings::configure(&mut tx, &self.settings, scope, company_id, new).await }
-        )
-    }
-
     /// The company's units ordered by code, at most `limit` (default 100,
     /// maximum 500).
     pub async fn list_units(
