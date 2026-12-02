@@ -439,10 +439,16 @@ impl WriteHandler for ValuationWrite {
                         .record_cost_basis_on(tx, scope, company, &request)
                         .await
                         .map_err(refuse)?;
-                    let after = inv
-                        .get_material_valuation_on(tx.sql(), scope, company, saved.item_id, None)
-                        .await
-                        .map_err(refuse)?;
+                    let after = crate::valuation::get_valuation_authorized(
+                        tx.sql(),
+                        &inv.settings,
+                        scope,
+                        company,
+                        saved.item_id,
+                        None,
+                    )
+                    .await
+                    .map_err(refuse)?;
                     json!({
                         "summary": format!(
                             "Settle cost basis on entry #{} ({}) to {} {} per {} (delta {} {})",
@@ -676,11 +682,11 @@ inventory::submit! { Contribution::new(DEFINITIONS, "factory/inventory.valuation
         read!("factory.inventory.valuation.list", "List material valuations", "List stocked materials with Weighted Average Date (WACD) unit cost, on-hand quantity and total value.", ["valuation", "cost", "wacd", "average", "stock", "value", "inventory"], valuation_list_schema, valuations_output, ValuationRead::ValuationList),
         read!("factory.inventory.valuation.get", "Read material valuation", "Read Weighted Average Date (WACD) unit cost, total value and per-location valuation breakdown for one material.", ["valuation", "cost", "wacd", "location", "material"], valuation_get_schema, valuation_detail_output, ValuationRead::ValuationGet),
         read!("factory.inventory.valuation.entries", "List cost ledger entries", "List append-only cost ledger entries (operational postings, cost-basis settlements and period adjustments).", ["valuation", "cost", "ledger", "entries", "adjustment", "wacd"], cost_entries_schema, cost_entries_output, ValuationRead::CostEntries),
-        read!("factory.inventory.closing.preview", "Preview a monthly inventory closing", "Calculate the deterministic WACD monthly closing and recalculation preview for a calendar month without writing.", ["closing", "recalculation", "preview", "month", "period", "wacd", "valuation"], closing_preview_schema, closing_preview_output, ValuationRead::ClosingPreview),
+        read!("factory.inventory.closing.preview", "Preview a monthly inventory closing", "Calculate the deterministic WACD monthly closing and recalculation preview for a completed calendar month without writing.", ["closing", "recalculation", "preview", "month", "period", "wacd", "valuation"], closing_preview_schema, closing_preview_output, ValuationRead::ClosingPreview),
         read!("factory.inventory.closing.list", "List monthly inventory closings", "List immutable monthly inventory closing runs, including recalculation status and currency totals.", ["closing", "period", "month", "recalculation", "valuation"], closing_list_schema, closing_list_output, ValuationRead::ClosingList),
         read!("factory.inventory.closing.get", "Read a monthly inventory closing", "Read one immutable monthly inventory closing run with material summary lines and posted period adjustments.", ["closing", "period", "adjustment", "valuation"], closing_get_schema, closing_output, ValuationRead::ClosingGet),
         write!("factory.inventory.cost_basis.record", "Settle a receipt or output cost basis", "Append a settled inflow cost basis to a receipt or production output stock entry without mutating earlier rows.", ["valuation", "cost", "basis", "landed", "invoice", "receipt", "output"], cost_basis_schema, cost_entry_output, ValuationWrite::CostBasisRecord),
-        write!("factory.inventory.closing.record", "Record a monthly inventory closing", "Close or recalculate monthly WACD inventory valuation, posting append-only period cost adjustments and an immutable closing run.", ["closing", "recalculate", "month", "period", "wacd", "valuation", "adjustment"], closing_record_schema, closing_output, ValuationWrite::ClosingRecord),
+        write!("factory.inventory.closing.record", "Record a monthly inventory closing", "Close or recalculate monthly WACD inventory valuation for a completed calendar month, posting append-only period cost adjustments and an immutable closing run.", ["closing", "recalculate", "month", "period", "wacd", "valuation", "adjustment"], closing_record_schema, closing_output, ValuationWrite::ClosingRecord),
     ],
     guides: &[],
 }) }

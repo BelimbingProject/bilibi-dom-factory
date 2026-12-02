@@ -143,13 +143,13 @@ async fn calculate(
             "SELECT
                make_date($1,$2,1)::text AS p_start,
                (make_date($1,$2,1) + interval '1 month - 1 day')::date::text AS p_end,
-               make_date($1,$2,1) > (clock_timestamp() AT TIME ZONE $3)::date AS is_future",
+               (make_date($1,$2,1) + interval '1 month - 1 day')::date >= (clock_timestamp() AT TIME ZONE $3)::date AS not_ended",
             &[&year, &month, &timezone],
         )
         .await?;
-    let is_future: bool = bounds.get("is_future");
-    if is_future {
-        return Err(invalid("period_month", "cannot close a future period"));
+    let not_ended: bool = bounds.get("not_ended");
+    if not_ended {
+        return Err(Error::FuturePeriod(format!("{year:04}-{month:02}")));
     }
     let period_start: String = bounds.get("p_start");
     let period_end: String = bounds.get("p_end");

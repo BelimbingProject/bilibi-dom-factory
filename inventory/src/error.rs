@@ -81,6 +81,8 @@ pub enum Error {
     PriorPeriodNeedsRecalculation(String),
     #[error("Inventory period {0} is already closed and current")]
     PeriodAlreadyClosed(String),
+    #[error("Inventory period {0} has not ended yet")]
+    FuturePeriod(String),
     #[error("Period closing not found")]
     ClosingNotFound,
     #[error("Transaction entry not found")]

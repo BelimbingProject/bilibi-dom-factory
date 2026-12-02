@@ -83,7 +83,8 @@ pub(crate) fn refuse(error: Error) -> Refusal {
         Error::PeriodClosed(_) => bilibi_agent_api::invalid("effective_at", text),
         Error::PriorPeriodOpen(_)
         | Error::PriorPeriodNeedsRecalculation(_)
-        | Error::PeriodAlreadyClosed(_) => bilibi_agent_api::invalid("period_month", text),
+        | Error::PeriodAlreadyClosed(_)
+        | Error::FuturePeriod(_) => bilibi_agent_api::invalid("period_month", text),
         _ => bilibi_agent_api::invalid("request", text),
     }
 }

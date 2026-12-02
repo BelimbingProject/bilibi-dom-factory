@@ -186,10 +186,8 @@ async fn main() -> Result<(), BoxError> {
         "http://localhost:4000",
     )?));
     app.step_up.set_enforced(false);
-    app.services
-        .get::<Grants>("base/authz.grants")?
-        .reconcile(db)
-        .await?;
+    let grants = app.services.get::<Grants>("base/authz.grants")?;
+    grants.reconcile(db).await?;
 
     let inv = app
         .services
@@ -200,6 +198,7 @@ async fn main() -> Result<(), BoxError> {
         .services
         .get::<PageContracts>(bilibi_agent_api::page::SERVICE)?;
 
+    let admin = sign_in(db, app, "admin@example.test").await?;
     let manager = sign_in(db, app, "manager@example.test").await?;
     let viewer = sign_in(db, app, "viewer@example.test").await?;
     let other = sign_in(db, app, "manager@other.example.test").await?;
@@ -2781,6 +2780,178 @@ async fn main() -> Result<(), BoxError> {
     .await?;
     chrono_transform!("c2-tf-xform", m_tf_in, loc2.id, m_tf_out, "15", 5, 10);
 
+    // (h) Same-day consumption + full reversal + later derived transform (high-cost and low-cost).
+    let m_pcr_a = chrono_material!("C2-PCRA", "Paired Reversal High Target");
+    let m_pcr_x = chrono_material!("C2-PCRX", "Paired Reversal High Input");
+    chrono_receipt!("c2-pcr-ra", m_pcr_a, "10", "10", 1, 8);
+    chrono_receipt!("c2-pcr-rx", m_pcr_x, "10", "30", 1, 9);
+    let tx_pcr_c1 = inv
+        .record_consumption(
+            db,
+            &manager.scope,
+            c2,
+            &PostingRequest {
+                request_id: "c2-pcr-c1".into(),
+                evidence: "ISS-C2-PCR1".into(),
+                effective_at: Some(utc_time(2026, 11, 5, 8)),
+                lines: vec![StockLine {
+                    item_id: m_pcr_a.item_id,
+                    location_id: Some(loc1.id),
+                    quantity: dec("10"),
+                    observation: Observation::Measured,
+                    ..StockLine::default()
+                }],
+                ..PostingRequest::default()
+            },
+        )
+        .await?;
+    inv.record_correction(
+        db,
+        &manager.scope,
+        c2,
+        &PostingRequest {
+            request_id: "c2-pcr-k1".into(),
+            evidence: "CORR-C2-PCR1".into(),
+            reason: Some("Full reversal of morning consumption".into()),
+            corrects_transaction_id: Some(tx_pcr_c1.id),
+            effective_at: Some(utc_time(2026, 11, 5, 9)),
+            lines: vec![StockLine {
+                item_id: m_pcr_a.item_id,
+                location_id: Some(loc1.id),
+                quantity: dec("10"),
+                observation: Observation::Counted,
+                ..StockLine::default()
+            }],
+            ..PostingRequest::default()
+        },
+    )
+    .await?;
+    chrono_transform!("c2-pcr-t1", m_pcr_x, loc1.id, m_pcr_a, "10", 5, 10);
+
+    let m_pcr_b = chrono_material!("C2-PCRB", "Paired Reversal Low Target");
+    let m_pcr_y = chrono_material!("C2-PCRY", "Paired Reversal Low Input");
+    chrono_receipt!("c2-pcr-rb", m_pcr_b, "10", "10", 1, 8);
+    chrono_receipt!("c2-pcr-ry", m_pcr_y, "10", "2", 1, 9);
+    let tx_pcr_c2 = inv
+        .record_consumption(
+            db,
+            &manager.scope,
+            c2,
+            &PostingRequest {
+                request_id: "c2-pcr-c2".into(),
+                evidence: "ISS-C2-PCR2".into(),
+                effective_at: Some(utc_time(2026, 11, 5, 8)),
+                lines: vec![StockLine {
+                    item_id: m_pcr_b.item_id,
+                    location_id: Some(loc1.id),
+                    quantity: dec("10"),
+                    observation: Observation::Measured,
+                    ..StockLine::default()
+                }],
+                ..PostingRequest::default()
+            },
+        )
+        .await?;
+    inv.record_correction(
+        db,
+        &manager.scope,
+        c2,
+        &PostingRequest {
+            request_id: "c2-pcr-k2".into(),
+            evidence: "CORR-C2-PCR2".into(),
+            reason: Some("Full reversal of morning consumption".into()),
+            corrects_transaction_id: Some(tx_pcr_c2.id),
+            effective_at: Some(utc_time(2026, 11, 5, 9)),
+            lines: vec![StockLine {
+                item_id: m_pcr_b.item_id,
+                location_id: Some(loc1.id),
+                quantity: dec("10"),
+                observation: Observation::Counted,
+                ..StockLine::default()
+            }],
+            ..PostingRequest::default()
+        },
+    )
+    .await?;
+    chrono_transform!("c2-pcr-t2", m_pcr_y, loc1.id, m_pcr_b, "10", 5, 10);
+
+    // (i) Two-sided same-day transfer correction + later receipt reversal.
+    let m_tfc = chrono_material!("C2-TFC", "Two-Sided Transfer Correction");
+    let tx_tfc_r1 = chrono_receipt!("c2-tfc-r1", m_tfc, "10", "10", 1, 8);
+    chrono_receipt!("c2-tfc-r2", m_tfc, "10", "30", 2, 8);
+    let tx_tfc_tr = inv
+        .record_transfer(
+            db,
+            &manager.scope,
+            c2,
+            &PostingRequest {
+                request_id: "c2-tfc-tr".into(),
+                evidence: "XFER-C2-TFC".into(),
+                effective_at: Some(utc_time(2026, 11, 5, 8)),
+                lines: vec![StockLine {
+                    item_id: m_tfc.item_id,
+                    from_location_id: Some(loc1.id),
+                    to_location_id: Some(loc2.id),
+                    quantity: dec("10"),
+                    observation: Observation::Measured,
+                    ..StockLine::default()
+                }],
+                ..PostingRequest::default()
+            },
+        )
+        .await?;
+    inv.record_correction(
+        db,
+        &manager.scope,
+        c2,
+        &PostingRequest {
+            request_id: "c2-tfc-k1".into(),
+            evidence: "CORR-C2-TFC1".into(),
+            reason: Some("Two-sided transfer correction".into()),
+            corrects_transaction_id: Some(tx_tfc_tr.id),
+            effective_at: Some(utc_time(2026, 11, 5, 9)),
+            lines: vec![
+                StockLine {
+                    item_id: m_tfc.item_id,
+                    location_id: Some(loc1.id),
+                    quantity: dec("-5"),
+                    observation: Observation::Counted,
+                    ..StockLine::default()
+                },
+                StockLine {
+                    item_id: m_tfc.item_id,
+                    location_id: Some(loc2.id),
+                    quantity: dec("5"),
+                    observation: Observation::Counted,
+                    ..StockLine::default()
+                },
+            ],
+            ..PostingRequest::default()
+        },
+    )
+    .await?;
+    inv.record_correction(
+        db,
+        &manager.scope,
+        c2,
+        &PostingRequest {
+            request_id: "c2-tfc-k2".into(),
+            evidence: "CORR-C2-TFC2".into(),
+            reason: Some("Reverse first receipt after transfer correction".into()),
+            corrects_transaction_id: Some(tx_tfc_r1.id),
+            effective_at: Some(utc_time(2026, 11, 5, 10)),
+            lines: vec![StockLine {
+                item_id: m_tfc.item_id,
+                location_id: Some(loc1.id),
+                quantity: dec("-10"),
+                observation: Observation::Counted,
+                ..StockLine::default()
+            }],
+            ..PostingRequest::default()
+        },
+    )
+    .await?;
+
     let c2_nov_r1 = inv
         .close_period(
             db,
@@ -2897,6 +3068,30 @@ async fn main() -> Result<(), BoxError> {
             && eq_dec(&tf_in_val.summary.total_value, "0")
             && eq_dec(&c2_line(m_tf_out.item_id).closing_quantity, "15")
             && eq_dec(&c2_line(m_tf_out.item_id).closing_value, "150"),
+    )?;
+    let pcr_a_val = inv
+        .get_material_valuation(db, &manager.scope, c2, m_pcr_a.item_id, None)
+        .await?;
+    let pcr_b_val = inv
+        .get_material_valuation(db, &manager.scope, c2, m_pcr_b.item_id, None)
+        .await?;
+    check(
+        "same-day consumption reversal followed by derived transform preserves exact value",
+        eq_dec(&c2_line(m_pcr_a.item_id).closing_quantity, "20")
+            && eq_dec(&c2_line(m_pcr_a.item_id).closing_value, "400")
+            && eq_dec(&pcr_a_val.summary.total_value, "400")
+            && eq_dec(&c2_line(m_pcr_b.item_id).closing_quantity, "20")
+            && eq_dec(&c2_line(m_pcr_b.item_id).closing_value, "120")
+            && eq_dec(&pcr_b_val.summary.total_value, "120"),
+    )?;
+    let tfc_val = inv
+        .get_material_valuation(db, &manager.scope, c2, m_tfc.item_id, None)
+        .await?;
+    check(
+        "two-sided same-day transfer correction before receipt reversal preserves exact value",
+        eq_dec(&c2_line(m_tfc.item_id).closing_quantity, "10")
+            && eq_dec(&c2_line(m_tfc.item_id).closing_value, "300")
+            && eq_dec(&tfc_val.summary.total_value, "300"),
     )?;
 
     // Back-dated posting before closed Nov 2026 (into unclosed Oct 2026) is refused.
@@ -3021,6 +3216,115 @@ async fn main() -> Result<(), BoxError> {
         eq_dec(&xfer_drained.summary.on_hand_quantity, "0")
             && eq_dec(&xfer_drained.summary.total_value, "0")
             && xfer_drained.locations.is_empty(),
+    )?;
+
+    // Only completed calendar months may be previewed or closed.
+    let now_utc = jiff::Timestamp::now().to_zoned(jiff::tz::TimeZone::UTC);
+    let (cur_yr, cur_mo) = (i32::from(now_utc.year()), i32::from(now_utc.month()));
+    let (fut_yr, fut_mo) = if cur_mo >= 12 {
+        (cur_yr + 1, 1)
+    } else {
+        (cur_yr, cur_mo + 1)
+    };
+    let cur_period = format!("{cur_yr:04}-{cur_mo:02}");
+    let fut_period = format!("{fut_yr:04}-{fut_mo:02}");
+    let cur_preview = inv
+        .preview_period_closing(db, &manager.scope, company, cur_yr, cur_mo)
+        .await;
+    let cur_close = inv
+        .close_period(
+            db,
+            &manager.scope,
+            company,
+            &ClosePeriodRequest {
+                request_id: "in-progress-month-refused".into(),
+                period_year: cur_yr,
+                period_month: cur_mo,
+                note: None,
+            },
+        )
+        .await;
+    let fut_preview = inv
+        .preview_period_closing(db, &manager.scope, company, fut_yr, fut_mo)
+        .await;
+    let cur_plan = plans
+        .preview(
+            db,
+            &manager.browser,
+            &[PlannedOperation {
+                key: "factory.inventory.closing.record".into(),
+                input: json!({
+                    "company_id": company,
+                    "request_id": "agent-in-progress-refused",
+                    "period_year": cur_yr,
+                    "period_month": cur_mo,
+                }),
+            }],
+        )
+        .await?;
+    check(
+        "current in-progress and future months are refused with FuturePeriod",
+        matches!(cur_preview, Err(InvError::FuturePeriod(ref p)) if *p == cur_period)
+            && matches!(cur_close, Err(InvError::FuturePeriod(ref p)) if *p == cur_period)
+            && matches!(fut_preview, Err(InvError::FuturePeriod(ref p)) if *p == fut_period)
+            && cur_plan["valid"] == false,
+    )?;
+
+    // Manage-only caller without configuration.view can preview and commit cost_basis.record.
+    grants
+        .set_direct(
+            db,
+            &admin.scope,
+            manager.scope.user(),
+            "factory.inventory.configuration.view",
+            Some(bilibi_authz::grants::Direct::Deny),
+        )
+        .await?;
+    let view_denied = registry
+        .read(
+            db,
+            &manager.scope,
+            "factory.inventory.valuation.get",
+            &json!({"company_id": c2, "item_id": m_conv.item_id}),
+        )
+        .await;
+    let manage_only_ops = vec![PlannedOperation {
+        key: "factory.inventory.cost_basis.record".into(),
+        input: json!({
+            "company_id": c2,
+            "request_id": "c2-manage-only-cost-basis",
+            "transaction_entry_id": conv_entry.id,
+            "extended_cost": "1050.00",
+            "evidence": "INV-MANAGE-ONLY",
+            "reason": "Manage-only settlement verification",
+        }),
+    }];
+    let manage_only_review = plans
+        .preview(db, &manager.browser, &manage_only_ops)
+        .await?;
+    let manage_only_commit = plans
+        .commit(db, &manager.scope, &manager.browser, &manage_only_ops)
+        .await?;
+    grants
+        .set_direct(
+            db,
+            &admin.scope,
+            manager.scope.user(),
+            "factory.inventory.configuration.view",
+            None,
+        )
+        .await?;
+    check(
+        "cost_basis.record plan preview and commit succeed with manage-only capability",
+        view_denied.is_err()
+            && manage_only_review["valid"] == true
+            && manage_only_review["results"][0]["valid"] == true
+            && eq_dec(
+                manage_only_commit["results"][0]["result"]["result"]["extended_cost"]
+                    .as_str()
+                    .unwrap_or(""),
+                "50",
+            ),
     )?;
 
     println!("ALL VALUATION WALKTHROUGH CHECKS PASSED.");

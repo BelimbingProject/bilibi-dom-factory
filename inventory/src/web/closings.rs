@@ -24,7 +24,7 @@ use std::{
 };
 
 pub(super) const DESCRIPTION: &str =
-    "Preview monthly stock valuation and record period closings or recalculations.";
+    "Preview completed monthly stock valuation and record period closings or recalculations.";
 
 pub(super) const PAGE_SIZES: [u64; 3] = [25, 50, 100];
 pub(super) const CLOSING_FIELDS: &[(&str, &str, &str)] =
@@ -64,6 +64,7 @@ static SPEC: LazyLock<Arc<ListSpec>> = LazyLock::new(|| {
 pub(super) enum PriorBlock {
     Open(String),
     NeedsRecalculation(String),
+    NotEnded,
 }
 
 #[derive(Clone, Debug)]
@@ -144,6 +145,14 @@ fn next_year_month(year: i32, month: i32) -> (i32, i32) {
     }
 }
 
+fn prev_year_month(year: i32, month: i32) -> (i32, i32) {
+    if month <= 1 {
+        (year - 1, 12)
+    } else {
+        (year, month - 1)
+    }
+}
+
 fn parse_period_str(period: &str) -> Option<(i32, i32)> {
     let (y, m) = period.split_once('-')?;
     let year = y
@@ -160,6 +169,11 @@ pub(super) fn current_year_month(display: &DisplayContext) -> (i32, i32) {
     (i32::from(zoned.year()), i32::from(zoned.month()))
 }
 
+pub(super) fn latest_completed_year_month(display: &DisplayContext) -> (i32, i32) {
+    let (year, month) = current_year_month(display);
+    prev_year_month(year, month)
+}
+
 impl Closings {
     pub(super) async fn open(
         db: &Db,
@@ -167,7 +181,7 @@ impl Closings {
         query: &HashMap<String, String>,
     ) -> Result<Self> {
         let display = display_context(ctx.pages, db, ctx.scope).await?;
-        let fallback = current_year_month(&display);
+        let fallback = latest_completed_year_month(&display);
         let parsed_year = query
             .get("year")
             .and_then(|s| s.parse::<i32>().ok())
@@ -301,7 +315,10 @@ impl Closings {
         }
 
         if !self.explicit_period {
-            self.choose_default_period(db, ctx).await?;
+            let display = display_context(ctx.pages, db, ctx.scope).await?;
+            let latest_completed = latest_completed_year_month(&display);
+            self.choose_default_period(db, ctx, latest_completed)
+                .await?;
         }
 
         match inv
@@ -321,6 +338,9 @@ impl Closings {
             Err(InventoryError::PriorPeriodNeedsRecalculation(period)) => {
                 self.prior_block = Some(PriorBlock::NeedsRecalculation(period));
             }
+            Err(InventoryError::FuturePeriod(_)) => {
+                self.prior_block = Some(PriorBlock::NotEnded);
+            }
             Err(error) => {
                 self.notice.refused(&error)?;
             }
@@ -338,7 +358,12 @@ impl Closings {
         Ok(())
     }
 
-    async fn choose_default_period(&mut self, db: &Db, ctx: &Ctx<'_>) -> Result<()> {
+    async fn choose_default_period(
+        &mut self,
+        db: &Db,
+        ctx: &Ctx<'_>,
+        latest_completed: (i32, i32),
+    ) -> Result<()> {
         if let Some(recalc) = self
             .runs
             .iter()
@@ -375,7 +400,7 @@ impl Closings {
             let has_later = entries
                 .iter()
                 .any(|e| e.effective_date.as_str() >= next_prefix.as_str());
-            if has_later {
+            if (ny, nm) <= latest_completed && has_later {
                 self.period_year = ny;
                 self.period_month = nm;
             } else {
@@ -389,10 +414,14 @@ impl Closings {
             .iter()
             .filter_map(|e| e.effective_date.get(..7))
             .filter_map(parse_period_str)
+            .filter(|&ym| ym <= latest_completed)
             .min()
         {
             self.period_year = earliest.0;
             self.period_month = earliest.1;
+        } else {
+            self.period_year = latest_completed.0;
+            self.period_month = latest_completed.1;
         }
         Ok(())
     }
@@ -476,7 +505,11 @@ impl Closings {
                 }
                 let Some(preview) = &self.preview else {
                     self.notice
-                        .say("Resolve earlier periods before closing this month.");
+                        .say(if matches!(self.prior_block, Some(PriorBlock::NotEnded)) {
+                            "Only completed calendar months can be closed."
+                        } else {
+                            "Resolve earlier periods before closing this month."
+                        });
                     return Ok(());
                 };
                 if !preview.already_current {

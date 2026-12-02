@@ -4,8 +4,8 @@
 use super::{
     action, buttons,
     closings::{
-        current_year_month, CloseModalDraft, Closings, PriorBlock, CLOSING_FIELDS, DESCRIPTION,
-        MONTHS, PAGE_SIZES,
+        current_year_month, latest_completed_year_month, CloseModalDraft, Closings, PriorBlock,
+        CLOSING_FIELDS, DESCRIPTION, MONTHS, PAGE_SIZES,
     },
     primary, render, text,
     valuation_shared::{
@@ -76,7 +76,7 @@ impl Closings {
 
     fn render_period_selector(&self, display: &DisplayContext) -> Result<Html> {
         let (today_year, _) = current_year_month(display);
-        let mut years: BTreeSet<i32> = ((today_year - 3)..=(today_year + 2)).collect();
+        let mut years: BTreeSet<i32> = ((today_year - 3)..=today_year).collect();
         years.insert(self.period_year);
         for run in &self.runs {
             years.insert(run.period_year);
@@ -123,11 +123,13 @@ impl Closings {
     fn render_preview_section(&mut self, display: &DisplayContext, manage: bool) -> Result<Html> {
         let selected_label = month_label(display, self.period_year, self.period_month);
         if let Some(block) = &self.prior_block {
-            let (prior, message) = match block {
+            let (badge, alert_kind, target_period, message) = match block {
                 PriorBlock::Open(period) => {
                     let p_label = period_label(display, period);
                     (
-                        period.as_str(),
+                        status_badge(BadgeKind::Warning, "Blocked by earlier month"),
+                        StatusKind::Warning,
+                        period.clone(),
                         format!(
                             "Close {p_label} before closing {selected_label}, because closing stock values carry forward month by month."
                         ),
@@ -136,20 +138,33 @@ impl Closings {
                 PriorBlock::NeedsRecalculation(period) => {
                     let p_label = period_label(display, period);
                     (
-                        period.as_str(),
+                        status_badge(BadgeKind::Warning, "Blocked by earlier month"),
+                        StatusKind::Warning,
+                        period.clone(),
                         format!(
                             "Recalculate {p_label} before closing {selected_label}, because a back-dated cost entry changed the opening stock value."
                         ),
                     )
                 }
+                PriorBlock::NotEnded => {
+                    let (ly, lm) = latest_completed_year_month(display);
+                    (
+                        status_badge(BadgeKind::Neutral, "Not ended yet"),
+                        StatusKind::Info,
+                        format!("{ly:04}-{lm:02}"),
+                        format!(
+                            "{selected_label} has not ended yet. Only completed calendar months can be closed."
+                        ),
+                    )
+                }
             };
-            let jump_label = format!("Open {}", period_label(display, prior));
+            let jump_label = format!("Open {}", period_label(display, &target_period));
             let jump = render(Button {
                 id: "closings-open-prior",
                 button_type: "button",
                 event: "jump_period",
                 name: "period",
-                value: prior,
+                value: &target_period,
                 class: "mt-2",
                 body: text(&jump_label),
                 ..Button::default()
@@ -161,11 +176,11 @@ impl Closings {
                 id: "closings-preview-heading",
                 title: &format!("Closing preview · {selected_label}"),
                 class: "mt-6",
-                title_actions: status_badge(BadgeKind::Warning, "Blocked by earlier month"),
+                title_actions: badge,
                 ..SectionHeading::default()
             })?;
             out.push(&render(Alert {
-                kind: StatusKind::Warning,
+                kind: alert_kind,
                 id: "closings-prior-period-alert",
                 class: "mt-3",
                 body: alert_body,
@@ -252,7 +267,7 @@ impl Closings {
         if preview.lines.is_empty() {
             line_table.empty = Some(TableEmpty::State(EmptyState::missing(
                 "No stock activity in this period",
-                "Select a month with stock balances or movements, or close this empty month to advance the calendar.",
+                "Select a completed month with stock balances or movements, or close this empty month to advance the calendar.",
             )));
         }
         out.push(&render(Card {
@@ -384,7 +399,7 @@ impl Closings {
         if page.entries.is_empty() {
             flex.empty = Some(TableEmpty::State(EmptyState::missing(
                 "No closing runs recorded",
-                "Review a month above and close the period to record an immutable valuation snapshot.",
+                "Review a completed month above and close the period to record an immutable valuation snapshot.",
             )));
         }
 
