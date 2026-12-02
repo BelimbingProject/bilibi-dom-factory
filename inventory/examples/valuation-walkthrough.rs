@@ -2892,7 +2892,7 @@ async fn main() -> Result<(), BoxError> {
                     item_id: m_tfc.item_id,
                     from_location_id: Some(loc1.id),
                     to_location_id: Some(loc2.id),
-                    quantity: dec("10"),
+                    quantity: dec("5"),
                     observation: Observation::Measured,
                     ..StockLine::default()
                 }],

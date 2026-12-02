@@ -146,8 +146,8 @@ pub struct MaterialValuationDetail {
     pub locations: Vec<LocationValuation>,
 }
 
-/// Settles or revises the inflow cost basis of a receipt or production output
-/// stock entry without mutating earlier observations.
+/// Settles or revises the inflow cost basis of a receipt, production output or
+/// transform output stock entry without mutating earlier observations.
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
 pub struct CostBasisRequest {
     pub request_id: String,

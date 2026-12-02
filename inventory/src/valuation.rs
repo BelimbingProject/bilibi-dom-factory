@@ -1,6 +1,6 @@
-//! Cost-basis settlements on receipt and output stock entries, material and
-//! location WACD valuation reads, cost ledger queries, and their [`Inventory`]
-//! facade methods.
+//! Cost-basis settlements on receipt, production output and transform output
+//! stock entries, material and location WACD valuation reads, cost ledger
+//! queries, and their [`Inventory`] facade methods.
 use crate::{
     access, ledger_request::invalid, materials, settings, CostBasisRequest, CostEntry,
     CostEntryFilter, CostEntryKind, CostSource, Decimal, Error, Inventory, Location,
@@ -697,8 +697,8 @@ impl Inventory {
         list_entries(client, scope, company_id, filter).await
     }
 
-    /// Settles or revises the inflow cost basis of a receipt or production
-    /// output stock entry without mutating earlier rows.
+    /// Settles or revises the inflow cost basis of a receipt, production
+    /// output or transform output stock entry without mutating earlier rows.
     pub async fn record_cost_basis(
         &self,
         db: &mut Db,
