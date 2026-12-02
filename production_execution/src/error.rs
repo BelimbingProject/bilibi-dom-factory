@@ -10,6 +10,8 @@ pub enum Error {
     OrderNotFound,
     #[error("Invalid order status transition")]
     InvalidOrderTransition,
+    #[error("Order is not started")]
+    OrderNotStarted,
     #[error("Order is ended")]
     OrderEnded,
     #[error("Execution not found")]

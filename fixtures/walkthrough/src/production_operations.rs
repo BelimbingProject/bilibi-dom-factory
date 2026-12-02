@@ -453,6 +453,36 @@ async fn main() -> Result<(), Error> {
         &manager,
         COMPLETE,
         base.clone(),
+        "Order is not started",
+    )
+    .await?;
+    let rel_ops = [op(
+        "factory.production_execution.order.release",
+        json!({"company_id": 1, "order_id": order, "version": 1}),
+    )];
+    let rel_review = preview(db, &plans, &manager, &rel_ops).await?;
+    commit(db, &plans, &manager, &rel_review, &rel_ops).await?;
+    reject(
+        db,
+        &plans,
+        &manager,
+        COMPLETE,
+        base.clone(),
+        "Order is not started",
+    )
+    .await?;
+    let start_ops = [op(
+        "factory.production_execution.order.start",
+        json!({"company_id": 1, "order_id": order, "version": 2}),
+    )];
+    let start_review = preview(db, &plans, &manager, &start_ops).await?;
+    commit(db, &plans, &manager, &start_review, &start_ops).await?;
+    reject(
+        db,
+        &plans,
+        &manager,
+        COMPLETE,
+        base.clone(),
         "Material held",
     )
     .await?;

@@ -171,7 +171,6 @@ impl OrdersList {
             self.error = Some("Company not found".into());
             return Ok(());
         };
-        self.product_names = os::load_product_names(db, &self.pages.products, scope).await?;
         let status = OrderStatus::parse(
             self.list
                 .filters
@@ -209,6 +208,9 @@ impl OrdersList {
                 self.orders = page.orders;
                 self.total = page.total.max(0) as u64;
                 self.columns.load(&self.orders, |o| o.id.to_string());
+                let ids: Vec<i64> = self.orders.iter().map(|o| o.product_id).collect();
+                self.product_names =
+                    os::load_product_names_for(db, &self.pages.products, scope, &ids).await?;
             }
             Err(message) => {
                 self.orders.clear();
@@ -236,11 +238,20 @@ impl OrdersList {
                 .map_err(crate::Error::from),
         )? {
             self.definitions = defs;
+            let missing: Vec<i64> = self
+                .definitions
+                .iter()
+                .map(|d| d.product_id)
+                .filter(|id| !self.product_names.contains_key(id))
+                .collect();
+            let extra =
+                os::load_product_names_for(db, &self.pages.products, scope, &missing).await?;
+            self.product_names.extend(extra);
         }
         if let Ok(units) = os::refusal(
             self.pages
                 .inventory
-                .list_units(db, scope, company, None)
+                .list_units(db, scope, company, Some(500))
                 .await
                 .map_err(crate::Error::from),
         )? {
@@ -273,7 +284,7 @@ impl OrdersList {
         if let Ok(formulas) = os::refusal(
             self.pages
                 .product_definition
-                .list_formula_revisions(db, scope, company, product_id, Some(500))
+                .list_latest_formula_revisions(db, scope, company, product_id, Some(500))
                 .await
                 .map_err(crate::Error::from),
         )? {
@@ -294,7 +305,7 @@ impl OrdersList {
         if let Ok(routings) = os::refusal(
             self.pages
                 .product_definition
-                .list_routing_revisions(db, scope, company, product_id, Some(500))
+                .list_latest_routing_revisions(db, scope, company, product_id, Some(500))
                 .await
                 .map_err(crate::Error::from),
         )? {

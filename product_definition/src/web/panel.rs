@@ -129,7 +129,7 @@ impl ProductPanel {
         let units = self
             .pages
             .inventory
-            .list_units(db, scope, company, None)
+            .list_units(db, scope, company, Some(500))
             .await
             .map_err(crate::Error::from);
         if let Ok(units) = s::refusal(units)? {
@@ -140,10 +140,10 @@ impl ProductPanel {
             self.resources = resources;
         }
         let formulas = facade
-            .list_formula_revisions(db, scope, company, self.product_id, None)
+            .list_latest_formula_revisions(db, scope, company, self.product_id, Some(500))
             .await;
         let routings = facade
-            .list_routing_revisions(db, scope, company, self.product_id, None)
+            .list_latest_routing_revisions(db, scope, company, self.product_id, Some(500))
             .await;
         match (s::refusal(formulas)?, s::refusal(routings)?) {
             (Ok(formulas), Ok(routings)) => {

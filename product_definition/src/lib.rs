@@ -387,6 +387,32 @@ impl ProductDefinition {
         self.list(db, scope, company, Kind::Routing, Some(product), limit)
             .await
     }
+    /// Latest formula revisions (up to `limit`, max 500) in ascending version
+    /// order so the newest published version is never truncated past v100.
+    pub async fn list_latest_formula_revisions(
+        &self,
+        db: &bilibi_database::Db,
+        scope: &Scope,
+        company: i64,
+        product: i64,
+        limit: Option<i64>,
+    ) -> Result<Vec<FormulaRevision>> {
+        self.list_latest(db, scope, company, Kind::Formula, product, limit)
+            .await
+    }
+    /// Latest routing revisions (up to `limit`, max 500) in ascending version
+    /// order so the newest published version is never truncated past v100.
+    pub async fn list_latest_routing_revisions(
+        &self,
+        db: &bilibi_database::Db,
+        scope: &Scope,
+        company: i64,
+        product: i64,
+        limit: Option<i64>,
+    ) -> Result<Vec<RoutingRevision>> {
+        self.list_latest(db, scope, company, Kind::Routing, product, limit)
+            .await
+    }
     /// Exact versions, not latest. Retirement does not invalidate history.
     pub async fn select_revisions(
         &self,
@@ -493,6 +519,24 @@ impl ProductDefinition {
                 store::fetch(client, scope, company, Kind::Definition, product).await?;
         }
         store::list(client, scope, company, kind, product, limit).await
+    }
+    async fn list_latest<T: DeserializeOwned>(
+        &self,
+        db: &bilibi_database::Db,
+        scope: &Scope,
+        company: i64,
+        kind: Kind,
+        product: i64,
+        limit: Option<i64>,
+    ) -> Result<Vec<T>> {
+        let limit = match limit.unwrap_or(500) {
+            n @ 1..=500 => n,
+            _ => return Err(bilibi_database::Error::Invalid.into()),
+        };
+        let client = self.read_client(db, scope, company).await?;
+        let _: Definition =
+            store::fetch(&**client, scope, company, Kind::Definition, product).await?;
+        store::list_latest(&**client, scope, company, kind, product, limit).await
     }
     pub(crate) async fn revision_on<T: DeserializeOwned>(
         &self,

@@ -604,10 +604,15 @@ impl Completer {
         bilibi_company::require_live(client, scope, company).await?;
         let order = orders::get_order(client, scope, company, order_id).await?;
         if source == Source::Live
-            && order.status == crate::OrderStatus::Ended
             && !orders::recorded(client, scope, company, &completion.request_id).await?
         {
-            return Err(Error::OrderEnded);
+            match order.status {
+                crate::OrderStatus::Started => {}
+                crate::OrderStatus::Ended => return Err(Error::OrderEnded),
+                crate::OrderStatus::Created | crate::OrderStatus::Released => {
+                    return Err(Error::OrderNotStarted);
+                }
+            }
         }
         let selected = if source == Source::Import {
             let import = self
@@ -738,8 +743,14 @@ impl Completer {
             }
             return Ok((execution, false));
         }
-        if request.source == Source::Live && current_status == crate::OrderStatus::Ended {
-            return Err(Error::OrderEnded);
+        if request.source == Source::Live {
+            match current_status {
+                crate::OrderStatus::Started => {}
+                crate::OrderStatus::Ended => return Err(Error::OrderEnded),
+                crate::OrderStatus::Created | crate::OrderStatus::Released => {
+                    return Err(Error::OrderNotStarted);
+                }
+            }
         }
         let transaction = self.post(tx, scope, company, order, request).await?;
         let (tenant, source) = (scope.tenant(), request.source.name());

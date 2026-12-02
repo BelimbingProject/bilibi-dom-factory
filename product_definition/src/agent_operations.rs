@@ -551,7 +551,7 @@ fn formula_publish_input() -> Value {
             "unit_id": ident(),
             "role": {"type":"string","enum":["input","output"]},
             "quantity": {"type":"string","maxLength":40,"description":"Positive exact decimal string."},
-            "output_role": {"type":"string","maxLength":255,"nullable":true},
+            "output_role": {"type":"string","maxLength":64,"nullable":true},
             "material_hold_rule": {"type":"object","additionalProperties":true}
         }),
     );
