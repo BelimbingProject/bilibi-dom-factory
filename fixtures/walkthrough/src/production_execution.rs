@@ -313,24 +313,21 @@ async fn main() -> Result<(), Error> {
             },
         )
         .await?;
-    pd.publish_formula(
-        db,
-        &manager,
-        1,
-        bad.product_id,
-        &json!({"lines":[
-            {"item_id":free,"unit_id":kg.id,"role":"input","quantity":"1"},
-            {"item_id":rule,"unit_id":kg.id,"role":"output","quantity":"1"}
-        ],"process_config":{"material_hold_rules":{free.to_string():{"hours":0}}}}),
-    )
-    .await?;
-    pd.publish_routing(db,
-        &manager,
-        1,
-        bad.product_id,
-        &json!({"operations":[{"code":"go","sequence":1,"inputs":[free],"outputs":[rule],"allowed_resource_ids":[r1]}]}),
-    )
-    .await?;
+    refusal(
+        "an invalid hold rule is refused when publishing a formula",
+        pd.publish_formula(
+            db,
+            &manager,
+            1,
+            bad.product_id,
+            &json!({"lines":[
+                {"item_id":free,"unit_id":kg.id,"role":"input","quantity":"1"},
+                {"item_id":rule,"unit_id":kg.id,"role":"output","quantity":"1"}
+            ],"process_config":{"material_hold_rules":{free.to_string():{"hours":0}}}}),
+        )
+        .await,
+        "Invalid process config",
+    )?;
 
     println!("== stock to produce from");
     let receive = async |db: &mut bilibi_database::Db, id: &str, item, code: &str, at| {
@@ -533,6 +530,34 @@ async fn main() -> Result<(), Error> {
         variance: None,
         hold_override: None,
     };
+    refusal(
+        "live completion on a Created order is refused",
+        pe.complete_operation(
+            db,
+            &manager,
+            1,
+            order.id,
+            Source::Live,
+            &blend("run-1", aged),
+        )
+        .await,
+        "Order is not started",
+    )?;
+    pe.release_order(db, &manager, 1, order.id, Some(1)).await?;
+    refusal(
+        "live completion on a Released order is refused",
+        pe.complete_operation(
+            db,
+            &manager,
+            1,
+            order.id,
+            Source::Live,
+            &blend("run-1", aged),
+        )
+        .await,
+        "Order is not started",
+    )?;
+    pe.start_order(db, &manager, 1, order.id, Some(2)).await?;
     let first = pe
         .complete_operation(
             db,
@@ -946,44 +971,6 @@ async fn main() -> Result<(), Error> {
                 .await?
                 .get::<_, i64>(0)
                 == 0,
-    )?;
-    let rule_order = pe
-        .create_order(
-            db,
-            &manager,
-            1,
-            &NewOrder {
-                work_plan: Default::default(),
-                code: "ORD-RULE".into(),
-                product_id: bad.product_id,
-                ..new_order.clone()
-            },
-        )
-        .await?;
-    refusal(
-        "an invalid hold rule on the input",
-        pe.complete_operation(
-            db,
-            &manager,
-            1,
-            rule_order.id,
-            Source::Live,
-            &Completion {
-                request_id: "rule-1".into(),
-                operation_code: "go".into(),
-                inputs: vec![StockLine {
-                    identity_id: Some(free_lot),
-                    ..line(free, store, "1")
-                }],
-                outputs: vec![StockLine {
-                    identity: lot("RULE-OUT"),
-                    ..line(rule, floor, "1")
-                }],
-                ..blend("rule-1", aged)
-            },
-        )
-        .await,
-        "Invalid material hold rule",
     )?;
     refusal(
         "completion without the manage capability",

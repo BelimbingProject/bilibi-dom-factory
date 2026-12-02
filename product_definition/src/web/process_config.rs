@@ -13,6 +13,19 @@ use std::{
     str::FromStr,
 };
 
+/// Original typed JSON value retained when cloning a revision so untouched
+/// non-string values (booleans, numbers, structured tolerances) round-trip
+/// without turning into escaped strings.
+#[derive(Clone, Debug)]
+pub(super) enum OriginalProperty {
+    Scalar(String, Value),
+    Spec {
+        value: Option<(String, Value)>,
+        min: Option<(String, Value)>,
+        max: Option<(String, Value)>,
+    },
+}
+
 /// Structured draft for one company-defined physical or technical property.
 #[derive(Clone, Debug, Default)]
 pub(super) struct PropertyDraft {
@@ -22,6 +35,7 @@ pub(super) struct PropertyDraft {
     pub(super) unit: String,
     pub(super) min: String,
     pub(super) max: String,
+    pub(super) original: Option<OriginalProperty>,
 }
 
 /// Structured draft for one tolerance key/value pair.
@@ -29,6 +43,7 @@ pub(super) struct PropertyDraft {
 pub(super) struct ToleranceDraft {
     pub(super) key: String,
     pub(super) value: String,
+    pub(super) original: Option<(String, Value)>,
 }
 
 /// Structured draft for one process-level material hold rule.
@@ -78,6 +93,11 @@ impl ProcessConfigDraft {
                             Some(Value::Bool(b)) => b.to_string(),
                             _ => String::new(),
                         };
+                        let orig = |k: &str| {
+                            spec.get(k)
+                                .filter(|v| !v.is_null())
+                                .map(|v| (as_str(k), v.clone()))
+                        };
                         draft.properties.push(PropertyDraft {
                             key: key.clone(),
                             label: as_str("label"),
@@ -85,23 +105,37 @@ impl ProcessConfigDraft {
                             unit: as_str("unit"),
                             min: as_str("min"),
                             max: as_str("max"),
+                            original: Some(OriginalProperty::Spec {
+                                value: orig("value"),
+                                min: orig("min"),
+                                max: orig("max"),
+                            }),
                         });
                     }
                     Value::String(s) => draft.properties.push(PropertyDraft {
                         key: key.clone(),
                         value: s.clone(),
+                        original: Some(OriginalProperty::Scalar(s.clone(), val.clone())),
                         ..PropertyDraft::default()
                     }),
-                    Value::Number(n) => draft.properties.push(PropertyDraft {
-                        key: key.clone(),
-                        value: n.to_string(),
-                        ..PropertyDraft::default()
-                    }),
-                    Value::Bool(b) => draft.properties.push(PropertyDraft {
-                        key: key.clone(),
-                        value: b.to_string(),
-                        ..PropertyDraft::default()
-                    }),
+                    Value::Number(n) => {
+                        let text = n.to_string();
+                        draft.properties.push(PropertyDraft {
+                            key: key.clone(),
+                            original: Some(OriginalProperty::Scalar(text.clone(), val.clone())),
+                            value: text,
+                            ..PropertyDraft::default()
+                        });
+                    }
+                    Value::Bool(b) => {
+                        let text = b.to_string();
+                        draft.properties.push(PropertyDraft {
+                            key: key.clone(),
+                            original: Some(OriginalProperty::Scalar(text.clone(), val.clone())),
+                            value: text,
+                            ..PropertyDraft::default()
+                        });
+                    }
                     _ => {}
                 }
             }
@@ -116,6 +150,7 @@ impl ProcessConfigDraft {
                 };
                 draft.tolerances.push(ToleranceDraft {
                     key: key.clone(),
+                    original: Some((text.clone(), val.clone())),
                     value: text,
                 });
             }
@@ -225,21 +260,39 @@ impl ProcessConfigDraft {
                     );
                 }
             }
+            if let Some(OriginalProperty::Scalar(orig_text, orig_val)) = &row.original {
+                if label.is_empty() && unit.is_empty() && min.is_empty() && max.is_empty() {
+                    props_map.insert(
+                        key.to_owned(),
+                        restore_scalar(value, Some((orig_text, orig_val))),
+                    );
+                    continue;
+                }
+            }
+            let (orig_val, orig_min, orig_max) = match &row.original {
+                Some(OriginalProperty::Scalar(t, v)) => (Some((t.as_str(), v)), None, None),
+                Some(OriginalProperty::Spec { value, min, max }) => (
+                    value.as_ref().map(|(t, v)| (t.as_str(), v)),
+                    min.as_ref().map(|(t, v)| (t.as_str(), v)),
+                    max.as_ref().map(|(t, v)| (t.as_str(), v)),
+                ),
+                None => (None, None, None),
+            };
             let mut spec = Map::new();
             if !label.is_empty() {
                 spec.insert("label".into(), json!(label));
             }
             if !value.is_empty() {
-                spec.insert("value".into(), json!(value));
+                spec.insert("value".into(), restore_scalar(value, orig_val));
             }
             if !unit.is_empty() {
                 spec.insert("unit".into(), json!(unit));
             }
             if !min.is_empty() {
-                spec.insert("min".into(), json!(min));
+                spec.insert("min".into(), restore_scalar(min, orig_min));
             }
             if !max.is_empty() {
-                spec.insert("max".into(), json!(max));
+                spec.insert("max".into(), restore_scalar(max, orig_max));
             }
             props_map.insert(key.to_owned(), Value::Object(spec));
         }
@@ -276,7 +329,8 @@ impl ProcessConfigDraft {
                 );
                 continue;
             }
-            tols_map.insert(key.to_owned(), json!(val));
+            let orig = row.original.as_ref().map(|(t, v)| (t.as_str(), v));
+            tols_map.insert(key.to_owned(), restore_tolerance(val, orig));
         }
         if !tols_map.is_empty() {
             config.insert("tolerances".into(), Value::Object(tols_map));
@@ -738,4 +792,42 @@ pub(super) fn summarize_process_config(config: &Map<String, Value>, items: &[Ite
     } else {
         parts.join(" · ")
     }
+}
+
+fn restore_scalar(text: &str, original: Option<(&str, &Value)>) -> Value {
+    if let Some((orig_text, orig_val)) = original {
+        if text == orig_text.trim() {
+            return orig_val.clone();
+        }
+        match orig_val {
+            Value::Bool(_) => match text {
+                "true" => return Value::Bool(true),
+                "false" => return Value::Bool(false),
+                _ => {}
+            },
+            Value::Number(_) => {
+                if let Ok(Value::Number(n)) = serde_json::from_str::<Value>(text) {
+                    return Value::Number(n);
+                }
+            }
+            _ => {}
+        }
+    }
+    json!(text)
+}
+
+fn restore_tolerance(text: &str, original: Option<(&str, &Value)>) -> Value {
+    if let Some((orig_text, orig_val)) = original {
+        if text == orig_text.trim() {
+            return orig_val.clone();
+        }
+    }
+    if text.starts_with('{') || text.starts_with('[') {
+        if let Ok(parsed @ (Value::Object(_) | Value::Array(_))) =
+            serde_json::from_str::<Value>(text)
+        {
+            return parsed;
+        }
+    }
+    restore_scalar(text, original)
 }

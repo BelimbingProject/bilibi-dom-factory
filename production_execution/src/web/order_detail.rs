@@ -171,7 +171,9 @@ impl OrderDetail {
             self.execution_draft.open = false;
             self.execution_draft.clear_errors();
         }
-        self.product_names = os::load_product_names(db, &self.pages.products, scope).await?;
+        self.product_names =
+            os::load_product_names_for(db, &self.pages.products, scope, &[order.product_id])
+                .await?;
         self.selected = os::refusal(
             self.pages
                 .product_definition
@@ -190,7 +192,7 @@ impl OrderDetail {
         self.executions = os::refusal(
             self.pages
                 .execution
-                .list_executions(db, scope, company, order.id, None)
+                .list_executions(db, scope, company, order.id, Some(500))
                 .await,
         )?
         .unwrap_or_default();
@@ -213,7 +215,7 @@ impl OrderDetail {
         self.units = os::refusal(
             self.pages
                 .inventory
-                .list_units(db, scope, company, None)
+                .list_units(db, scope, company, Some(500))
                 .await
                 .map_err(crate::Error::from),
         )?
@@ -354,15 +356,41 @@ impl OrderDetail {
                 return Ok(());
             }
             "open_execution" => {
-                self.execution_draft.open_fresh(
-                    self.selected.as_ref(),
-                    &self.locations,
-                    &self.materials,
-                    &self.display,
-                );
+                if self
+                    .order
+                    .as_ref()
+                    .is_some_and(|o| o.status == crate::OrderStatus::Started)
+                {
+                    self.execution_draft.open_fresh(
+                        self.selected.as_ref(),
+                        &self.locations,
+                        &self.materials,
+                        &self.display,
+                    );
+                } else {
+                    self.execution_draft.open = false;
+                    self.execution_draft.clear_errors();
+                    self.error = Some(
+                        "Start the production order before recording an operation execution."
+                            .into(),
+                    );
+                }
                 return Ok(());
             }
             "save_execution" => {
+                if !self
+                    .order
+                    .as_ref()
+                    .is_some_and(|o| o.status == crate::OrderStatus::Started)
+                {
+                    self.execution_draft.open = false;
+                    self.execution_draft.clear_errors();
+                    self.error = Some(
+                        "Start the production order before recording an operation execution."
+                            .into(),
+                    );
+                    return Ok(());
+                }
                 self.submit_execution(db, scope, credential).await?;
                 return Ok(());
             }

@@ -105,6 +105,31 @@ pub(crate) async fn list<T: DeserializeOwned>(
         .collect()
 }
 
+/// Lists the newest `limit` revisions for `product` (`ORDER BY version DESC`)
+/// returned in ascending version order so `.last()` is always the latest.
+pub(crate) async fn list_latest<T: DeserializeOwned>(
+    client: &(impl GenericClient + Sync),
+    scope: &Scope,
+    company: i64,
+    kind: Kind,
+    product: i64,
+    limit: i64,
+) -> Result<Vec<T>> {
+    let sql = format!(
+        "SELECT {} FROM {} t WHERE tenant_id=$1 AND company_id=$2 AND product_id=$4 ORDER BY version DESC LIMIT $3",
+        kind.projection(),
+        kind.table()
+    );
+    let mut rows: Vec<T> = client
+        .query(&sql, &[&scope.tenant(), &company, &limit, &product])
+        .await?
+        .iter()
+        .map(|row| Ok(serde_json::from_value(row.get(0))?))
+        .collect::<Result<Vec<_>>>()?;
+    rows.reverse();
+    Ok(rows)
+}
+
 pub(crate) async fn revision<T: DeserializeOwned>(
     client: &(impl GenericClient + Sync),
     scope: &Scope,

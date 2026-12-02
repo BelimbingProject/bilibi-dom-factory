@@ -107,26 +107,68 @@ pub(super) fn instant_cell(display: &DisplayContext, at: SystemTime) -> Result<b
     ))
 }
 
-/// Loads Core product `(code, name)` keyed by product ID; returns an empty map
-/// if the viewer does not hold `products.view` so floor viewers never fail.
-pub(super) async fn load_product_names(
+/// Loads Core product `(code, name)` only for the requested `product_ids`;
+/// returns an empty map if the viewer does not hold `products.view` so floor
+/// viewers never fail, and avoids truncating past 500 Core products.
+pub(super) async fn load_product_names_for(
     db: &Db,
     products: &Products,
     scope: &Scope,
+    product_ids: &[i64],
 ) -> Result<HashMap<i64, (String, String)>> {
-    let client = db.get().await?;
-    let query = ProductQuery {
-        search: "",
-        status: "",
-        category: "",
-        limit: 500,
-        offset: 0,
-    };
-    match products.list(&**client, scope, &query).await {
-        Ok((list, _)) => Ok(list.into_iter().map(|p| (p.id, (p.code, p.name))).collect()),
-        Err(DbError::Forbidden) => Ok(HashMap::new()),
-        Err(error) => Err(error),
+    let mut needed = std::collections::HashSet::new();
+    let mut unique = Vec::new();
+    for &id in product_ids {
+        if id > 0 && needed.insert(id) {
+            unique.push(id);
+        }
     }
+    if unique.is_empty() {
+        return Ok(HashMap::new());
+    }
+    let client = db.get().await?;
+    let mut out = HashMap::with_capacity(unique.len());
+    if unique.len() <= 30 {
+        for id in unique {
+            match products.get(&**client, scope, id).await {
+                Ok(product) => {
+                    out.insert(product.id, (product.code, product.name));
+                }
+                Err(DbError::Forbidden) => return Ok(HashMap::new()),
+                Err(DbError::NotFound) => {}
+                Err(error) => return Err(error),
+            }
+        }
+        return Ok(out);
+    }
+    let mut offset = 0i64;
+    const PAGE: i64 = 500;
+    while !needed.is_empty() {
+        let query = ProductQuery {
+            search: "",
+            status: "",
+            category: "",
+            limit: PAGE,
+            offset,
+        };
+        match products.list(&**client, scope, &query).await {
+            Ok((list, total)) => {
+                let count = list.len() as i64;
+                for product in list {
+                    if needed.remove(&product.id) {
+                        out.insert(product.id, (product.code, product.name));
+                    }
+                }
+                offset += count;
+                if count < PAGE || offset >= total {
+                    break;
+                }
+            }
+            Err(DbError::Forbidden) => return Ok(HashMap::new()),
+            Err(error) => return Err(error),
+        }
+    }
+    Ok(out)
 }
 
 pub(super) fn product_label(names: &HashMap<i64, (String, String)>, product_id: i64) -> String {

@@ -25,6 +25,7 @@ use tokio_postgres::Transaction;
 
 #[path = "../core_products.rs"]
 mod core_products;
+mod fixes_49;
 mod orders;
 
 bilibi_walkthrough_fixture::walkthrough_vocabulary!();
@@ -626,6 +627,32 @@ async fn main() -> Result<(), Error> {
         &orders::OrderProofIds {
             product_id,
             unit_ea_id: unit_ea.id,
+            raw_a_id: raw_a.id,
+            fg_item_id: fg_item.id,
+            loc_main_id: loc_main.id,
+            resource_id,
+        },
+    )
+    .await?;
+
+    let pd = app
+        .services
+        .get::<bilibi_factory_product_definition::ProductDefinition>(
+            bilibi_factory_product_definition::SERVICE,
+        )?;
+    fixes_49::prove_fixes_49(
+        db,
+        app,
+        &inventory,
+        &pd,
+        &pe,
+        &pd_pages,
+        &pe_pages,
+        &plans,
+        &manager,
+        &fixes_49::Fix49Ids {
+            product_id,
+            unit_kg_id: unit_kg.id,
             raw_a_id: raw_a.id,
             fg_item_id: fg_item.id,
             loc_main_id: loc_main.id,
