@@ -202,6 +202,7 @@ fn closing_preview_json(p: &ClosingPreview) -> Value {
         "period_start": p.period_start,
         "period_end": p.period_end,
         "timezone": p.timezone,
+        "preview_digest": p.preview_digest,
         "next_run_number": p.next_run_number,
         "supersedes_closing_id": p.supersedes_closing_id,
         "needs_recalculation": p.needs_recalculation,
@@ -210,6 +211,27 @@ fn closing_preview_json(p: &ClosingPreview) -> Value {
         "lines": p.lines.iter().map(preview_line_json).collect::<Vec<_>>(),
         "adjustments": p.adjustments.iter().map(planned_adjustment_json).collect::<Vec<_>>(),
     })
+}
+
+fn refuse_closing(error: crate::Error) -> Refusal {
+    match error {
+        crate::Error::ClosingPreviewChanged(fresh) => {
+            Refusal::InvalidInput(std::collections::BTreeMap::from([
+                (
+                    "preview_digest".into(),
+                    vec![format!(
+                        "closing figures for {} changed since review (new preview_digest: {}); review the fresh preview before confirming",
+                        fresh.period, fresh.preview_digest
+                    )],
+                ),
+                (
+                    "fresh_preview".into(),
+                    vec![closing_preview_json(&fresh).to_string()],
+                ),
+            ]))
+        }
+        other => refuse(other),
+    }
 }
 
 fn closing_summary_json(s: &PeriodClosingSummary) -> Value {
@@ -311,7 +333,7 @@ impl ReadHandler for ValuationRead {
                         Some(raw) => Some(CostEntryKind::parse(&raw).ok_or_else(|| {
                             bilibi_agent_api::invalid(
                                 "entry_kind",
-                                "must be posting, cost_basis or period_adjustment",
+                                "must be posting, cost_basis, revaluation or period_adjustment",
                             )
                         })?),
                     };
@@ -386,6 +408,7 @@ fn parse_close_period(input: &Value) -> Outcome<ClosePeriodRequest> {
         request_id: text_field(input, "request_id"),
         period_year: i32_field(input, "period_year")?,
         period_month: i32_field(input, "period_month")?,
+        preview_digest: text_field(input, "preview_digest"),
         note: optional_text_field(input, "note"),
     })
 }
@@ -486,7 +509,7 @@ impl WriteHandler for ValuationWrite {
                     let closed = inv
                         .close_period_on(tx, scope, company, &request)
                         .await
-                        .map_err(refuse)?;
+                        .map_err(refuse_closing)?;
                     json!({
                         "summary": format!(
                             "Record period closing {} run {} ({} material line(s), {} adjustment(s))",
@@ -496,6 +519,7 @@ impl WriteHandler for ValuationWrite {
                             closed.summary.adjustment_count,
                         ),
                         "request_id": request.request_id,
+                        "preview_digest": request.preview_digest,
                         "replay": replay,
                         "period": closed.summary.period,
                         "period_start": closed.summary.period_start,
@@ -532,7 +556,7 @@ impl WriteHandler for ValuationWrite {
                 Self::ClosingRecord => closing_json(
                     &inv.close_period_on(tx, scope, company, &parse_close_period(input)?)
                         .await
-                        .map_err(refuse)?,
+                        .map_err(refuse_closing)?,
                 ),
             };
             Ok(Output::Data(Data::from(value)))
@@ -570,7 +594,7 @@ fn cost_entries_schema() -> Value {
             "item_id": {"type": "integer", "minimum": 1, "nullable": true},
             "transaction_id": {"type": "integer", "minimum": 1, "nullable": true},
             "closing_id": {"type": "integer", "minimum": 1, "nullable": true},
-            "entry_kind": {"type": "string", "enum": ["posting", "cost_basis", "period_adjustment"], "nullable": true},
+            "entry_kind": {"type": "string", "enum": ["posting", "cost_basis", "revaluation", "period_adjustment"], "nullable": true},
             "from_date": {"type": "string", "format": "date", "nullable": true},
             "to_date": {"type": "string", "format": "date", "nullable": true},
             "limit": limit_schema(),
@@ -611,12 +635,19 @@ fn closing_preview_schema() -> Value {
 
 fn closing_record_schema() -> Value {
     object(
-        &["company_id", "request_id", "period_year", "period_month"],
+        &[
+            "company_id",
+            "request_id",
+            "period_year",
+            "period_month",
+            "preview_digest",
+        ],
         json!({
             "company_id": company_schema(),
             "request_id": {"type": "string", "maxLength": 255, "description": "Unique in the company; identical retries return the original closing run."},
             "period_year": {"type": "integer", "minimum": 1970, "maximum": 9999},
             "period_month": {"type": "integer", "minimum": 1, "maximum": 12},
+            "preview_digest": {"type": "string", "maxLength": 128, "description": "SHA-256 preview_digest from factory.inventory.closing.preview covering the reviewed figures; commit recomputes under material locks and rejects with fresh_preview if anything changed."},
             "note": {"type": "string", "maxLength": 10000, "nullable": true, "description": "Closing note; required when recalculating an already closed period."},
         }),
     )
@@ -651,7 +682,7 @@ fn valuation_detail_output() -> Value {
     one("Company-wide WACD valuation for a material and non-zero balances by location.")
 }
 fn cost_entries_output() -> Value {
-    json!({"type": "array", "description": "Append-only cost ledger entries (posting, cost_basis and period_adjustment), newest first."})
+    json!({"type": "array", "description": "Append-only cost ledger entries (posting, cost_basis, revaluation and closing_adjustment), newest first."})
 }
 fn cost_entry_output() -> Value {
     one("The recorded append-only cost ledger entry.")

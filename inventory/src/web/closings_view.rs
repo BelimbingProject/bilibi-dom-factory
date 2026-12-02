@@ -643,8 +643,9 @@ impl Closings {
         } else {
             "Close period"
         };
+        let totals_summary = format_currency_totals(&draft.totals);
         let description = format!(
-            "{label} · Run {} ({} timezone) · {} material(s), {} planned adjustment(s). Recording a closing posts append-only period adjustments and locks operational postings in this month.",
+            "{label} · Run {} ({} timezone) · {} material(s), {} planned adjustment(s), closing value {totals_summary}. Recording a closing verifies the reviewed preview digest, posts append-only period adjustments, and locks operational postings in this month.",
             draft.next_run_number,
             draft.timezone,
             draft.line_count,
@@ -656,6 +657,11 @@ impl Closings {
             "close-period-error-alert",
             CLOSING_FIELDS,
         )?;
+        fields.push(&render(
+            Field::in_form("closing", "preview_digest")
+                .kind(InputKind::Hidden)
+                .value(&draft.preview_digest),
+        )?);
         let mut note_field = Field::in_form("closing", "note")
             .label("Closing note")
             .kind(InputKind::Textarea)

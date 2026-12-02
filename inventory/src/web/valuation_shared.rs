@@ -169,6 +169,7 @@ pub(super) fn entry_kind_badge(kind: CostEntryKind) -> Html {
     match kind {
         CostEntryKind::Posting => status_badge(BadgeKind::Neutral, "Posting"),
         CostEntryKind::CostBasis => status_badge(BadgeKind::Success, "Cost basis"),
+        CostEntryKind::Revaluation => status_badge(BadgeKind::Warning, "WACD revaluation"),
         CostEntryKind::PeriodAdjustment => status_badge(BadgeKind::Warning, "Period adjustment"),
     }
 }

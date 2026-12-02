@@ -31,6 +31,16 @@ fn validate_request(request: &ClosePeriodRequest) -> Result<ClosePeriodRequest, 
         return Err(invalid("request_id", "should be at most 255 character(s)"));
     }
     validate_period(r.period_year, r.period_month)?;
+    r.preview_digest = r.preview_digest.trim().to_ascii_lowercase();
+    if r.preview_digest.is_empty() {
+        return Err(invalid("preview_digest", "can't be blank"));
+    }
+    if r.preview_digest.chars().count() > 128 {
+        return Err(invalid(
+            "preview_digest",
+            "should be at most 128 character(s)",
+        ));
+    }
     r.note = r
         .note
         .as_deref()
@@ -257,6 +267,29 @@ async fn calculate(
         .map_err(|_| bilibi_database::Error::Invalid)?;
     let already_current =
         supersedes_closing_id.is_some() && !needs_recalculation && adjustments.is_empty();
+    let needs_recalc_flag =
+        needs_recalculation || (supersedes_closing_id.is_some() && !adjustments.is_empty());
+    let preview_digest: String = client
+        .query_one(
+            "SELECT encode(sha256(convert_to($1::jsonb::text,'UTF8')),'hex')",
+            &[&json!({
+                "company_id": company,
+                "period_year": year,
+                "period_month": month,
+                "period_start": period_start,
+                "period_end": period_end,
+                "timezone": timezone,
+                "next_run_number": next_run_number,
+                "supersedes_closing_id": supersedes_closing_id,
+                "needs_recalculation": needs_recalc_flag,
+                "already_current": already_current,
+                "totals": totals,
+                "lines": calculated["lines"],
+                "adjustments": calculated["adjustments"],
+            })],
+        )
+        .await?
+        .get(0);
     let lines = raw_lines.iter().map(|r| r.line.clone()).collect();
     Ok((
         ClosingPreview {
@@ -267,10 +300,10 @@ async fn calculate(
             period_start,
             period_end,
             timezone,
+            preview_digest,
             next_run_number,
             supersedes_closing_id,
-            needs_recalculation: needs_recalculation
-                || (supersedes_closing_id.is_some() && !adjustments.is_empty()),
+            needs_recalculation: needs_recalc_flag,
             already_current,
             totals,
             lines,
@@ -327,12 +360,7 @@ pub(crate) async fn close_on(
         return closing_read::get_authorized(tx.sql(), tenant, company, existing.get("id")).await;
     }
 
-    tx.sql()
-        .query(
-            "SELECT id FROM factory_inventory_materials WHERE tenant_id=$1 AND company_id=$2 ORDER BY id FOR UPDATE",
-            &[&tenant, &company],
-        )
-        .await?;
+    crate::revaluation::lock_all_materials(tx.sql(), tenant, company).await?;
 
     let (preview, raw_lines) = calculate(
         tx.sql(),
@@ -343,6 +371,12 @@ pub(crate) async fn close_on(
         request.period_month,
     )
     .await?;
+    if preview.already_current && preview.preview_digest == request.preview_digest {
+        return Err(Error::PeriodAlreadyClosed(preview.period));
+    }
+    if preview.preview_digest != request.preview_digest {
+        return Err(Error::ClosingPreviewChanged(Box::new(preview)));
+    }
     if preview.already_current {
         return Err(Error::PeriodAlreadyClosed(preview.period));
     }

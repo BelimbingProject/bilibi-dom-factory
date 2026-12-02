@@ -359,9 +359,23 @@ pub(crate) async fn post(
         if row.get::<_,String>(1) != fingerprint { return Err(Error::RequestIdConflict); }
         return read(tx.sql(),tenant,company,row.get(0)).await;
     }
+    let timezone = crate::settings::company_timezone(tx.sql(), settings, scope, company).await?;
+    let eff_row = tx.sql().query_one("WITH eff AS (SELECT LEAST(COALESCE($1::timestamptz, clock_timestamp()), clock_timestamp()) AS ts) SELECT ts, (ts AT TIME ZONE $2)::date::text FROM eff", &[&request.effective_at, &timezone]).await?;
+    let (effective, effective_date): (SystemTime, String) = (eff_row.get(0), eff_row.get(1));
+    crate::posting_cost::ensure_period_open(tx.sql(), tenant, company, &effective_date).await?;
     let mut items: Vec<_> = request.all_lines().map(|l| l.item_id).collect();
     items.sort_unstable();
     items.dedup();
+    let backdated = crate::revaluation::prepare_posting_locks(
+        tx.sql(),
+        tenant,
+        company,
+        &items,
+        effective,
+        &effective_date,
+        &timezone,
+    )
+    .await?;
     let mut materials = BTreeMap::new();
     for item in items {
         let material = materials::fetch(tx.sql(), scope, company, item, "FOR UPDATE").await?;
@@ -383,19 +397,7 @@ pub(crate) async fn post(
         entry.position = position;
     }
     validate_identities(tx, tenant, company, kind, &entries).await?;
-    let timezone = crate::settings::company_timezone(tx.sql(), settings, scope, company).await?;
-    let eff_row = tx
-        .sql()
-        .query_one(
-            "WITH eff AS (SELECT LEAST(COALESCE($1::timestamptz, clock_timestamp()), clock_timestamp()) AS ts)
-             SELECT ts, (ts AT TIME ZONE $2)::date::text FROM eff",
-            &[&request.effective_at, &timezone],
-        )
-        .await?;
-    let effective: SystemTime = eff_row.get(0);
-    let effective_date: String = eff_row.get(1);
     stock_suffices(tx, tenant, company, &entries, effective).await?;
-    crate::posting_cost::ensure_period_open(tx.sql(), tenant, company, &effective_date).await?;
     let stock_plans: Vec<crate::posting_cost::StockEntryPlan<'_>> = entries
         .iter()
         .filter(|e| e.stock())
@@ -419,6 +421,7 @@ pub(crate) async fn post(
             request: &request,
             stock_entries: &stock_plans,
             materials_map: &materials,
+            effective_at: effective,
             effective_date: &effective_date,
             timezone: &timezone,
         },
@@ -443,22 +446,11 @@ pub(crate) async fn post(
             entry_ids.push(row.get::<_, i64>("id"));
             changes.push(Change {kind:"factory_inventory_transaction_entries".into(),id:row.get("id"),old:json!({}),new:row.get("saved")});
         }
-        crate::posting_cost::insert_posting_costs(
-            sql,
-            &crate::posting_cost::PostingCostWrite {
-                tenant,
-                company,
-                transaction_id: id,
-                actor,
-                effective_date: &effective_date,
-                evidence: &request.evidence,
-                reason: request.reason.as_deref(),
-            },
-            &entry_ids,
-            &planned_costs,
-            &mut changes,
-        )
-        .await?;
+        let meta = crate::posting_cost::PostingCostWrite {
+            tenant, company, transaction_id: id, actor, effective_date: &effective_date,
+            timezone: &timezone, backdated, evidence: &request.evidence, reason: request.reason.as_deref(),
+        };
+        crate::posting_cost::insert_posting_costs(sql, &meta, &entry_ids, &planned_costs, &mut changes).await?;
         for (input, output) in links {
             let row = sql.query_one("INSERT INTO factory_inventory_genealogy_links(tenant_id,company_id,transaction_id,input_entry_id,output_entry_id) VALUES($1,$2,$3,$4,$5) RETURNING id,to_jsonb(factory_inventory_genealogy_links) AS saved", &[&tenant,&company,&id,&entry_ids[input],&entry_ids[output]]).await?;
             changes.push(Change {kind:"factory_inventory_genealogy_links".into(),id:row.get("id"),old:json!({}),new:row.get("saved")});

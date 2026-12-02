@@ -9,7 +9,7 @@ use super::{
 };
 use crate::{
     agent_valuation::CLOSING_RECORD_CONTRACT, ClosingPreview, CostEntryFilter,
-    Error as InventoryError, PeriodClosing, PeriodClosingSummary,
+    CurrencyClosingTotal, Error as InventoryError, PeriodClosing, PeriodClosingSummary,
 };
 use bilibi_database::{Db, Error, Result};
 use bilibi_datetime::DisplayContext;
@@ -72,10 +72,12 @@ pub(super) struct CloseModalDraft {
     pub(super) request_id: String,
     pub(super) period_year: i32,
     pub(super) period_month: i32,
+    pub(super) preview_digest: String,
     pub(super) next_run_number: i32,
     pub(super) timezone: String,
     pub(super) line_count: usize,
     pub(super) adjustment_count: usize,
+    pub(super) totals: Vec<CurrencyClosingTotal>,
     pub(super) note: String,
     pub(super) errors: ModalErrors,
 }
@@ -517,10 +519,12 @@ impl Closings {
                         request_id: next_request_id("closing"),
                         period_year: preview.period_year,
                         period_month: preview.period_month,
+                        preview_digest: preview.preview_digest.clone(),
                         next_run_number: preview.next_run_number,
                         timezone: preview.timezone.clone(),
                         line_count: preview.lines.len(),
                         adjustment_count: preview.adjustments.len(),
+                        totals: preview.totals.clone(),
                         note: String::new(),
                         errors: ModalErrors::default(),
                     });
@@ -554,12 +558,18 @@ impl Closings {
         if let Some(note) = posted.get("note") {
             draft.note = note.clone();
         }
+        let submitted_digest = posted
+            .get("preview_digest")
+            .map(|s| s.trim().to_owned())
+            .filter(|s| !s.is_empty())
+            .unwrap_or_else(|| draft.preview_digest.clone());
 
         let mut payload = Map::new();
         payload.insert("company_id".into(), Value::from(ctx.company));
         payload.insert("request_id".into(), Value::from(draft.request_id.clone()));
         payload.insert("period_year".into(), Value::from(draft.period_year));
         payload.insert("period_month".into(), Value::from(draft.period_month));
+        payload.insert("preview_digest".into(), Value::from(submitted_digest));
         if let Some(note) = params::blank_to_none(Some(&draft.note)) {
             payload.insert("note".into(), Value::from(note));
         }
@@ -586,6 +596,32 @@ impl Closings {
                     "Period closing recorded."
                 });
                 self.load(db, ctx).await?;
+            }
+            Err(bilibi_agent_api::Error::InvalidInput(ref map))
+                if map.contains_key("preview_digest") =>
+            {
+                self.load(db, ctx).await?;
+                if let Some(fresh) = &self.preview {
+                    if !fresh.already_current {
+                        draft.request_id = next_request_id("closing");
+                        draft.preview_digest = fresh.preview_digest.clone();
+                        draft.next_run_number = fresh.next_run_number;
+                        draft.timezone = fresh.timezone.clone();
+                        draft.line_count = fresh.lines.len();
+                        draft.adjustment_count = fresh.adjustments.len();
+                        draft.totals = fresh.totals.clone();
+                        draft.errors = ModalErrors {
+                            banner: Some(
+                                "Closing figures changed while you were reviewing. Inspect the updated preview and confirm again.".into(),
+                            ),
+                            fields: BTreeMap::new(),
+                        };
+                        self.modal = Some(draft);
+                    } else {
+                        self.notice
+                            .say("This period was already closed in another session.");
+                    }
+                }
             }
             Err(error) => {
                 draft.errors = ModalErrors::from_contract_error(

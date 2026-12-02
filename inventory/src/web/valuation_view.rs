@@ -382,6 +382,7 @@ impl Valuation {
             ("All entries", "all"),
             ("Operational postings", "posting"),
             ("Cost-basis settlements", "cost_basis"),
+            ("WACD revaluations", "revaluation"),
             ("Period adjustments", "period_adjustment"),
         ]);
 

@@ -640,6 +640,7 @@ async fn main() -> Result<(), BoxError> {
     let oct_preview = inv
         .preview_period_closing(db, &manager.scope, company, 2026, 10)
         .await?;
+    let oct_digest = oct_preview.preview_digest.clone();
     let line_a = oct_preview
         .lines
         .iter()
@@ -652,11 +653,12 @@ async fn main() -> Result<(), BoxError> {
         .expect("USD preview total");
     check(
         "Oct 2026 WACD preview computes exact MAT-A closing, inflow_value and PostgreSQL currency totals",
-        eq_dec(&line_a.closing_quantity, "110")
+        !oct_digest.is_empty()
+            && eq_dec(&line_a.closing_quantity, "110")
             && eq_dec(&line_a.closing_unit_cost, "12.5")
             && eq_dec(&line_a.closing_value, "1375")
             && eq_dec(&line_a.inflow_value, "2460")
-            && eq_dec(&line_a.adjustment_value, "-85")
+            && eq_dec(&line_a.adjustment_value, "0")
             && eq_dec(&usd_total.closing_value, "2250"),
     )?;
 
@@ -677,6 +679,7 @@ async fn main() -> Result<(), BoxError> {
                 "request_id": "oct-2026-close-r1",
                 "period_year": 2026,
                 "period_month": 10,
+                "preview_digest": oct_digest,
                 "note": "Initial October monthly closing",
             }),
         )
@@ -699,6 +702,7 @@ async fn main() -> Result<(), BoxError> {
                 request_id: "oct-2026-close-r1".into(),
                 period_year: 2026,
                 period_month: 10,
+                preview_digest: oct_preview.preview_digest.clone(),
                 note: Some("Initial October monthly closing".into()),
             },
         )
@@ -736,6 +740,9 @@ async fn main() -> Result<(), BoxError> {
     )?;
 
     // Close Nov 2026 (Run 1) via agent Plans::preview + Plans::commit!
+    let nov_preview = inv
+        .preview_period_closing(db, &manager.scope, company, 2026, 11)
+        .await?;
     let nov_op = vec![PlannedOperation {
         key: "factory.inventory.closing.record".into(),
         input: json!({
@@ -743,6 +750,7 @@ async fn main() -> Result<(), BoxError> {
             "request_id": "nov-2026-close-r1",
             "period_year": 2026,
             "period_month": 11,
+            "preview_digest": nov_preview.preview_digest,
             "note": "Initial November monthly closing",
         }),
     }];
@@ -835,6 +843,9 @@ async fn main() -> Result<(), BoxError> {
     )?;
 
     // Attempting to recalculate Oct 2026 without a note must refuse!
+    let oct_r2_preview = inv
+        .preview_period_closing(db, &manager.scope, company, 2026, 10)
+        .await?;
     let oct_no_note = inv
         .close_period(
             db,
@@ -844,6 +855,7 @@ async fn main() -> Result<(), BoxError> {
                 request_id: "oct-r2-missing-note".into(),
                 period_year: 2026,
                 period_month: 10,
+                preview_digest: oct_r2_preview.preview_digest.clone(),
                 note: None,
             },
         )
@@ -868,6 +880,7 @@ async fn main() -> Result<(), BoxError> {
                 request_id: "oct-2026-close-r2".into(),
                 period_year: 2026,
                 period_month: 10,
+                preview_digest: oct_r2_preview.preview_digest,
                 note: Some("Recalculate October after freight invoice FREIGHT-INV-99".into()),
             },
         )
@@ -891,6 +904,9 @@ async fn main() -> Result<(), BoxError> {
 
     // Recalculate Nov 2026 (Run 2): 110 kg @ 13.25 opening, -20 kg issue on Nov 05 @ 13.25 = -265.00
     // -> closing 90 kg @ 13.25 = 1192.50!
+    let nov_r2_preview = inv
+        .preview_period_closing(db, &manager.scope, company, 2026, 11)
+        .await?;
     let nov_run2 = inv
         .close_period(
             db,
@@ -900,6 +916,7 @@ async fn main() -> Result<(), BoxError> {
                 request_id: "nov-2026-close-r2".into(),
                 period_year: 2026,
                 period_month: 11,
+                preview_digest: nov_r2_preview.preview_digest,
                 note: Some("Cascade October freight recalculation into November".into()),
             },
         )
@@ -1001,6 +1018,7 @@ async fn main() -> Result<(), BoxError> {
                 request_id: "viewer-denied".into(),
                 period_year: 2026,
                 period_month: 12,
+                preview_digest: "0".repeat(64),
                 note: None,
             },
         )
@@ -1873,7 +1891,7 @@ async fn main() -> Result<(), BoxError> {
             &PostingRequest {
                 request_id: "c2-aout-xform".into(),
                 evidence: "BATCH-C2-AOUT".into(),
-                effective_at: Some(utc_time(2026, 11, 3, 8)),
+                effective_at: Some(utc_time(2026, 11, 2, 9)),
                 inputs: vec![StockLine {
                     item_id: m_ain.item_id,
                     location_id: Some(loc1.id),
@@ -1905,7 +1923,7 @@ async fn main() -> Result<(), BoxError> {
         &PostingRequest {
             request_id: "c2-ain-r2".into(),
             evidence: "PO-C2-AIN2".into(),
-            effective_at: Some(utc_time(2026, 11, 2, 10)),
+            effective_at: Some(utc_time(2026, 11, 2, 15)),
             lines: vec![StockLine {
                 item_id: m_ain.item_id,
                 location_id: Some(loc1.id),
@@ -3305,6 +3323,519 @@ async fn main() -> Result<(), BoxError> {
     )
     .await?;
 
+    // Backdated issue draw pool + subsequent issue revaluation (October 2026 on Company 2):
+    // 1) Receive 10 for 100 on Oct 01, receive 10 for 200 on Oct 03, issue 15 on Oct 04 (-225, leaving 5 worth 75),
+    //    then post a backdated 5-unit issue on Oct 02 -> draws -50 from Oct 02 pool (10 worth 100, NOT -75 from all-time 5 worth 75),
+    //    and automatically revalues Oct 04 depleting issue by -25 (-250 total) so Oct 04 depletes to exact 0,
+    //    followed by Oct 05 receipt +10 for 120 and Oct 06/07 depletion to prove zero ghost value carry-over.
+    let m_bd1 = inv
+        .create_material(
+            db,
+            &manager.scope,
+            c2,
+            &make_item("C2-BD1", "Backdated Draw Depletion", "USD"),
+            kg2.id,
+            &MaterialTyping::default(),
+        )
+        .await?;
+    inv.record_receipt(
+        db,
+        &manager.scope,
+        c2,
+        &PostingRequest {
+            request_id: "c2-bd1-r1".into(),
+            evidence: "PO-BD1-D1".into(),
+            effective_at: Some(utc_time(2026, 10, 1, 8)),
+            lines: vec![StockLine {
+                item_id: m_bd1.item_id,
+                location_id: Some(loc1.id),
+                quantity: dec("10"),
+                observation: Observation::Measured,
+                extended_cost: Some(dec("100")),
+                ..StockLine::default()
+            }],
+            ..PostingRequest::default()
+        },
+    )
+    .await?;
+    inv.record_receipt(
+        db,
+        &manager.scope,
+        c2,
+        &PostingRequest {
+            request_id: "c2-bd1-r3".into(),
+            evidence: "PO-BD1-D3".into(),
+            effective_at: Some(utc_time(2026, 10, 3, 8)),
+            lines: vec![StockLine {
+                item_id: m_bd1.item_id,
+                location_id: Some(loc1.id),
+                quantity: dec("10"),
+                observation: Observation::Measured,
+                extended_cost: Some(dec("200")),
+                ..StockLine::default()
+            }],
+            ..PostingRequest::default()
+        },
+    )
+    .await?;
+    let tx_bd1_d4 = inv
+        .record_consumption(
+            db,
+            &manager.scope,
+            c2,
+            &PostingRequest {
+                request_id: "c2-bd1-i4".into(),
+                evidence: "ISS-BD1-D4".into(),
+                effective_at: Some(utc_time(2026, 10, 4, 10)),
+                lines: vec![StockLine {
+                    item_id: m_bd1.item_id,
+                    location_id: Some(loc1.id),
+                    quantity: dec("15"),
+                    observation: Observation::Measured,
+                    ..StockLine::default()
+                }],
+                ..PostingRequest::default()
+            },
+        )
+        .await?;
+    let bd1_d4_initial = tx_bd1_d4
+        .entries
+        .iter()
+        .find(|e| e.role == "stock")
+        .expect("bd1 d4 stock");
+    check(
+        "day-4 issue of 15 units initially books -225 at running average 15",
+        eq_dec(
+            bd1_d4_initial.extended_cost.as_deref().unwrap_or(""),
+            "-225",
+        ) && eq_dec(bd1_d4_initial.unit_cost.as_deref().unwrap_or(""), "15"),
+    )?;
+
+    let tx_bd1_d2 = inv
+        .record_consumption(
+            db,
+            &manager.scope,
+            c2,
+            &PostingRequest {
+                request_id: "c2-bd1-i2-backdated".into(),
+                evidence: "ISS-BD1-D2".into(),
+                effective_at: Some(utc_time(2026, 10, 2, 10)),
+                lines: vec![StockLine {
+                    item_id: m_bd1.item_id,
+                    location_id: Some(loc1.id),
+                    quantity: dec("5"),
+                    observation: Observation::Measured,
+                    ..StockLine::default()
+                }],
+                ..PostingRequest::default()
+            },
+        )
+        .await?;
+    let bd1_d2_entry = tx_bd1_d2
+        .entries
+        .iter()
+        .find(|e| e.role == "stock")
+        .expect("bd1 d2 stock");
+    let bd1_val_d2 = inv
+        .get_material_valuation(db, &manager.scope, c2, m_bd1.item_id, Some("2026-10-02"))
+        .await?;
+    let bd1_val_d3 = inv
+        .get_material_valuation(db, &manager.scope, c2, m_bd1.item_id, Some("2026-10-03"))
+        .await?;
+    let bd1_val_d4 = inv
+        .get_material_valuation(db, &manager.scope, c2, m_bd1.item_id, Some("2026-10-04"))
+        .await?;
+    let bd1_d4_reloaded = inv
+        .get_transaction(db, &manager.scope, c2, tx_bd1_d4.id)
+        .await?;
+    let bd1_d4_after = bd1_d4_reloaded
+        .entries
+        .iter()
+        .find(|e| e.role == "stock")
+        .expect("bd1 d4 reloaded stock");
+    let bd1_reval_entries = inv
+        .list_cost_entries(
+            db,
+            &manager.scope,
+            c2,
+            &CostEntryFilter {
+                item_id: Some(m_bd1.item_id),
+                entry_kind: Some(CostEntryKind::Revaluation),
+                ..CostEntryFilter::default()
+            },
+        )
+        .await?;
+    check(
+        "backdated day-2 issue draws -50 from day-2 pool (5 worth 50 on day 2) and revalues day-4 depleting issue to -250",
+        eq_dec(bd1_d2_entry.unit_cost.as_deref().unwrap_or(""), "10")
+            && eq_dec(bd1_d2_entry.extended_cost.as_deref().unwrap_or(""), "-50")
+            && eq_dec(&bd1_val_d2.summary.on_hand_quantity, "5")
+            && eq_dec(&bd1_val_d2.summary.unit_cost, "10")
+            && eq_dec(&bd1_val_d2.summary.total_value, "50")
+            && eq_dec(&bd1_val_d3.summary.on_hand_quantity, "15")
+            && eq_dec(&bd1_val_d3.summary.total_value, "250")
+            && eq_dec(bd1_d4_after.extended_cost.as_deref().unwrap_or(""), "-250")
+            && eq_dec(&bd1_val_d4.summary.on_hand_quantity, "0")
+            && eq_dec(&bd1_val_d4.summary.total_value, "0")
+            && bd1_reval_entries.len() == 1
+            && eq_dec(&bd1_reval_entries[0].extended_cost, "-25"),
+    )?;
+
+    inv.record_receipt(
+        db,
+        &manager.scope,
+        c2,
+        &PostingRequest {
+            request_id: "c2-bd1-r5".into(),
+            evidence: "PO-BD1-D5".into(),
+            effective_at: Some(utc_time(2026, 10, 5, 8)),
+            lines: vec![StockLine {
+                item_id: m_bd1.item_id,
+                location_id: Some(loc1.id),
+                quantity: dec("10"),
+                observation: Observation::Measured,
+                extended_cost: Some(dec("120")),
+                ..StockLine::default()
+            }],
+            ..PostingRequest::default()
+        },
+    )
+    .await?;
+    let tx_bd1_d6 = inv
+        .record_consumption(
+            db,
+            &manager.scope,
+            c2,
+            &PostingRequest {
+                request_id: "c2-bd1-i6".into(),
+                evidence: "ISS-BD1-D6".into(),
+                effective_at: Some(utc_time(2026, 10, 6, 10)),
+                lines: vec![StockLine {
+                    item_id: m_bd1.item_id,
+                    location_id: Some(loc1.id),
+                    quantity: dec("4"),
+                    observation: Observation::Measured,
+                    ..StockLine::default()
+                }],
+                ..PostingRequest::default()
+            },
+        )
+        .await?;
+    let bd1_d6_entry = tx_bd1_d6
+        .entries
+        .iter()
+        .find(|e| e.role == "stock")
+        .expect("bd1 d6 stock");
+    let bd1_val_d6 = inv
+        .get_material_valuation(db, &manager.scope, c2, m_bd1.item_id, Some("2026-10-06"))
+        .await?;
+    check(
+        "post-depletion receipt and issue carry zero residual value from prior backdated cycle",
+        eq_dec(bd1_d6_entry.unit_cost.as_deref().unwrap_or(""), "12")
+            && eq_dec(bd1_d6_entry.extended_cost.as_deref().unwrap_or(""), "-48")
+            && eq_dec(&bd1_val_d6.summary.on_hand_quantity, "6")
+            && eq_dec(&bd1_val_d6.summary.total_value, "72"),
+    )?;
+
+    // 2) Partial subsequent issue (-12 on Oct 04) revalued on backdated Oct 02 draw (-5), then depleted on Oct 05 (-3).
+    let m_bd2 = inv
+        .create_material(
+            db,
+            &manager.scope,
+            c2,
+            &make_item("C2-BD2", "Backdated Draw Partial Revaluation", "USD"),
+            kg2.id,
+            &MaterialTyping::default(),
+        )
+        .await?;
+    inv.record_receipt(
+        db,
+        &manager.scope,
+        c2,
+        &PostingRequest {
+            request_id: "c2-bd2-r1".into(),
+            evidence: "PO-BD2-D1".into(),
+            effective_at: Some(utc_time(2026, 10, 1, 8)),
+            lines: vec![StockLine {
+                item_id: m_bd2.item_id,
+                location_id: Some(loc1.id),
+                quantity: dec("10"),
+                observation: Observation::Measured,
+                extended_cost: Some(dec("100")),
+                ..StockLine::default()
+            }],
+            ..PostingRequest::default()
+        },
+    )
+    .await?;
+    inv.record_receipt(
+        db,
+        &manager.scope,
+        c2,
+        &PostingRequest {
+            request_id: "c2-bd2-r3".into(),
+            evidence: "PO-BD2-D3".into(),
+            effective_at: Some(utc_time(2026, 10, 3, 8)),
+            lines: vec![StockLine {
+                item_id: m_bd2.item_id,
+                location_id: Some(loc1.id),
+                quantity: dec("10"),
+                observation: Observation::Measured,
+                extended_cost: Some(dec("200")),
+                ..StockLine::default()
+            }],
+            ..PostingRequest::default()
+        },
+    )
+    .await?;
+    inv.record_consumption(
+        db,
+        &manager.scope,
+        c2,
+        &PostingRequest {
+            request_id: "c2-bd2-i4".into(),
+            evidence: "ISS-BD2-D4".into(),
+            effective_at: Some(utc_time(2026, 10, 4, 10)),
+            lines: vec![StockLine {
+                item_id: m_bd2.item_id,
+                location_id: Some(loc1.id),
+                quantity: dec("12"),
+                observation: Observation::Measured,
+                ..StockLine::default()
+            }],
+            ..PostingRequest::default()
+        },
+    )
+    .await?;
+    inv.record_consumption(
+        db,
+        &manager.scope,
+        c2,
+        &PostingRequest {
+            request_id: "c2-bd2-i2-backdated".into(),
+            evidence: "ISS-BD2-D2".into(),
+            effective_at: Some(utc_time(2026, 10, 2, 10)),
+            lines: vec![StockLine {
+                item_id: m_bd2.item_id,
+                location_id: Some(loc1.id),
+                quantity: dec("5"),
+                observation: Observation::Measured,
+                ..StockLine::default()
+            }],
+            ..PostingRequest::default()
+        },
+    )
+    .await?;
+    let bd2_val_d4 = inv
+        .get_material_valuation(db, &manager.scope, c2, m_bd2.item_id, Some("2026-10-04"))
+        .await?;
+    let tx_bd2_d5 = inv
+        .record_consumption(
+            db,
+            &manager.scope,
+            c2,
+            &PostingRequest {
+                request_id: "c2-bd2-i5-deplete".into(),
+                evidence: "ISS-BD2-D5".into(),
+                effective_at: Some(utc_time(2026, 10, 5, 10)),
+                lines: vec![StockLine {
+                    item_id: m_bd2.item_id,
+                    location_id: Some(loc1.id),
+                    quantity: dec("3"),
+                    observation: Observation::Measured,
+                    ..StockLine::default()
+                }],
+                ..PostingRequest::default()
+            },
+        )
+        .await?;
+    let bd2_d5_entry = tx_bd2_d5
+        .entries
+        .iter()
+        .find(|e| e.role == "stock")
+        .expect("bd2 d5 stock");
+    let bd2_val_d5 = inv
+        .get_material_valuation(db, &manager.scope, c2, m_bd2.item_id, None)
+        .await?;
+    check(
+        "partial subsequent issue is revalued to -200.000000000004 and later 3-unit depletion clears exact remainder",
+        eq_dec(&bd2_val_d4.summary.on_hand_quantity, "3")
+            && eq_dec(&bd2_val_d4.summary.total_value, "49.999999999996")
+            && eq_dec(
+                bd2_d5_entry.extended_cost.as_deref().unwrap_or(""),
+                "-49.999999999996",
+            )
+            && eq_dec(&bd2_val_d5.summary.on_hand_quantity, "0")
+            && eq_dec(&bd2_val_d5.summary.total_value, "0"),
+    )?;
+
+    // Reviewed monthly closing preview_digest concurrency proof (Facade, Agent Plans, and PageContracts UI):
+    // Preview C2 Oct 2026 -> revise cost basis on c2-bd1-r5 (keeping line_count and adjustment_count identical!)
+    // -> prove stale preview_digest is rejected with fresh preview across all three doors!
+    let bd1_r5_entry_id = inv
+        .list_cost_entries(
+            db,
+            &manager.scope,
+            c2,
+            &CostEntryFilter {
+                item_id: Some(m_bd1.item_id),
+                entry_kind: Some(CostEntryKind::Posting),
+                from_date: Some("2026-10-05".into()),
+                to_date: Some("2026-10-05".into()),
+                ..CostEntryFilter::default()
+            },
+        )
+        .await?
+        .first()
+        .expect("bd1 r5 posting entry")
+        .transaction_entry_id;
+
+    let c2_oct_p1 = inv
+        .preview_period_closing(db, &manager.scope, c2, 2026, 10)
+        .await?;
+    // Revise c2-bd1-r5 from 120 to 150 (+30): line_count (2) and adjustment_count (0) stay identical, amounts change!
+    inv.record_cost_basis(
+        db,
+        &manager.scope,
+        c2,
+        &CostBasisRequest {
+            request_id: "c2-bd1-r5-cb1".into(),
+            transaction_entry_id: bd1_r5_entry_id,
+            unit_cost: None,
+            extended_cost: Some(dec("150")),
+            evidence: "INV-BD1-150".into(),
+            reason: None,
+        },
+    )
+    .await?;
+    let stale_facade_close = inv
+        .close_period(
+            db,
+            &manager.scope,
+            c2,
+            &ClosePeriodRequest {
+                request_id: "c2-oct-stale-facade".into(),
+                period_year: 2026,
+                period_month: 10,
+                preview_digest: c2_oct_p1.preview_digest.clone(),
+                note: Some("Attempt with stale preview".into()),
+            },
+        )
+        .await;
+    let fresh_from_facade = match stale_facade_close {
+        Err(InvError::ClosingPreviewChanged(fresh)) => Some(*fresh),
+        _ => None,
+    };
+    let c2_closings_after_stale = inv
+        .list_period_closings(db, &manager.scope, c2, Some(2026), Some(10), None)
+        .await?;
+    check(
+        "facade close_period rejects concurrent cost change (even with identical counts) and returns fresh ClosingPreview",
+        fresh_from_facade.as_ref().is_some_and(|f| {
+            f.preview_digest != c2_oct_p1.preview_digest
+                && f.lines.len() == c2_oct_p1.lines.len()
+                && f.adjustments.len() == c2_oct_p1.adjustments.len()
+                && eq_dec(&f.totals[0].closing_value, "90")
+        }) && c2_closings_after_stale.is_empty(),
+    )?;
+
+    // Agent Plans::preview succeeds with digest_2, then concurrent change before Plans::commit rejects with fresh_preview!
+    let digest_2 = fresh_from_facade.expect("fresh preview").preview_digest;
+    let c2_oct_agent_op = vec![PlannedOperation {
+        key: "factory.inventory.closing.record".into(),
+        input: json!({
+            "company_id": c2,
+            "request_id": "c2-oct-agent-stale",
+            "period_year": 2026,
+            "period_month": 10,
+            "preview_digest": digest_2,
+            "note": "Agent reviewed October closing",
+        }),
+    }];
+    let agent_preview_ok = plans
+        .preview(db, &manager.browser, &c2_oct_agent_op)
+        .await?;
+    inv.record_cost_basis(
+        db,
+        &manager.scope,
+        c2,
+        &CostBasisRequest {
+            request_id: "c2-bd1-r5-cb2".into(),
+            transaction_entry_id: bd1_r5_entry_id,
+            unit_cost: None,
+            extended_cost: Some(dec("180")),
+            evidence: "INV-BD1-180".into(),
+            reason: None,
+        },
+    )
+    .await?;
+    let stale_agent_commit = plans
+        .commit(db, &manager.scope, &manager.browser, &c2_oct_agent_op)
+        .await;
+    let agent_fresh_digest = match &stale_agent_commit {
+        Err(bilibi_agent_api::Error::PlanRejected(results)) => results[0]["error"]["fields"]
+            ["fresh_preview"][0]
+            .as_str()
+            .and_then(|raw| serde_json::from_str::<serde_json::Value>(raw).ok())
+            .and_then(|v| v["preview_digest"].as_str().map(str::to_owned)),
+        _ => None,
+    };
+    let stale_ui_submit = contracts
+        .submit(
+            db,
+            &page_close_call,
+            json!({
+                "company_id": c2,
+                "request_id": "c2-oct-ui-stale",
+                "period_year": 2026,
+                "period_month": 10,
+                "preview_digest": digest_2,
+                "note": "UI stale confirmation",
+            }),
+        )
+        .await;
+    let c2_closings_still_empty = inv
+        .list_period_closings(db, &manager.scope, c2, Some(2026), Some(10), None)
+        .await?;
+    check(
+        "agent Plans::commit and UI PageContracts::submit both reject stale preview_digest and return fresh_preview",
+        agent_preview_ok["valid"] == true
+            && agent_fresh_digest
+                .as_deref()
+                .is_some_and(|d| d != digest_2 && !d.is_empty())
+            && matches!(stale_ui_submit, Err(bilibi_agent_api::Error::InvalidInput(ref m)) if m.contains_key("preview_digest") && m.contains_key("fresh_preview"))
+            && c2_closings_still_empty.is_empty(),
+    )?;
+
+    // Confirm C2 Oct 2026 with the fresh preview_digest returned by the rejection!
+    let c2_oct_confirmed = contracts
+        .submit(
+            db,
+            &page_close_call,
+            json!({
+                "company_id": c2,
+                "request_id": "c2-oct-ui-confirmed",
+                "period_year": 2026,
+                "period_month": 10,
+                "preview_digest": agent_fresh_digest.expect("fresh agent digest"),
+                "note": "Confirmed with fresh preview digest",
+            }),
+        )
+        .await?;
+    check(
+        "re-confirming with the fresh preview_digest records C2 Oct 2026 closing run",
+        c2_oct_confirmed["result"]["summary"]["run_number"] == 1
+            && eq_dec(
+                c2_oct_confirmed["result"]["summary"]["totals"][0]["closing_value"]
+                    .as_str()
+                    .unwrap_or(""),
+                "108",
+            ),
+    )?;
+
+    let c2_nov_p1 = inv
+        .preview_period_closing(db, &manager.scope, c2, 2026, 11)
+        .await?;
     let c2_nov_r1 = inv
         .close_period(
             db,
@@ -3314,6 +3845,7 @@ async fn main() -> Result<(), BoxError> {
                 request_id: "c2-nov-close-r1".into(),
                 period_year: 2026,
                 period_month: 11,
+                preview_digest: c2_nov_p1.preview_digest,
                 note: Some("Company 2 November close".into()),
             },
         )
@@ -3510,16 +4042,16 @@ async fn main() -> Result<(), BoxError> {
             && eq_dec(&clmp_val.summary.total_value, "60"),
     )?;
 
-    // Back-dated posting before closed Nov 2026 (into unclosed Oct 2026) is refused.
+    // Back-dated posting before closed Oct 2026 (into unclosed Sep 2026) is refused.
     let before_closed = inv
         .record_receipt(
             db,
             &manager.scope,
             c2,
             &PostingRequest {
-                request_id: "c2-oct-before-nov-close".into(),
+                request_id: "c2-sep-before-oct-close".into(),
                 evidence: "PO-C2-OLD".into(),
-                effective_at: Some(utc_time(2026, 10, 15, 10)),
+                effective_at: Some(utc_time(2026, 9, 15, 10)),
                 lines: vec![StockLine {
                     item_id: m_conv.item_id,
                     location_id: Some(loc1.id),
@@ -3533,8 +4065,8 @@ async fn main() -> Result<(), BoxError> {
         )
         .await;
     check(
-        "operational posting back-dated before closed Nov 2026 refused with PeriodClosed",
-        matches!(before_closed, Err(InvError::PeriodClosed(ref p)) if p == "2026-11"),
+        "operational posting back-dated before closed Oct 2026 refused with PeriodClosed",
+        matches!(before_closed, Err(InvError::PeriodClosed(ref p)) if p == "2026-10"),
     )?;
 
     // Settle C2-AOUT (currently 600 after +100 period_adjustment) to 700 -> delta +100, survives Run 2,
@@ -3557,6 +4089,9 @@ async fn main() -> Result<(), BoxError> {
     let aout_val_700 = inv
         .get_material_valuation(db, &manager.scope, c2, m_aout.item_id, None)
         .await?;
+    let c2_nov_p2 = inv
+        .preview_period_closing(db, &manager.scope, c2, 2026, 11)
+        .await?;
     let c2_nov_r2 = inv
         .close_period(
             db,
@@ -3566,6 +4101,7 @@ async fn main() -> Result<(), BoxError> {
                 request_id: "c2-nov-close-r2".into(),
                 period_year: 2026,
                 period_month: 11,
+                preview_digest: c2_nov_p2.preview_digest,
                 note: Some("Recalculate after settling C2-AOUT to 700".into()),
             },
         )
@@ -3656,6 +4192,7 @@ async fn main() -> Result<(), BoxError> {
                 request_id: "in-progress-month-refused".into(),
                 period_year: cur_yr,
                 period_month: cur_mo,
+                preview_digest: "0".repeat(64),
                 note: None,
             },
         )
@@ -3674,6 +4211,7 @@ async fn main() -> Result<(), BoxError> {
                     "request_id": "agent-in-progress-refused",
                     "period_year": cur_yr,
                     "period_month": cur_mo,
+                    "preview_digest": "0".repeat(64),
                 }),
             }],
         )

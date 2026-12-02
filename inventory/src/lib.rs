@@ -43,6 +43,7 @@ mod material_types;
 mod materials;
 mod posting_cost;
 mod property;
+mod revaluation;
 mod settings;
 mod units;
 mod valuation;

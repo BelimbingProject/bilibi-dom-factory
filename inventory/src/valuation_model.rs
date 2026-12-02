@@ -12,6 +12,7 @@ use std::time::SystemTime;
 pub enum CostEntryKind {
     Posting,
     CostBasis,
+    Revaluation,
     PeriodAdjustment,
 }
 
@@ -20,6 +21,7 @@ impl CostEntryKind {
         match self {
             Self::Posting => "posting",
             Self::CostBasis => "cost_basis",
+            Self::Revaluation => "revaluation",
             Self::PeriodAdjustment => "period_adjustment",
         }
     }
@@ -28,6 +30,7 @@ impl CostEntryKind {
         match value {
             "posting" => Some(Self::Posting),
             "cost_basis" => Some(Self::CostBasis),
+            "revaluation" => Some(Self::Revaluation),
             "period_adjustment" => Some(Self::PeriodAdjustment),
             _ => None,
         }
@@ -167,6 +170,7 @@ pub struct ClosePeriodRequest {
     pub request_id: String,
     pub period_year: i32,
     pub period_month: i32,
+    pub preview_digest: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub note: Option<String>,
 }
@@ -225,6 +229,7 @@ pub struct ClosingPreview {
     pub period_start: String,
     pub period_end: String,
     pub timezone: String,
+    pub preview_digest: String,
     pub next_run_number: i32,
     pub supersedes_closing_id: Option<i64>,
     pub needs_recalculation: bool,

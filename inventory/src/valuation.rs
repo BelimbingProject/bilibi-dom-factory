@@ -184,6 +184,7 @@ pub(crate) async fn record_cost_basis_on(
     }
 
     let timezone = settings::company_timezone(tx.sql(), settings, scope, company).await?;
+    crate::revaluation::lock_all_materials(tx.sql(), tenant, company).await?;
     let target = tx
         .sql()
         .query_opt(
@@ -298,15 +299,30 @@ pub(crate) async fn record_cost_basis_on(
                     )
                     .await?;
                 let id: i64 = row.get("id");
-                Ok((
+                let mut changes = vec![Change {
+                    kind: "factory_inventory_cost_entries".into(),
                     id,
-                    vec![Change {
-                        kind: "factory_inventory_cost_entries".into(),
-                        id,
-                        old: json!({}),
-                        new: row.get("saved"),
-                    }],
-                ))
+                    old: json!({}),
+                    new: row.get("saved"),
+                }];
+                if !period_closed {
+                    let rev_evidence = format!("Open-period WACD revaluation from cost basis #{id}");
+                    crate::revaluation::propagate_open_wacd(
+                        sql,
+                        &crate::revaluation::RevaluationScope {
+                            tenant,
+                            company,
+                            actor,
+                            timezone: &timezone,
+                            seed_materials: &[material_id],
+                            evidence: &rev_evidence,
+                            reason: request.reason.as_deref(),
+                        },
+                        &mut changes,
+                    )
+                    .await?;
+                }
+                Ok((id, changes))
             })
         })
         .await?;

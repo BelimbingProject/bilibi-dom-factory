@@ -355,6 +355,9 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         )
         .await?;
 
+        let oct_preview = inv
+            .preview_period_closing(db, &scope, company, 2026, 10)
+            .await?;
         inv.close_period(
             db,
             &scope,
@@ -363,6 +366,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                 request_id: "seed-oct-close-1".into(),
                 period_year: 2026,
                 period_month: 10,
+                preview_digest: oct_preview.preview_digest,
                 note: Some("October month-end close".into()),
             },
         )

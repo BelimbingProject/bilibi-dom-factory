@@ -113,7 +113,7 @@ CREATE TABLE factory_inventory_cost_entries (
  CONSTRAINT factory_inventory_cost_entries_location_foreign FOREIGN KEY(company_id,location_id) REFERENCES factory_inventory_locations(company_id,id),
  CONSTRAINT factory_inventory_cost_entries_native_unit_foreign FOREIGN KEY(company_id,native_unit_id) REFERENCES factory_inventory_units(company_id,id),
  CONSTRAINT factory_inventory_cost_entries_request_unique UNIQUE(company_id,request_id),
- CONSTRAINT factory_inventory_cost_entries_kind CHECK(entry_kind IN ('posting','cost_basis','period_adjustment')),
+ CONSTRAINT factory_inventory_cost_entries_kind CHECK(entry_kind IN ('posting','cost_basis','revaluation','period_adjustment')),
  CONSTRAINT factory_inventory_cost_entries_source CHECK(cost_source IN ('explicit','derived_transform','wacd_issue','transfer','correction_pro_rata','period_recalculation')),
  CONSTRAINT factory_inventory_cost_entries_currency CHECK(currency_code ~ '^[A-Z]{3}$'),
  CONSTRAINT factory_inventory_cost_entries_numbers CHECK(
@@ -124,6 +124,7 @@ CREATE TABLE factory_inventory_cost_entries (
    CASE entry_kind
     WHEN 'posting' THEN closing_id IS NULL AND request_id IS NULL AND request_fingerprint IS NULL AND native_quantity <> 0 AND cost_source <> 'period_recalculation'
     WHEN 'cost_basis' THEN closing_id IS NULL AND request_id IS NOT NULL AND request_fingerprint IS NOT NULL AND btrim(COALESCE(evidence,'')) <> '' AND native_quantity = 0 AND extended_cost <> 0 AND cost_source = 'explicit'
+    WHEN 'revaluation' THEN closing_id IS NULL AND request_id IS NULL AND request_fingerprint IS NULL AND native_quantity = 0 AND extended_cost <> 0 AND cost_source = 'period_recalculation'
     WHEN 'period_adjustment' THEN closing_id IS NOT NULL AND request_id IS NULL AND request_fingerprint IS NULL AND native_quantity = 0 AND extended_cost <> 0 AND cost_source = 'period_recalculation'
    END)
 );

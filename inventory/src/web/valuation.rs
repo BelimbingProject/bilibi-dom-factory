@@ -61,7 +61,13 @@ static SPEC: LazyLock<Arc<ListSpec>> = LazyLock::new(|| {
             (
                 "entry_kind".into(),
                 ListFilter::one_of(
-                    &["all", "posting", "cost_basis", "period_adjustment"],
+                    &[
+                        "all",
+                        "posting",
+                        "cost_basis",
+                        "revaluation",
+                        "period_adjustment",
+                    ],
                     "all",
                 ),
             ),

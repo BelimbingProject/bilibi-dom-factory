@@ -8,7 +8,7 @@ use crate::{
 use bilibi_database::{Change, MutationTransaction};
 use bilibi_tenancy::Scope;
 use serde_json::json;
-use std::collections::BTreeMap;
+use std::{collections::BTreeMap, time::SystemTime};
 use tokio_postgres::GenericClient;
 
 /// One stock entry's planned `posting` cost row inside `ledger::post`.
@@ -43,6 +43,7 @@ pub(crate) struct PostingCostInput<'a> {
     pub request: &'a PostingRequest,
     pub stock_entries: &'a [StockEntryPlan<'a>],
     pub materials_map: &'a BTreeMap<i64, (i64, Material)>,
+    pub effective_at: SystemTime,
     pub effective_date: &'a str,
     pub timezone: &'a str,
 }
@@ -53,6 +54,8 @@ pub(crate) struct PostingCostWrite<'a> {
     pub transaction_id: i64,
     pub actor: i64,
     pub effective_date: &'a str,
+    pub timezone: &'a str,
+    pub backdated: bool,
     pub evidence: &'a str,
     pub reason: Option<&'a str>,
 }
@@ -77,37 +80,89 @@ pub(crate) async fn ensure_period_open(
     Ok(())
 }
 
-/// Current WACD pool `(qty, val, unit_cost)` of `material_id` in PostgreSQL
-/// as of `effective_date` (falling back to the total pool when back-dated
-/// before the earliest costed inflow).
+/// Effective-date WACD pool `(qty, val, unit_cost)` of `material_id` in
+/// PostgreSQL as of `(effective_date, effective_at)` — never all-time remaining
+/// stock, so a back-dated draw evaluates exhaustion and unit cost against the
+/// historical pool at its effective date.
 async fn material_pool(
     client: &(impl GenericClient + Sync),
     tenant: i64,
     company: i64,
     material_id: i64,
     effective_date: &str,
+    effective_at: SystemTime,
     timezone: &str,
 ) -> Result<(String, String, String), Error> {
     let row = client
         .query_one(
             "WITH dated AS (
                SELECT
-                 COALESCE((SELECT sum(e.native_quantity) FROM factory_inventory_transaction_entries e JOIN factory_inventory_transactions t ON t.company_id=e.company_id AND t.id=e.transaction_id WHERE e.tenant_id=$1 AND e.company_id=$2 AND e.material_id=$3 AND e.role='stock' AND (t.effective_at AT TIME ZONE $5)::date <= $4::text::date), 0) AS q_date,
-                 COALESCE((SELECT sum(c.extended_cost) FROM factory_inventory_cost_entries c JOIN factory_inventory_transactions t ON t.company_id=c.company_id AND t.id=c.transaction_id WHERE c.tenant_id=$1 AND c.company_id=$2 AND c.material_id=$3 AND (t.effective_at AT TIME ZONE $5)::date <= $4::text::date), 0) AS v_date,
-                 COALESCE((SELECT sum(e.native_quantity) FROM factory_inventory_transaction_entries e WHERE e.tenant_id=$1 AND e.company_id=$2 AND e.material_id=$3 AND e.role='stock'), 0) AS q_all,
-                 COALESCE((SELECT sum(c.extended_cost) FROM factory_inventory_cost_entries c WHERE c.tenant_id=$1 AND c.company_id=$2 AND c.material_id=$3), 0) AS v_all,
-                 COALESCE((SELECT c.unit_cost FROM factory_inventory_cost_entries c WHERE c.tenant_id=$1 AND c.company_id=$2 AND c.material_id=$3 ORDER BY c.effective_date DESC, c.id DESC LIMIT 1), 0) AS last_uc
+                 COALESCE((
+                   SELECT sum(e.native_quantity)
+                   FROM factory_inventory_transaction_entries e
+                   JOIN factory_inventory_transactions t ON t.company_id=e.company_id AND t.id=e.transaction_id
+                   WHERE e.tenant_id=$1 AND e.company_id=$2 AND e.material_id=$3 AND e.role='stock'
+                     AND (
+                       (t.effective_at AT TIME ZONE $6)::date < $4::text::date
+                       OR (
+                         (t.effective_at AT TIME ZONE $6)::date = $4::text::date
+                         AND (t.kind IN ('receipt', 'output') OR t.effective_at <= $5::timestamptz)
+                       )
+                     )
+                 ), 0) AS q_date,
+                 COALESCE((
+                   SELECT sum(c.extended_cost)
+                   FROM factory_inventory_cost_entries c
+                   JOIN factory_inventory_transactions t ON t.company_id=c.company_id AND t.id=c.transaction_id
+                   WHERE c.tenant_id=$1 AND c.company_id=$2 AND c.material_id=$3
+                     AND (
+                       (t.effective_at AT TIME ZONE $6)::date < $4::text::date
+                       OR (
+                         (t.effective_at AT TIME ZONE $6)::date = $4::text::date
+                         AND (t.kind IN ('receipt', 'output') OR t.effective_at <= $5::timestamptz)
+                       )
+                     )
+                 ), 0) AS v_date,
+                 COALESCE((
+                   SELECT c.unit_cost
+                   FROM factory_inventory_cost_entries c
+                   JOIN factory_inventory_transactions t ON t.company_id=c.company_id AND t.id=c.transaction_id
+                   WHERE c.tenant_id=$1 AND c.company_id=$2 AND c.material_id=$3
+                     AND (
+                       (t.effective_at AT TIME ZONE $6)::date < $4::text::date
+                       OR (
+                         (t.effective_at AT TIME ZONE $6)::date = $4::text::date
+                         AND (t.kind IN ('receipt', 'output') OR t.effective_at <= $5::timestamptz)
+                       )
+                     )
+                   ORDER BY (t.effective_at AT TIME ZONE $6)::date DESC, c.id DESC
+                   LIMIT 1
+                 ), 0) AS last_uc_date,
+                 COALESCE((
+                   SELECT c.unit_cost
+                   FROM factory_inventory_cost_entries c
+                   WHERE c.tenant_id=$1 AND c.company_id=$2 AND c.material_id=$3
+                   ORDER BY c.effective_date DESC, c.id DESC
+                   LIMIT 1
+                 ), 0) AS last_uc_all
              )
              SELECT
-               q_all::numeric(36,12)::text,
-               GREATEST(0::numeric, v_all)::numeric(48,12)::text,
+               GREATEST(0::numeric, q_date)::numeric(36,12)::text,
+               (CASE WHEN q_date <= 0 THEN 0::numeric ELSE GREATEST(0::numeric, v_date) END)::numeric(48,12)::text,
                (CASE
                  WHEN q_date > 0 AND v_date >= 0 THEN round(v_date / q_date, 12)
-                 WHEN q_all > 0 AND v_all >= 0 THEN round(v_all / q_all, 12)
-                 ELSE last_uc
+                 WHEN last_uc_date > 0 THEN last_uc_date
+                 ELSE last_uc_all
                END)::numeric(36,12)::text
              FROM dated",
-            &[&tenant, &company, &material_id, &effective_date, &timezone],
+            &[
+                &tenant,
+                &company,
+                &material_id,
+                &effective_date,
+                &effective_at,
+                &timezone,
+            ],
         )
         .await?;
     Ok((row.get(0), row.get(1), row.get(2)))
@@ -204,6 +259,7 @@ pub(crate) async fn plan_posting_costs(
             company,
             material_id,
             input.effective_date,
+            input.effective_at,
             input.timezone,
         )
         .await?;
@@ -703,6 +759,29 @@ pub(crate) async fn insert_posting_costs(
             old: json!({}),
             new: row.get("saved"),
         });
+    }
+    if meta.backdated {
+        let mut seed_materials: Vec<i64> = planned_costs.iter().map(|c| c.material_id).collect();
+        seed_materials.sort_unstable();
+        seed_materials.dedup();
+        let rev_evidence = format!(
+            "Backdated WACD revaluation from transaction #{}",
+            meta.transaction_id
+        );
+        crate::revaluation::propagate_open_wacd(
+            sql,
+            &crate::revaluation::RevaluationScope {
+                tenant: meta.tenant,
+                company: meta.company,
+                actor: meta.actor,
+                timezone: meta.timezone,
+                seed_materials: &seed_materials,
+                evidence: &rev_evidence,
+                reason: meta.reason,
+            },
+            changes,
+        )
+        .await?;
     }
     Ok(())
 }
