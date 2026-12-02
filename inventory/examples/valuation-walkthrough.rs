@@ -2952,6 +2952,282 @@ async fn main() -> Result<(), BoxError> {
     )
     .await?;
 
+    // (j) Two-sided correction of an earlier-day transfer and of a receipt must stay together in Step 2b.
+    let m_etfc = chrono_material!("C2-ETFC", "Earlier Transfer Two-Sided Corr");
+    chrono_receipt!("c2-etfc-r1", m_etfc, "10", "30", 1, 8);
+    let tx_etfc_tr = inv
+        .record_transfer(
+            db,
+            &manager.scope,
+            c2,
+            &PostingRequest {
+                request_id: "c2-etfc-tr".into(),
+                evidence: "XFER-C2-ETFC".into(),
+                effective_at: Some(utc_time(2026, 11, 1, 9)),
+                lines: vec![StockLine {
+                    item_id: m_etfc.item_id,
+                    from_location_id: Some(loc1.id),
+                    to_location_id: Some(loc2.id),
+                    quantity: dec("10"),
+                    observation: Observation::Measured,
+                    ..StockLine::default()
+                }],
+                ..PostingRequest::default()
+            },
+        )
+        .await?;
+    inv.record_consumption(
+        db,
+        &manager.scope,
+        c2,
+        &PostingRequest {
+            request_id: "c2-etfc-c1".into(),
+            evidence: "ISS-C2-ETFC1".into(),
+            effective_at: Some(utc_time(2026, 11, 2, 8)),
+            lines: vec![StockLine {
+                item_id: m_etfc.item_id,
+                location_id: Some(loc2.id),
+                quantity: dec("10"),
+                observation: Observation::Measured,
+                ..StockLine::default()
+            }],
+            ..PostingRequest::default()
+        },
+    )
+    .await?;
+    chrono_receipt!("c2-etfc-r2", m_etfc, "10", "10", 4, 8);
+    inv.record_consumption(
+        db,
+        &manager.scope,
+        c2,
+        &PostingRequest {
+            request_id: "c2-etfc-c2".into(),
+            evidence: "ISS-C2-ETFC2".into(),
+            effective_at: Some(utc_time(2026, 11, 5, 8)),
+            lines: vec![StockLine {
+                item_id: m_etfc.item_id,
+                location_id: Some(loc1.id),
+                quantity: dec("5"),
+                observation: Observation::Measured,
+                ..StockLine::default()
+            }],
+            ..PostingRequest::default()
+        },
+    )
+    .await?;
+    inv.record_correction(
+        db,
+        &manager.scope,
+        c2,
+        &PostingRequest {
+            request_id: "c2-etfc-k1".into(),
+            evidence: "CORR-C2-ETFC1".into(),
+            reason: Some("Two-sided correction of earlier-day transfer".into()),
+            corrects_transaction_id: Some(tx_etfc_tr.id),
+            effective_at: Some(utc_time(2026, 11, 5, 9)),
+            lines: vec![
+                StockLine {
+                    item_id: m_etfc.item_id,
+                    location_id: Some(loc1.id),
+                    quantity: dec("-5"),
+                    observation: Observation::Counted,
+                    ..StockLine::default()
+                },
+                StockLine {
+                    item_id: m_etfc.item_id,
+                    location_id: Some(loc2.id),
+                    quantity: dec("5"),
+                    observation: Observation::Counted,
+                    ..StockLine::default()
+                },
+            ],
+            ..PostingRequest::default()
+        },
+    )
+    .await?;
+
+    let m_erfc = chrono_material!("C2-ERFC", "Earlier Receipt Two-Sided Corr");
+    let tx_erfc_r1 = chrono_receipt!("c2-erfc-r1", m_erfc, "10", "100", 1, 8);
+    inv.record_consumption(
+        db,
+        &manager.scope,
+        c2,
+        &PostingRequest {
+            request_id: "c2-erfc-c1".into(),
+            evidence: "ISS-C2-ERFC1".into(),
+            effective_at: Some(utc_time(2026, 11, 2, 8)),
+            lines: vec![StockLine {
+                item_id: m_erfc.item_id,
+                location_id: Some(loc1.id),
+                quantity: dec("10"),
+                observation: Observation::Measured,
+                ..StockLine::default()
+            }],
+            ..PostingRequest::default()
+        },
+    )
+    .await?;
+    chrono_receipt!("c2-erfc-r2", m_erfc, "10", "10", 4, 8);
+    inv.record_consumption(
+        db,
+        &manager.scope,
+        c2,
+        &PostingRequest {
+            request_id: "c2-erfc-c2".into(),
+            evidence: "ISS-C2-ERFC2".into(),
+            effective_at: Some(utc_time(2026, 11, 5, 8)),
+            lines: vec![StockLine {
+                item_id: m_erfc.item_id,
+                location_id: Some(loc1.id),
+                quantity: dec("5"),
+                observation: Observation::Measured,
+                ..StockLine::default()
+            }],
+            ..PostingRequest::default()
+        },
+    )
+    .await?;
+    inv.record_correction(
+        db,
+        &manager.scope,
+        c2,
+        &PostingRequest {
+            request_id: "c2-erfc-k1".into(),
+            evidence: "CORR-C2-ERFC1".into(),
+            reason: Some("Two-sided location correction of earlier receipt".into()),
+            corrects_transaction_id: Some(tx_erfc_r1.id),
+            effective_at: Some(utc_time(2026, 11, 5, 9)),
+            lines: vec![
+                StockLine {
+                    item_id: m_erfc.item_id,
+                    location_id: Some(loc1.id),
+                    quantity: dec("-5"),
+                    observation: Observation::Counted,
+                    ..StockLine::default()
+                },
+                StockLine {
+                    item_id: m_erfc.item_id,
+                    location_id: Some(loc2.id),
+                    quantity: dec("5"),
+                    observation: Observation::Counted,
+                    ..StockLine::default()
+                },
+            ],
+            ..PostingRequest::default()
+        },
+    )
+    .await?;
+
+    // (k) Back-dated same-day positive corrections of consumption and transform input run chronologically.
+    let m_bdc = chrono_material!("C2-BDC", "Backdated Positive Cons Corr");
+    chrono_receipt!("c2-bdc-r1", m_bdc, "10", "10", 1, 8);
+    let tx_bdc_c1 = inv
+        .record_consumption(
+            db,
+            &manager.scope,
+            c2,
+            &PostingRequest {
+                request_id: "c2-bdc-c1".into(),
+                evidence: "ISS-C2-BDC1".into(),
+                effective_at: Some(utc_time(2026, 11, 5, 11)),
+                lines: vec![StockLine {
+                    item_id: m_bdc.item_id,
+                    location_id: Some(loc1.id),
+                    quantity: dec("10"),
+                    observation: Observation::Measured,
+                    ..StockLine::default()
+                }],
+                ..PostingRequest::default()
+            },
+        )
+        .await?;
+    inv.record_correction(
+        db,
+        &manager.scope,
+        c2,
+        &PostingRequest {
+            request_id: "c2-bdc-k1".into(),
+            evidence: "CORR-C2-BDC1".into(),
+            reason: Some("Back-dated same-day positive correction".into()),
+            corrects_transaction_id: Some(tx_bdc_c1.id),
+            effective_at: Some(utc_time(2026, 11, 5, 9)),
+            lines: vec![StockLine {
+                item_id: m_bdc.item_id,
+                location_id: Some(loc1.id),
+                quantity: dec("5"),
+                observation: Observation::Counted,
+                ..StockLine::default()
+            }],
+            ..PostingRequest::default()
+        },
+    )
+    .await?;
+    inv.record_consumption(
+        db,
+        &manager.scope,
+        c2,
+        &PostingRequest {
+            request_id: "c2-bdc-c2".into(),
+            evidence: "ISS-C2-BDC2".into(),
+            effective_at: Some(utc_time(2026, 11, 5, 10)),
+            lines: vec![StockLine {
+                item_id: m_bdc.item_id,
+                location_id: Some(loc1.id),
+                quantity: dec("5"),
+                observation: Observation::Measured,
+                ..StockLine::default()
+            }],
+            ..PostingRequest::default()
+        },
+    )
+    .await?;
+
+    let m_bdti = chrono_material!("C2-BDTI", "Backdated Positive Xform Input");
+    let m_bdto = chrono_material!("C2-BDTO", "Backdated Positive Xform Output");
+    chrono_receipt!("c2-bdt-r1", m_bdti, "10", "10", 1, 8);
+    let tx_bdt = chrono_transform!("c2-bdt-t1", m_bdti, loc1.id, m_bdto, "10", 5, 11);
+    inv.record_production_correction(
+        db,
+        &manager.scope,
+        c2,
+        &PostingRequest {
+            request_id: "c2-bdt-k1".into(),
+            evidence: "CORR-C2-BDT1".into(),
+            reason: Some("Back-dated same-day transform input return".into()),
+            corrects_transaction_id: Some(tx_bdt.id),
+            effective_at: Some(utc_time(2026, 11, 5, 9)),
+            lines: vec![StockLine {
+                item_id: m_bdti.item_id,
+                location_id: Some(loc1.id),
+                quantity: dec("5"),
+                observation: Observation::Counted,
+                ..StockLine::default()
+            }],
+            ..PostingRequest::default()
+        },
+        &AUTHORITY,
+    )
+    .await?;
+    inv.record_consumption(
+        db,
+        &manager.scope,
+        c2,
+        &PostingRequest {
+            request_id: "c2-bdt-c2".into(),
+            evidence: "ISS-C2-BDT2".into(),
+            effective_at: Some(utc_time(2026, 11, 5, 10)),
+            lines: vec![StockLine {
+                item_id: m_bdti.item_id,
+                location_id: Some(loc1.id),
+                quantity: dec("5"),
+                observation: Observation::Measured,
+                ..StockLine::default()
+            }],
+            ..PostingRequest::default()
+        },
+    )
+    .await?;
+
     let c2_nov_r1 = inv
         .close_period(
             db,
@@ -3092,6 +3368,59 @@ async fn main() -> Result<(), BoxError> {
         eq_dec(&c2_line(m_tfc.item_id).closing_quantity, "10")
             && eq_dec(&c2_line(m_tfc.item_id).closing_value, "300")
             && eq_dec(&tfc_val.summary.total_value, "300"),
+    )?;
+    let etfc_val = inv
+        .get_material_valuation(db, &manager.scope, c2, m_etfc.item_id, None)
+        .await?;
+    let erfc_val = inv
+        .get_material_valuation(db, &manager.scope, c2, m_erfc.item_id, None)
+        .await?;
+    check(
+        "two-sided corrections of earlier transfers and receipts stay paired in Step 2b",
+        eq_dec(&c2_line(m_etfc.item_id).closing_quantity, "5")
+            && eq_dec(&c2_line(m_etfc.item_id).closing_value, "50")
+            && eq_dec(&etfc_val.summary.total_value, "50")
+            && eq_dec(&c2_line(m_erfc.item_id).closing_quantity, "5")
+            && eq_dec(&c2_line(m_erfc.item_id).closing_value, "50")
+            && eq_dec(&erfc_val.summary.total_value, "50"),
+    )?;
+    inv.record_receipt(
+        db,
+        &manager.scope,
+        c2,
+        &PostingRequest {
+            request_id: "c2-bdc-dec-rcpt".into(),
+            evidence: "PO-C2-BDC-DEC".into(),
+            effective_at: Some(utc_time(2026, 12, 1, 8)),
+            lines: vec![StockLine {
+                item_id: m_bdc.item_id,
+                location_id: Some(loc1.id),
+                quantity: dec("10"),
+                observation: Observation::Measured,
+                unit_cost: Some(dec("10")),
+                ..StockLine::default()
+            }],
+            ..PostingRequest::default()
+        },
+    )
+    .await?;
+    let bdc_val = inv
+        .get_material_valuation(db, &manager.scope, c2, m_bdc.item_id, None)
+        .await?;
+    let bdti_val = inv
+        .get_material_valuation(db, &manager.scope, c2, m_bdti.item_id, None)
+        .await?;
+    check(
+        "back-dated same-day positive corrections run chronologically and conserve cost",
+        eq_dec(&c2_line(m_bdc.item_id).closing_quantity, "0")
+            && eq_dec(&c2_line(m_bdc.item_id).closing_value, "0")
+            && eq_dec(&bdc_val.summary.on_hand_quantity, "10")
+            && eq_dec(&bdc_val.summary.total_value, "100")
+            && eq_dec(&c2_line(m_bdti.item_id).closing_quantity, "0")
+            && eq_dec(&c2_line(m_bdti.item_id).closing_value, "0")
+            && eq_dec(&bdti_val.summary.total_value, "0")
+            && eq_dec(&c2_line(m_bdto.item_id).closing_quantity, "10")
+            && eq_dec(&c2_line(m_bdto.item_id).closing_value, "100"),
     )?;
 
     // Back-dated posting before closed Nov 2026 (into unclosed Oct 2026) is refused.
