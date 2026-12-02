@@ -5,11 +5,11 @@
 use super::{
     event, grid,
     valuation_shared::{contract_call, display_context, next_request_id, ModalErrors},
-    Ctx, Notice, ROWS,
+    Ctx, Notice,
 };
 use crate::{
-    agent_valuation::CLOSING_RECORD_CONTRACT, ClosingPreview, CostEntryFilter,
-    CurrencyClosingTotal, Error as InventoryError, PeriodClosing, PeriodClosingSummary,
+    agent_valuation::CLOSING_RECORD_CONTRACT, ClosingPreview, CurrencyClosingTotal,
+    Error as InventoryError, PeriodClosing, PeriodClosingSummary,
 };
 use bilibi_database::{Db, Error, Result};
 use bilibi_datetime::DisplayContext;
@@ -46,13 +46,10 @@ pub(super) const MONTHS: [(&str, &str); 12] = [
 
 static SPEC: LazyLock<Arc<ListSpec>> = LazyLock::new(|| {
     ListSpec {
-        sortable: BTreeMap::new(),
         page_sizes: PAGE_SIZES.to_vec(),
         default_page_size: 25,
         page_size_param: "per_page".into(),
         invalid_page_size: InvalidPageSize::Default,
-        filters: BTreeMap::new(),
-        omit_blank: vec!["search".into()],
         omit_defaults: true,
         ..ListSpec::default()
     }
@@ -91,6 +88,7 @@ pub(super) struct Closings {
     pub(super) selected_closing_id: Option<i64>,
     pub(super) preview: Option<ClosingPreview>,
     pub(super) prior_block: Option<PriorBlock>,
+    pub(super) total_runs: u64,
     pub(super) runs: Vec<PeriodClosingSummary>,
     pub(super) inspected: Option<PeriodClosing>,
     pub(super) modal: Option<CloseModalDraft>,
@@ -99,6 +97,12 @@ pub(super) struct Closings {
     pub(super) runs_columns: ListColumns,
     pub(super) run_lines_columns: ListColumns,
     pub(super) run_adj_columns: ListColumns,
+}
+
+fn parse_list(query: &HashMap<String, String>) -> Result<ListState> {
+    let mut list = ListState::parse(query, SPEC.clone()).map_err(|_| Error::Internal)?;
+    list.search.clear();
+    Ok(list)
 }
 
 fn decimal_col(id: &str, label: &str) -> BuiltinColumn {
@@ -137,14 +141,6 @@ fn line_builtin_columns() -> Vec<BuiltinColumn> {
         decimal_col("closing_unit_cost", "Closing unit cost"),
         decimal_col("closing_value", "Closing value"),
     ]
-}
-
-fn next_year_month(year: i32, month: i32) -> (i32, i32) {
-    if month >= 12 {
-        (year + 1, 1)
-    } else {
-        (year, month + 1)
-    }
 }
 
 fn prev_year_month(year: i32, month: i32) -> (i32, i32) {
@@ -201,13 +197,14 @@ impl Closings {
 
         let mut page = Self {
             notice: Notice::default(),
-            list: ListState::parse(query, SPEC.clone()).map_err(|_| Error::Internal)?,
+            list: parse_list(query)?,
             period_year,
             period_month,
             explicit_period,
             selected_closing_id,
             preview: None,
             prior_block: None,
+            total_runs: 0,
             runs: Vec::new(),
             inspected: None,
             modal: None,
@@ -276,7 +273,8 @@ impl Closings {
         ctx: &Ctx<'_>,
         query: &HashMap<String, String>,
     ) -> Result<()> {
-        self.list = ListState::parse(query, SPEC.clone()).map_err(|_| Error::Internal)?;
+        self.list = parse_list(query)?;
+        self.explicit_period = false;
         if let (Some(y), Some(m)) = (
             query
                 .get("year")
@@ -300,6 +298,7 @@ impl Closings {
         self.preview = None;
         self.prior_block = None;
         self.runs.clear();
+        self.total_runs = 0;
         self.inspected = None;
 
         if !ctx.can_view(db).await? {
@@ -309,18 +308,45 @@ impl Closings {
         }
 
         let inv = ctx.inventory();
-        if let Some(runs) = self.notice.take(
-            inv.list_period_closings(db, ctx.scope, ctx.company, None, None, ROWS)
-                .await,
-        )? {
+        let result = {
+            let client = db.get().await?;
+            inv.list_period_closings_page_on(
+                &**client,
+                ctx.scope,
+                ctx.company,
+                self.list.page_size as i64,
+                self.list.offset() as i64,
+            )
+            .await
+        };
+        if let Some((runs, total)) = self.notice.take(result)? {
             self.runs = runs;
+            self.total_runs = total;
+            self.list
+                .clamp_to_last_page(total.div_ceil(self.list.page_size), true);
         }
 
         if !self.explicit_period {
             let display = display_context(ctx.pages, db, ctx.scope).await?;
-            let latest_completed = latest_completed_year_month(&display);
-            self.choose_default_period(db, ctx, latest_completed)
-                .await?;
+            let (year, month) = latest_completed_year_month(&display);
+            let client = db.get().await?;
+            let result = inv
+                .default_closing_period_on(
+                    &**client,
+                    ctx.scope,
+                    ctx.company,
+                    &format!("{year:04}-{month:02}-01"),
+                )
+                .await;
+            if let Some(period) = self.notice.take(result)? {
+                (self.period_year, self.period_month) =
+                    parse_period_str(&period).ok_or(Error::Internal)?;
+            }
+        }
+        if self.modal.as_ref().is_some_and(|draft| {
+            (draft.period_year, draft.period_month) != (self.period_year, self.period_month)
+        }) {
+            self.modal = None;
         }
 
         match inv
@@ -360,74 +386,6 @@ impl Closings {
         Ok(())
     }
 
-    async fn choose_default_period(
-        &mut self,
-        db: &Db,
-        ctx: &Ctx<'_>,
-        latest_completed: (i32, i32),
-    ) -> Result<()> {
-        if let Some(recalc) = self
-            .runs
-            .iter()
-            .filter(|r| r.superseded_by_closing_id.is_none() && r.needs_recalculation)
-            .min_by_key(|r| (r.period_year, r.period_month))
-        {
-            self.period_year = recalc.period_year;
-            self.period_month = recalc.period_month;
-            return Ok(());
-        }
-
-        let entries = ctx
-            .inventory()
-            .list_cost_entries(
-                db,
-                ctx.scope,
-                ctx.company,
-                &CostEntryFilter {
-                    limit: ROWS,
-                    ..CostEntryFilter::default()
-                },
-            )
-            .await
-            .unwrap_or_default();
-
-        if let Some(latest) = self
-            .runs
-            .iter()
-            .filter(|r| r.superseded_by_closing_id.is_none())
-            .max_by_key(|r| (r.period_year, r.period_month))
-        {
-            let (ny, nm) = next_year_month(latest.period_year, latest.period_month);
-            let next_prefix = format!("{ny:04}-{nm:02}-");
-            let has_later = entries
-                .iter()
-                .any(|e| e.effective_date.as_str() >= next_prefix.as_str());
-            if (ny, nm) <= latest_completed && has_later {
-                self.period_year = ny;
-                self.period_month = nm;
-            } else {
-                self.period_year = latest.period_year;
-                self.period_month = latest.period_month;
-            }
-            return Ok(());
-        }
-
-        if let Some(earliest) = entries
-            .iter()
-            .filter_map(|e| e.effective_date.get(..7))
-            .filter_map(parse_period_str)
-            .filter(|&ym| ym <= latest_completed)
-            .min()
-        {
-            self.period_year = earliest.0;
-            self.period_month = earliest.1;
-        } else {
-            self.period_year = latest_completed.0;
-            self.period_month = latest_completed.1;
-        }
-        Ok(())
-    }
-
     pub(super) async fn event(
         &mut self,
         db: &mut Db,
@@ -442,14 +400,18 @@ impl Closings {
             "runs_grid" => grid(&mut self.runs_columns, value)?,
             "closing_lines_grid" => grid(&mut self.run_lines_columns, value)?,
             "closing_adj_grid" => grid(&mut self.run_adj_columns, value)?,
-            "filters" => {
-                let posted = params::form_values_checked(value, FILTERS_FORM, params::FIELD_LIMIT)
-                    .map_err(Error::refused)?;
+            "runs_page_size" => {
+                let mut posted =
+                    params::form_values_checked(value, FILTERS_FORM, params::FIELD_LIMIT)
+                        .map_err(Error::refused)?;
+                posted.retain(|key, _| key == "perPage");
                 self.list.apply_filters(&posted);
+                self.load(db, ctx).await?;
             }
             "page" => {
                 self.list
                     .put_page(value.get("page").and_then(Value::as_str));
+                self.load(db, ctx).await?;
             }
             "select_period" => {
                 let posted = params::form_values_checked(value, "period", params::FIELD_LIMIT)
@@ -558,18 +520,24 @@ impl Closings {
         if let Some(note) = posted.get("note") {
             draft.note = note.clone();
         }
-        let submitted_digest = posted
+        let Some(submitted_digest) = posted
             .get("preview_digest")
-            .map(|s| s.trim().to_owned())
-            .filter(|s| !s.is_empty())
-            .unwrap_or_else(|| draft.preview_digest.clone());
+            .filter(|digest| *digest == &draft.preview_digest)
+        else {
+            draft.errors.banner = Some("Review the closing figures and confirm again.".into());
+            self.modal = Some(draft);
+            return Ok(());
+        };
 
         let mut payload = Map::new();
         payload.insert("company_id".into(), Value::from(ctx.company));
         payload.insert("request_id".into(), Value::from(draft.request_id.clone()));
         payload.insert("period_year".into(), Value::from(draft.period_year));
         payload.insert("period_month".into(), Value::from(draft.period_month));
-        payload.insert("preview_digest".into(), Value::from(submitted_digest));
+        payload.insert(
+            "preview_digest".into(),
+            Value::from(submitted_digest.clone()),
+        );
         if let Some(note) = params::blank_to_none(Some(&draft.note)) {
             payload.insert("note".into(), Value::from(note));
         }
@@ -600,6 +568,8 @@ impl Closings {
             Err(bilibi_agent_api::Error::InvalidInput(ref map))
                 if map.contains_key("preview_digest") =>
             {
+                (self.period_year, self.period_month) = (draft.period_year, draft.period_month);
+                self.explicit_period = true;
                 self.load(db, ctx).await?;
                 if let Some(fresh) = &self.preview {
                     if !fresh.already_current {

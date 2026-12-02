@@ -4,7 +4,7 @@
 use super::{
     event, grid,
     valuation_shared::{contract_call, next_request_id, ModalErrors},
-    Ctx, Notice, ROWS,
+    Ctx, Notice,
 };
 use crate::{
     agent_valuation::COST_BASIS_CONTRACT, CostEntry, CostEntryFilter, CostEntryKind,
@@ -126,6 +126,7 @@ pub(super) struct Valuation {
     pub(super) valuations: Vec<MaterialValuation>,
     pub(super) detail: Option<MaterialValuationDetail>,
     pub(super) detail_entries: Vec<CostEntry>,
+    pub(super) total_rows: u64,
     pub(super) ledger_entries: Vec<CostEntry>,
     pub(super) modal: Option<CostBasisDraft>,
 }
@@ -198,6 +199,7 @@ impl Valuation {
             valuations: Vec::new(),
             detail: None,
             detail_entries: Vec::new(),
+            total_rows: 0,
             ledger_entries: Vec::new(),
             modal: None,
         };
@@ -241,6 +243,7 @@ impl Valuation {
         self.detail = None;
         self.detail_entries.clear();
         self.ledger_entries.clear();
+        self.total_rows = 0;
 
         if !ctx.can_view(db).await? {
             self.notice
@@ -249,6 +252,8 @@ impl Valuation {
         }
 
         let inv = ctx.inventory();
+        let page = Some((self.list.search.as_str(), self.list.offset() as i64));
+        let limit = self.list.page_size as i64;
         if self.is_ledger_tab() {
             let entry_kind = self
                 .list
@@ -257,22 +262,34 @@ impl Valuation {
                 .and_then(|k| CostEntryKind::parse(k));
             let filter = CostEntryFilter {
                 entry_kind,
-                limit: ROWS,
+                limit: Some(limit),
                 ..CostEntryFilter::default()
             };
-            if let Some(entries) = self.notice.take(
-                inv.list_cost_entries(db, ctx.scope, ctx.company, &filter)
+            let client = db.get().await?;
+            if let Some((entries, total)) = self.notice.take(
+                crate::Inventory::list_entries_on(&**client, ctx.scope, ctx.company, &filter, page)
                     .await,
             )? {
                 self.ledger_entries = entries;
+                self.total_rows = total;
             }
         } else {
             let as_of = self.as_of().map(str::to_owned);
-            if let Some(rows) = self.notice.take(
-                inv.list_material_valuations(db, ctx.scope, ctx.company, as_of.as_deref(), ROWS)
-                    .await,
-            )? {
+            let result = {
+                let client = db.get().await?;
+                crate::Inventory::list_valuations_on(
+                    &**client,
+                    ctx.scope,
+                    ctx.company,
+                    as_of.as_deref(),
+                    limit,
+                    page,
+                )
+                .await
+            };
+            if let Some((rows, total)) = self.notice.take(result)? {
                 self.valuations = rows;
+                self.total_rows = total;
             }
             if let Some(item_id) = self.selected_item_id() {
                 let loaded_detail = inv
@@ -297,6 +314,8 @@ impl Valuation {
                 }
             }
         }
+        self.list
+            .clamp_to_last_page(self.total_rows.div_ceil(self.list.page_size), true);
         Ok(())
     }
 
@@ -332,6 +351,7 @@ impl Valuation {
             "page" => {
                 self.list
                     .put_page(value.get("page").and_then(Value::as_str));
+                self.load(db, ctx).await?;
             }
             "inspect_material" => {
                 if let Some(id) = params::positive_id(value.get("id").and_then(Value::as_str)) {

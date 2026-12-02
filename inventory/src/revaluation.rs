@@ -4,7 +4,7 @@
 use crate::Error;
 use bilibi_database::Change;
 use serde_json::{json, Value};
-use std::{collections::HashSet, time::SystemTime};
+use std::collections::HashSet;
 use tokio_postgres::GenericClient;
 
 /// Acquires company-wide material locks in ascending `id` order — matching
@@ -24,63 +24,41 @@ pub(crate) async fn lock_all_materials(
     Ok(())
 }
 
-/// Checks whether a posting on `items` at `(effective_at, effective_date)`
-/// precedes or ties any existing stock transaction on those items; when it
-/// does, locks all company materials up front so `propagate_open_wacd` can
-/// safely revalue affected downstream entries (including derived transform
-/// outputs) inside the same transaction.
 pub(crate) async fn prepare_posting_locks(
     client: &(impl GenericClient + Sync),
     tenant: i64,
     company: i64,
     items: &[i64],
-    effective_at: SystemTime,
     effective_date: &str,
-    timezone: &str,
+    transform: bool,
 ) -> Result<bool, Error> {
-    if items.is_empty() {
-        return Ok(false);
-    }
-    let has_later: bool = client
-        .query_one(
-            "SELECT EXISTS(
+    let needs_revaluation = transform
+        || client
+            .query_one(
+                "SELECT EXISTS(
                SELECT 1
                FROM factory_inventory_transactions t
                JOIN factory_inventory_transaction_entries se
                  ON se.company_id=t.company_id AND se.transaction_id=t.id AND se.role='stock'
                JOIN factory_inventory_materials m
                  ON m.company_id=se.company_id AND m.id=se.material_id
-               WHERE t.tenant_id=$1 AND t.company_id=$2 AND m.item_id=ANY($6::bigint[])
-                 AND (
-                   (t.effective_at AT TIME ZONE $5)::date > $4::text::date
-                   OR (
-                     (t.effective_at AT TIME ZONE $5)::date = $4::text::date
-                     AND t.effective_at >= $3::timestamptz
-                   )
-                 )
+               WHERE t.tenant_id=$1 AND t.company_id=$2 AND m.item_id=ANY($4::bigint[])
+                 AND t.effective_date >= $3::text::date
              )",
-            &[
-                &tenant,
-                &company,
-                &effective_at,
-                &effective_date,
-                &timezone,
-                &items,
-            ],
-        )
-        .await?
-        .get(0);
-    if has_later {
+                &[&tenant, &company, &effective_date, &items],
+            )
+            .await?
+            .get(0);
+    if needs_revaluation {
         lock_all_materials(client, tenant, company).await?;
     }
-    Ok(has_later)
+    Ok(needs_revaluation)
 }
 
 pub(crate) struct RevaluationScope<'a> {
     pub tenant: i64,
     pub company: i64,
     pub actor: i64,
-    pub timezone: &'a str,
     pub seed_materials: &'a [i64],
     pub evidence: &'a str,
     pub reason: Option<&'a str>,
@@ -102,16 +80,16 @@ pub(crate) async fn propagate_open_wacd(
             "SELECT
                COALESCE(
                  (SELECT (max(period_end) + 1)::text FROM factory_inventory_closings WHERE tenant_id=$1 AND company_id=$2),
-                 (SELECT min((t.effective_at AT TIME ZONE $3)::date)::text
+                 (SELECT min(t.effective_date)::text
                   FROM factory_inventory_transactions t
                   WHERE t.tenant_id=$1 AND t.company_id=$2
                     AND EXISTS(SELECT 1 FROM factory_inventory_transaction_entries e WHERE e.company_id=t.company_id AND e.transaction_id=t.id AND e.role='stock'))
                ) AS p_start,
-               (SELECT max((t.effective_at AT TIME ZONE $3)::date)::text
+               (SELECT max(t.effective_date)::text
                 FROM factory_inventory_transactions t
                 WHERE t.tenant_id=$1 AND t.company_id=$2
                   AND EXISTS(SELECT 1 FROM factory_inventory_transaction_entries e WHERE e.company_id=t.company_id AND e.transaction_id=t.id AND e.role='stock')) AS p_end",
-            &[&ctx.tenant, &ctx.company, &ctx.timezone],
+            &[&ctx.tenant, &ctx.company],
         )
         .await?;
     let (Some(p_start), Some(p_end)): (Option<String>, Option<String>) =
@@ -126,7 +104,7 @@ pub(crate) async fn propagate_open_wacd(
     let affected: HashSet<i64> = sql
         .query(
             "WITH RECURSIVE affected(material_id) AS (
-               SELECT unnest($4::bigint[])
+               SELECT unnest($3::bigint[])
                UNION
                SELECT out_e.material_id
                FROM affected a
@@ -135,20 +113,14 @@ pub(crate) async fn propagate_open_wacd(
                 AND in_e.role='stock' AND in_e.native_quantity < 0
                JOIN factory_inventory_transactions t
                  ON t.company_id=in_e.company_id AND t.id=in_e.transaction_id AND t.kind='transform'
-                AND (t.effective_at AT TIME ZONE $3)::date >= $5::text::date
+                AND t.effective_date >= $4::text::date
                JOIN factory_inventory_transaction_entries out_e
                  ON out_e.company_id=t.company_id AND out_e.transaction_id=t.id
                 AND out_e.role='stock' AND out_e.native_quantity > 0
                 AND out_e.material_id IS NOT NULL
              )
              SELECT material_id FROM affected",
-            &[
-                &ctx.tenant,
-                &ctx.company,
-                &ctx.timezone,
-                &ctx.seed_materials,
-                &p_start,
-            ],
+            &[&ctx.tenant, &ctx.company, &ctx.seed_materials, &p_start],
         )
         .await?
         .iter()
@@ -157,8 +129,8 @@ pub(crate) async fn propagate_open_wacd(
 
     let calculated: Value = sql
         .query_one(
-            "SELECT factory_inventory_calculate_period_wacd($1, $2, $3::text::date, $4::text::date, $5)",
-            &[&ctx.tenant, &ctx.company, &p_start, &p_end, &ctx.timezone],
+            "SELECT factory_inventory_calculate_period_wacd($1, $2, $3::text::date, $4::text::date)",
+            &[&ctx.tenant, &ctx.company, &p_start, &p_end],
         )
         .await?
         .get(0);

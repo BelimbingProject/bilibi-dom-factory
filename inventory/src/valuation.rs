@@ -144,7 +144,6 @@ fn validate_cost_basis(request: &CostBasisRequest) -> Result<CostBasisRequest, E
 
 pub(crate) async fn record_cost_basis_on(
     tx: &mut MutationTransaction<'_>,
-    settings: &Settings,
     scope: &Scope,
     company: i64,
     request: &CostBasisRequest,
@@ -183,22 +182,26 @@ pub(crate) async fn record_cost_basis_on(
         return read_cost_entry(&existing);
     }
 
-    let timezone = settings::company_timezone(tx.sql(), settings, scope, company).await?;
     crate::revaluation::lock_all_materials(tx.sql(), tenant, company).await?;
     let target = tx
         .sql()
         .query_opt(
             "SELECT e.id, e.transaction_id, e.role, e.material_id, e.location_id, e.native_unit_id,
                     e.native_quantity::text AS native_qty, e.native_quantity > 0 AS positive,
-                    t.kind AS tx_kind, (t.effective_at AT TIME ZONE $4)::date::text AS eff_date,
-                    i.currency_code
+                    t.kind AS tx_kind, t.effective_date::text AS eff_date,
+                    i.currency_code,
+                    CASE WHEN t.kind <> 'transform' THEN ARRAY[e.material_id] ELSE ARRAY(
+                      SELECT DISTINCT o.material_id FROM factory_inventory_transaction_entries o
+                      WHERE o.tenant_id=$1 AND o.company_id=$2 AND o.transaction_id=e.transaction_id
+                        AND o.role='stock' AND o.native_quantity > 0
+                    ) END AS seed_materials
              FROM factory_inventory_transaction_entries e
              JOIN factory_inventory_transactions t ON t.company_id=e.company_id AND t.id=e.transaction_id
              JOIN factory_inventory_materials m ON m.company_id=e.company_id AND m.id=e.material_id
              JOIN commerce_inventory_items i ON i.company_id=m.company_id AND i.id=m.item_id
              WHERE e.tenant_id=$1 AND e.company_id=$2 AND e.id=$3
              FOR UPDATE OF m",
-            &[&tenant, &company, &request.transaction_entry_id, &timezone],
+            &[&tenant, &company, &request.transaction_entry_id],
         )
         .await?
         .ok_or(Error::TransactionEntryNotFound)?;
@@ -268,6 +271,7 @@ pub(crate) async fn record_cost_basis_on(
     let delta: String = calc.get("delta");
     let tx_id: i64 = target.get("transaction_id");
     let material_id: i64 = target.get("material_id");
+    let seed_materials: Vec<i64> = target.get("seed_materials");
     let location_id: i64 = target.get("location_id");
     let native_unit_id: i64 = target.get("native_unit_id");
     let currency_code: String = target.get("currency_code");
@@ -313,8 +317,7 @@ pub(crate) async fn record_cost_basis_on(
                             tenant,
                             company,
                             actor,
-                            timezone: &timezone,
-                            seed_materials: &[material_id],
+                            seed_materials: &seed_materials,
                             evidence: &rev_evidence,
                             reason: request.reason.as_deref(),
                         },
@@ -359,83 +362,6 @@ fn read_material_valuation(row: &Row) -> MaterialValuation {
     }
 }
 
-pub(crate) async fn list_valuations(
-    client: &(impl GenericClient + Sync),
-    settings: &Settings,
-    scope: &Scope,
-    company: i64,
-    as_of: Option<&str>,
-    requested_limit: Option<i64>,
-) -> Result<Vec<MaterialValuation>, Error> {
-    let limit = crate::limit(requested_limit)?;
-    access::readable(client, scope, company).await?;
-    let as_of = as_of.map(valid_iso_date).transpose()?;
-    let timezone = settings::company_timezone(client, settings, scope, company).await?;
-    let rows = client
-        .query(
-            "WITH stats AS (
-               SELECT
-                 m.id AS material_id,
-                 m.item_id,
-                 m.company_id,
-                 m.retired_at IS NOT NULL AS retired,
-                 i.sku,
-                 i.title,
-                 i.currency_code,
-                 u.id AS unit_id,
-                 u.code AS unit_code,
-                 u.name AS unit_name,
-                 u.retired_at IS NOT NULL AS unit_retired,
-                 COALESCE((
-                   SELECT sum(e.native_quantity)
-                   FROM factory_inventory_transaction_entries e
-                   JOIN factory_inventory_transactions t ON t.company_id=e.company_id AND t.id=e.transaction_id
-                   WHERE e.tenant_id=$1 AND e.company_id=$2 AND e.material_id=m.id AND e.role='stock'
-                     AND ($3::text IS NULL OR (t.effective_at AT TIME ZONE $4)::date <= $3::text::date)
-                 ), 0) AS qty,
-                 COALESCE((
-                   SELECT sum(c.extended_cost)
-                   FROM factory_inventory_cost_entries c
-                   JOIN factory_inventory_transactions t ON t.company_id=c.company_id AND t.id=c.transaction_id
-                   WHERE c.tenant_id=$1 AND c.company_id=$2 AND c.material_id=m.id
-                     AND ($3::text IS NULL OR (t.effective_at AT TIME ZONE $4)::date <= $3::text::date)
-                 ), 0) AS val,
-                 COALESCE((
-                   SELECT c.unit_cost
-                   FROM factory_inventory_cost_entries c
-                   JOIN factory_inventory_transactions t ON t.company_id=c.company_id AND t.id=c.transaction_id
-                   WHERE c.tenant_id=$1 AND c.company_id=$2 AND c.material_id=m.id
-                     AND ($3::text IS NULL OR (t.effective_at AT TIME ZONE $4)::date <= $3::text::date)
-                   ORDER BY (t.effective_at AT TIME ZONE $4)::date DESC, c.id DESC LIMIT 1
-                 ), 0) AS last_uc,
-                 (
-                   SELECT max((t.effective_at AT TIME ZONE $4)::date)::text
-                   FROM factory_inventory_transaction_entries e
-                   JOIN factory_inventory_transactions t ON t.company_id=e.company_id AND t.id=e.transaction_id
-                   WHERE e.tenant_id=$1 AND e.company_id=$2 AND e.material_id=m.id AND e.role='stock'
-                     AND ($3::text IS NULL OR (t.effective_at AT TIME ZONE $4)::date <= $3::text::date)
-                 ) AS last_effective_date
-               FROM factory_inventory_materials m
-               JOIN commerce_inventory_items i ON i.company_id=m.company_id AND i.id=m.item_id
-               JOIN factory_inventory_units u ON u.company_id=m.company_id AND u.id=m.native_unit_id
-               WHERE m.tenant_id=$1 AND m.company_id=$2
-               ORDER BY i.sku
-               LIMIT $5
-             )
-             SELECT
-               company_id, item_id, sku, title, currency_code, retired,
-               unit_id, unit_code, unit_name, unit_retired,
-               qty::numeric(36,12)::text AS on_hand_quantity,
-               (CASE WHEN qty > 0 THEN round(GREATEST(0::numeric, val) / qty, 12) ELSE last_uc END)::numeric(36,12)::text AS unit_cost,
-               (CASE WHEN qty <= 0 THEN 0::numeric ELSE GREATEST(0::numeric, val) END)::numeric(48,12)::text AS total_value,
-               last_effective_date
-             FROM stats",
-            &[&scope.tenant(), &company, &as_of, &timezone, &limit],
-        )
-        .await?;
-    Ok(rows.iter().map(read_material_valuation).collect())
-}
-
 pub(crate) async fn get_valuation(
     client: &(impl GenericClient + Sync),
     settings: &Settings,
@@ -471,29 +397,29 @@ pub(crate) async fn get_valuation_authorized(
                    FROM factory_inventory_transaction_entries e
                    JOIN factory_inventory_transactions t ON t.company_id=e.company_id AND t.id=e.transaction_id
                    WHERE e.tenant_id=$1 AND e.company_id=$2 AND e.material_id=$3 AND e.role='stock'
-                     AND ($4::text IS NULL OR (t.effective_at AT TIME ZONE $5)::date <= $4::text::date)
+                     AND ($4::text IS NULL OR t.effective_date <= $4::text::date)
                  ), 0) AS qty,
                  COALESCE((
                    SELECT sum(c.extended_cost)
                    FROM factory_inventory_cost_entries c
                    JOIN factory_inventory_transactions t ON t.company_id=c.company_id AND t.id=c.transaction_id
                    WHERE c.tenant_id=$1 AND c.company_id=$2 AND c.material_id=$3
-                     AND ($4::text IS NULL OR (t.effective_at AT TIME ZONE $5)::date <= $4::text::date)
+                     AND ($4::text IS NULL OR t.effective_date <= $4::text::date)
                  ), 0) AS val,
                  COALESCE((
                    SELECT c.unit_cost
                    FROM factory_inventory_cost_entries c
                    JOIN factory_inventory_transactions t ON t.company_id=c.company_id AND t.id=c.transaction_id
                    WHERE c.tenant_id=$1 AND c.company_id=$2 AND c.material_id=$3
-                     AND ($4::text IS NULL OR (t.effective_at AT TIME ZONE $5)::date <= $4::text::date)
-                   ORDER BY (t.effective_at AT TIME ZONE $5)::date DESC, c.id DESC LIMIT 1
+                     AND ($4::text IS NULL OR t.effective_date <= $4::text::date)
+                   ORDER BY t.effective_date DESC, c.id DESC LIMIT 1
                  ), 0) AS last_uc,
                  (
-                   SELECT max((t.effective_at AT TIME ZONE $5)::date)::text
+                   SELECT max(t.effective_date)::text
                    FROM factory_inventory_transaction_entries e
                    JOIN factory_inventory_transactions t ON t.company_id=e.company_id AND t.id=e.transaction_id
                    WHERE e.tenant_id=$1 AND e.company_id=$2 AND e.material_id=$3 AND e.role='stock'
-                     AND ($4::text IS NULL OR (t.effective_at AT TIME ZONE $5)::date <= $4::text::date)
+                     AND ($4::text IS NULL OR t.effective_date <= $4::text::date)
                  ) AS last_effective_date
                FROM factory_inventory_materials m
                JOIN commerce_inventory_items i ON i.company_id=m.company_id AND i.id=m.item_id
@@ -508,7 +434,7 @@ pub(crate) async fn get_valuation_authorized(
                (CASE WHEN qty <= 0 THEN 0::numeric ELSE GREATEST(0::numeric, val) END)::numeric(48,12)::text AS total_value,
                last_effective_date
              FROM stats",
-            &[&scope.tenant(), &company, &material_id, &as_of, &timezone],
+            &[&scope.tenant(), &company, &material_id, &as_of],
         )
         .await?;
     let summary = read_material_valuation(&row);
@@ -522,31 +448,26 @@ pub(crate) async fn get_valuation_authorized(
                    FROM factory_inventory_transaction_entries e
                    JOIN factory_inventory_transactions t ON t.company_id=e.company_id AND t.id=e.transaction_id
                    WHERE e.tenant_id=$1 AND e.company_id=$2 AND e.material_id=$3 AND e.location_id=l.id AND e.role='stock'
-                     AND ($4::text IS NULL OR (t.effective_at AT TIME ZONE $5)::date <= $4::text::date)
+                     AND ($4::text IS NULL OR t.effective_date <= $4::text::date)
                  ), 0) AS qty
                FROM factory_inventory_locations l
                WHERE l.tenant_id=$1 AND l.company_id=$2
              ), stocked AS (
                SELECT
                  id, code, name, qty,
-                 row_number() OVER (ORDER BY code, id) AS rn,
-                 count(*) OVER () AS cnt,
+                 sum(qty) OVER (ORDER BY code, id) AS cumulative_qty,
                  sum(qty) OVER () AS tot_qty
                FROM loc_qty
                WHERE qty > 0
              ), shares AS (
                SELECT
-                 id, code, name, qty, rn, cnt,
-                 $6::text::numeric AS pool_val,
-                 round($6::text::numeric * qty / tot_qty, 12) AS prelim
+                 id, code, name, qty,
+                 round($5::text::numeric * cumulative_qty / tot_qty, 12) AS cumulative
                FROM stocked
              ), valued AS (
                SELECT
                  id, code, name, qty,
-                 CASE
-                   WHEN rn = cnt THEN GREATEST(0::numeric, pool_val - COALESCE(sum(prelim) OVER (ORDER BY rn ROWS BETWEEN UNBOUNDED PRECEDING AND 1 PRECEDING), 0))
-                   ELSE prelim
-                 END AS val
+                 cumulative - lag(cumulative, 1, 0::numeric) OVER (ORDER BY code, id) AS val
                FROM shares
              )
              SELECT
@@ -560,7 +481,6 @@ pub(crate) async fn get_valuation_authorized(
                 &company,
                 &material_id,
                 &as_of,
-                &timezone,
                 &summary.total_value,
             ],
         )
@@ -586,57 +506,170 @@ pub(crate) async fn get_valuation_authorized(
     })
 }
 
-pub(crate) async fn list_entries(
-    client: &(impl GenericClient + Sync),
-    scope: &Scope,
-    company: i64,
-    filter: &CostEntryFilter,
-) -> Result<Vec<CostEntry>, Error> {
-    let limit = crate::limit(filter.limit)?;
-    access::readable(client, scope, company).await?;
-    let from = filter
-        .from_date
-        .as_deref()
-        .map(valid_iso_date)
-        .transpose()?;
-    let to = filter.to_date.as_deref().map(valid_iso_date).transpose()?;
-    if let (Some(f), Some(t)) = (&from, &to) {
-        if f > t {
-            return Err(invalid("from_date", "cannot be later than to_date"));
-        }
-    }
-    let kind = filter.entry_kind.map(CostEntryKind::name);
-    let rows = client
-        .query(
-            &format!(
-                "SELECT {COST_ENTRY_COLUMNS} FROM {COST_ENTRY_FROM}
-                 WHERE c.tenant_id=$1 AND c.company_id=$2
-                   AND ($3::bigint IS NULL OR m.item_id=$3)
-                   AND ($4::bigint IS NULL OR c.transaction_id=$4)
-                   AND ($5::bigint IS NULL OR c.closing_id=$5)
-                   AND ($6::text IS NULL OR c.entry_kind=$6)
-                   AND ($7::text IS NULL OR c.effective_date >= $7::text::date)
-                   AND ($8::text IS NULL OR c.effective_date <= $8::text::date)
-                 ORDER BY c.id DESC
-                 LIMIT $9"
-            ),
-            &[
-                &scope.tenant(),
-                &company,
-                &filter.item_id,
-                &filter.transaction_id,
-                &filter.closing_id,
-                &kind,
-                &from,
-                &to,
-                &limit,
-            ],
-        )
-        .await?;
-    rows.iter().map(read_cost_entry).collect()
-}
-
 impl Inventory {
+    pub(crate) async fn list_entries_on(
+        client: &(impl GenericClient + Sync),
+        scope: &Scope,
+        company: i64,
+        filter: &CostEntryFilter,
+        page: Option<(&str, i64)>,
+    ) -> Result<(Vec<CostEntry>, u64), Error> {
+        let limit = crate::limit(filter.limit)?;
+        access::readable(client, scope, company).await?;
+        let from = filter
+            .from_date
+            .as_deref()
+            .map(valid_iso_date)
+            .transpose()?;
+        let to = filter.to_date.as_deref().map(valid_iso_date).transpose()?;
+        if let (Some(f), Some(t)) = (&from, &to) {
+            if f > t {
+                return Err(invalid("from_date", "cannot be later than to_date"));
+            }
+        }
+        let kind = filter.entry_kind.map(CostEntryKind::name);
+        let (search, offset) = page.unwrap_or(("", 0));
+        let search = search.trim().to_lowercase();
+        let tenant = scope.tenant();
+        let predicate = "WHERE c.tenant_id=$1 AND c.company_id=$2
+                       AND ($3::bigint IS NULL OR m.item_id=$3)
+                       AND ($4::bigint IS NULL OR c.transaction_id=$4)
+                       AND ($5::bigint IS NULL OR c.closing_id=$5)
+                       AND ($6::text IS NULL OR c.entry_kind=$6)
+                       AND ($7::text IS NULL OR c.effective_date >= $7::text::date)
+                       AND ($8::text IS NULL OR c.effective_date <= $8::text::date)
+                       AND ($9 = '' OR strpos(lower(i.sku), $9) > 0 OR strpos(lower(i.title), $9) > 0
+                         OR strpos(lower(l.code), $9) > 0 OR strpos(lower(c.evidence), $9) > 0)";
+        let args: [&(dyn tokio_postgres::types::ToSql + Sync); 9] = [
+            &tenant,
+            &company,
+            &filter.item_id,
+            &filter.transaction_id,
+            &filter.closing_id,
+            &kind,
+            &from,
+            &to,
+            &search,
+        ];
+        let total: i64 = if page.is_some() {
+            client
+                .query_one(
+                    &format!("SELECT count(*) FROM {COST_ENTRY_FROM} {predicate}"),
+                    &args,
+                )
+                .await?
+                .get(0)
+        } else {
+            0
+        };
+        let offset = offset.min(total.saturating_sub(1).max(0) / limit * limit);
+        let rows = client
+            .query(
+                &format!("SELECT {COST_ENTRY_COLUMNS} FROM {COST_ENTRY_FROM} {predicate} ORDER BY c.id DESC LIMIT $10 OFFSET $11"),
+                &[&args[..], &[&limit, &offset]].concat(),
+            )
+            .await?;
+        Ok((
+            rows.iter().map(read_cost_entry).collect::<Result<_, _>>()?,
+            total as u64,
+        ))
+    }
+
+    pub(crate) async fn list_valuations_on(
+        client: &(impl GenericClient + Sync),
+        scope: &Scope,
+        company: i64,
+        as_of: Option<&str>,
+        limit: i64,
+        page: Option<(&str, i64)>,
+    ) -> Result<(Vec<MaterialValuation>, u64), Error> {
+        access::readable(client, scope, company).await?;
+        let as_of = as_of.map(valid_iso_date).transpose()?;
+        let (search, offset) = page.unwrap_or(("", 0));
+        let search = search.trim().to_lowercase();
+        let predicate = "FROM factory_inventory_materials m
+            JOIN commerce_inventory_items i ON i.company_id=m.company_id AND i.id=m.item_id
+            JOIN factory_inventory_units u ON u.company_id=m.company_id AND u.id=m.native_unit_id
+            WHERE m.tenant_id=$1 AND m.company_id=$2
+              AND ($3 = '' OR strpos(lower(i.sku), $3) > 0 OR strpos(lower(i.title), $3) > 0)";
+        let tenant = scope.tenant();
+        let total: i64 = if page.is_some() {
+            client
+                .query_one(
+                    &format!("SELECT count(*) {predicate}"),
+                    &[&tenant, &company, &search],
+                )
+                .await?
+                .get(0)
+        } else {
+            0
+        };
+        let offset = offset.min(total.saturating_sub(1).max(0) / limit * limit);
+        let rows = client
+            .query(
+                &format!("WITH stats AS (
+                   SELECT
+                     m.id AS material_id,
+                     m.item_id,
+                     m.company_id,
+                     m.retired_at IS NOT NULL AS retired,
+                     i.sku,
+                     i.title,
+                     i.currency_code,
+                     u.id AS unit_id,
+                     u.code AS unit_code,
+                     u.name AS unit_name,
+                     u.retired_at IS NOT NULL AS unit_retired,
+                     COALESCE((
+                       SELECT sum(e.native_quantity)
+                       FROM factory_inventory_transaction_entries e
+                       JOIN factory_inventory_transactions t ON t.company_id=e.company_id AND t.id=e.transaction_id
+                       WHERE e.tenant_id=$1 AND e.company_id=$2 AND e.material_id=m.id AND e.role='stock'
+                         AND ($4::text IS NULL OR t.effective_date <= $4::text::date)
+                     ), 0) AS qty,
+                     COALESCE((
+                       SELECT sum(c.extended_cost)
+                       FROM factory_inventory_cost_entries c
+                       JOIN factory_inventory_transactions t ON t.company_id=c.company_id AND t.id=c.transaction_id
+                       WHERE c.tenant_id=$1 AND c.company_id=$2 AND c.material_id=m.id
+                         AND ($4::text IS NULL OR t.effective_date <= $4::text::date)
+                     ), 0) AS val,
+                     COALESCE((
+                       SELECT c.unit_cost
+                       FROM factory_inventory_cost_entries c
+                       JOIN factory_inventory_transactions t ON t.company_id=c.company_id AND t.id=c.transaction_id
+                       WHERE c.tenant_id=$1 AND c.company_id=$2 AND c.material_id=m.id
+                         AND ($4::text IS NULL OR t.effective_date <= $4::text::date)
+                       ORDER BY t.effective_date DESC, c.id DESC LIMIT 1
+                     ), 0) AS last_uc,
+                     (
+                       SELECT max(t.effective_date)::text
+                       FROM factory_inventory_transaction_entries e
+                       JOIN factory_inventory_transactions t ON t.company_id=e.company_id AND t.id=e.transaction_id
+                       WHERE e.tenant_id=$1 AND e.company_id=$2 AND e.material_id=m.id AND e.role='stock'
+                         AND ($4::text IS NULL OR t.effective_date <= $4::text::date)
+                     ) AS last_effective_date
+                   {predicate}
+                   ORDER BY i.sku, m.id
+                   LIMIT $5 OFFSET $6
+                 )
+                 SELECT
+                   company_id, item_id, sku, title, currency_code, retired,
+                   unit_id, unit_code, unit_name, unit_retired,
+                   qty::numeric(36,12)::text AS on_hand_quantity,
+                   (CASE WHEN qty > 0 THEN round(GREATEST(0::numeric, val) / qty, 12) ELSE last_uc END)::numeric(36,12)::text AS unit_cost,
+                   (CASE WHEN qty <= 0 THEN 0::numeric ELSE GREATEST(0::numeric, val) END)::numeric(48,12)::text AS total_value,
+                   last_effective_date
+                 FROM stats ORDER BY sku, material_id"),
+                &[&tenant, &company, &search, &as_of, &limit, &offset],
+            )
+            .await?;
+        Ok((
+            rows.iter().map(read_material_valuation).collect(),
+            total as u64,
+        ))
+    }
+
     /// Lists stocked materials with their WACD unit cost and on-hand valuation,
     /// optionally as of a calendar date (`YYYY-MM-DD`) in the company timezone.
     pub async fn list_material_valuations(
@@ -660,7 +693,11 @@ impl Inventory {
         as_of: Option<&str>,
         limit: Option<i64>,
     ) -> Result<Vec<MaterialValuation>, Error> {
-        list_valuations(client, &self.settings, scope, company_id, as_of, limit).await
+        Ok(
+            Self::list_valuations_on(client, scope, company_id, as_of, crate::limit(limit)?, None)
+                .await?
+                .0,
+        )
     }
 
     /// Reads one material's company-wide WACD valuation and its per-location
@@ -710,7 +747,11 @@ impl Inventory {
         company_id: i64,
         filter: &CostEntryFilter,
     ) -> Result<Vec<CostEntry>, Error> {
-        list_entries(client, scope, company_id, filter).await
+        Ok(
+            Self::list_entries_on(client, scope, company_id, filter, None)
+                .await?
+                .0,
+        )
     }
 
     /// Settles or revises the inflow cost basis of a receipt, production
@@ -753,6 +794,6 @@ impl Inventory {
         company_id: i64,
         request: &CostBasisRequest,
     ) -> Result<CostEntry, Error> {
-        record_cost_basis_on(tx, &self.settings, scope, company_id, request).await
+        record_cost_basis_on(tx, scope, company_id, request).await
     }
 }

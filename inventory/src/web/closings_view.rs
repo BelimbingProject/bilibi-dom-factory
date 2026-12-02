@@ -18,10 +18,10 @@ use crate::{ClosingPreviewLine, CurrencyClosingTotal, PeriodClosing};
 use bilibi_database::{Db, Result};
 use bilibi_datetime::DisplayContext;
 use bilibi_ui::{
-    choices, status_badge, Alert, BackLink, BadgeKind, Button, ButtonVariant, Card, Cell,
-    EmptyState, Fact, Facts, Field, FlashGroup, FlexRow, FlexTable, Form, Header, Html, IconButton,
-    InputKind, Modal, ModalWidth, PageVariant, Pagination, SectionHeading, StatItem, StatKind,
-    StatStrip, StatusKind, TableEmpty,
+    choices, list_state::PageCounts, status_badge, Alert, BackLink, BadgeKind, Button,
+    ButtonVariant, Card, Cell, EmptyState, Fact, Facts, Field, FlashGroup, FlexRow, FlexTable,
+    Form, Header, Html, IconButton, InputKind, Modal, ModalWidth, PageVariant, Pagination,
+    SectionHeading, StatItem, StatKind, StatStrip, StatusKind, TableEmpty,
 };
 use std::collections::BTreeSet;
 
@@ -344,17 +344,16 @@ impl Closings {
         let mut out = render(SectionHeading {
             id: "closing-runs-heading",
             title: "Closing runs",
-            count: Some(self.runs.len()),
+            count: Some(self.total_runs as usize),
             class: "mt-8",
             ..SectionHeading::default()
         })?;
 
-        let all_runs = self.runs.clone();
-        let page = self.list.paginate(&all_runs);
-        let _ = self.runs_columns.load(page.entries, |r| r.id.to_string());
+        let counts = PageCounts::new(self.list.page, self.list.page_size, self.total_runs);
+        let _ = self.runs_columns.load(&self.runs, |r| r.id.to_string());
 
-        let rows = page
-            .entries
+        let rows = self
+            .runs
             .iter()
             .map(|r| {
                 let status = if r.superseded_by_closing_id.is_some() {
@@ -396,7 +395,7 @@ impl Closings {
         flex.caption = "Recorded monthly closing runs";
         flex.framed = false;
         flex.actions = true;
-        if page.entries.is_empty() {
+        if self.runs.is_empty() {
             flex.empty = Some(TableEmpty::State(EmptyState::missing(
                 "No closing runs recorded",
                 "Review a completed month above and close the period to record an immutable valuation snapshot.",
@@ -404,11 +403,10 @@ impl Closings {
         }
 
         let mut card_body = render(flex)?;
-        card_body.push(&render(Pagination::new(
-            "closing-runs-pagination",
-            page.counts,
-            &PAGE_SIZES,
-        ))?);
+        card_body.push(&render(Pagination {
+            filters_event: "runs_page_size",
+            ..Pagination::new("closing-runs-pagination", counts, &PAGE_SIZES)
+        })?);
         out.push(&render(Card {
             id: "closing-runs-card",
             inner_class: "p-0",

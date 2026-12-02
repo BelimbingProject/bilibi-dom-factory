@@ -79,6 +79,7 @@ pub(crate) fn refuse(error: Error) -> Refusal {
         Error::TransactionEntryNotFound | Error::InvalidCostBasisTarget => {
             bilibi_agent_api::invalid("transaction_entry_id", text)
         }
+        Error::ClosingPreviewChanged => bilibi_agent_api::invalid("preview_digest", text),
         Error::ClosingNotFound => bilibi_agent_api::invalid("closing_id", text),
         Error::PeriodClosed(_) => bilibi_agent_api::invalid("effective_at", text),
         Error::PriorPeriodOpen(_)

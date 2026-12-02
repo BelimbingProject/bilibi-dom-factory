@@ -23,6 +23,7 @@ pub(crate) struct PlannedCost {
     pub native_quantity: String,
     pub unit_cost: String,
     pub extended_cost: String,
+    pub explicit_extended_cost: Option<String>,
 }
 
 /// Stock entry input passed from `ledger::post` to [`plan_posting_costs`].
@@ -45,7 +46,6 @@ pub(crate) struct PostingCostInput<'a> {
     pub materials_map: &'a BTreeMap<i64, (i64, Material)>,
     pub effective_at: SystemTime,
     pub effective_date: &'a str,
-    pub timezone: &'a str,
 }
 
 pub(crate) struct PostingCostWrite<'a> {
@@ -54,8 +54,7 @@ pub(crate) struct PostingCostWrite<'a> {
     pub transaction_id: i64,
     pub actor: i64,
     pub effective_date: &'a str,
-    pub timezone: &'a str,
-    pub backdated: bool,
+    pub needs_revaluation: bool,
     pub evidence: &'a str,
     pub reason: Option<&'a str>,
 }
@@ -91,7 +90,6 @@ async fn material_pool(
     material_id: i64,
     effective_date: &str,
     effective_at: SystemTime,
-    timezone: &str,
 ) -> Result<(String, String, String), Error> {
     let row = client
         .query_one(
@@ -103,9 +101,9 @@ async fn material_pool(
                    JOIN factory_inventory_transactions t ON t.company_id=e.company_id AND t.id=e.transaction_id
                    WHERE e.tenant_id=$1 AND e.company_id=$2 AND e.material_id=$3 AND e.role='stock'
                      AND (
-                       (t.effective_at AT TIME ZONE $6)::date < $4::text::date
+                       t.effective_date < $4::text::date
                        OR (
-                         (t.effective_at AT TIME ZONE $6)::date = $4::text::date
+                         t.effective_date = $4::text::date
                          AND (t.kind IN ('receipt', 'output') OR t.effective_at <= $5::timestamptz)
                        )
                      )
@@ -116,9 +114,9 @@ async fn material_pool(
                    JOIN factory_inventory_transactions t ON t.company_id=c.company_id AND t.id=c.transaction_id
                    WHERE c.tenant_id=$1 AND c.company_id=$2 AND c.material_id=$3
                      AND (
-                       (t.effective_at AT TIME ZONE $6)::date < $4::text::date
+                       t.effective_date < $4::text::date
                        OR (
-                         (t.effective_at AT TIME ZONE $6)::date = $4::text::date
+                         t.effective_date = $4::text::date
                          AND (t.kind IN ('receipt', 'output') OR t.effective_at <= $5::timestamptz)
                        )
                      )
@@ -129,13 +127,13 @@ async fn material_pool(
                    JOIN factory_inventory_transactions t ON t.company_id=c.company_id AND t.id=c.transaction_id
                    WHERE c.tenant_id=$1 AND c.company_id=$2 AND c.material_id=$3
                      AND (
-                       (t.effective_at AT TIME ZONE $6)::date < $4::text::date
+                       t.effective_date < $4::text::date
                        OR (
-                         (t.effective_at AT TIME ZONE $6)::date = $4::text::date
+                         t.effective_date = $4::text::date
                          AND (t.kind IN ('receipt', 'output') OR t.effective_at <= $5::timestamptz)
                        )
                      )
-                   ORDER BY (t.effective_at AT TIME ZONE $6)::date DESC, c.id DESC
+                   ORDER BY t.effective_date DESC, c.id DESC
                    LIMIT 1
                  ), 0) AS last_uc_date,
                  COALESCE((
@@ -161,7 +159,6 @@ async fn material_pool(
                 &material_id,
                 &effective_date,
                 &effective_at,
-                &timezone,
             ],
         )
         .await?;
@@ -260,7 +257,6 @@ pub(crate) async fn plan_posting_costs(
             material_id,
             input.effective_date,
             input.effective_at,
-            input.timezone,
         )
         .await?;
         pools.insert(material_id, pool);
@@ -287,6 +283,7 @@ pub(crate) async fn plan_posting_costs(
                     native_quantity: entry.native_quantity.to_owned(),
                     unit_cost: uc,
                     extended_cost: ec,
+                    explicit_extended_cost: None,
                 });
             }
         }
@@ -316,6 +313,7 @@ pub(crate) async fn plan_posting_costs(
                     native_quantity: entry.native_quantity.to_owned(),
                     unit_cost: uc,
                     extended_cost: ec,
+                    explicit_extended_cost: None,
                 });
             }
         }
@@ -333,6 +331,7 @@ pub(crate) async fn plan_posting_costs(
                     native_quantity: entry.native_quantity.to_owned(),
                     unit_cost: uc,
                     extended_cost: ec,
+                    explicit_extended_cost: None,
                 });
             }
         }
@@ -395,6 +394,7 @@ async fn plan_transform_costs(
             native_quantity: entry.native_quantity.to_owned(),
             unit_cost: uc,
             extended_cost: ec,
+            explicit_extended_cost: None,
         });
     }
 
@@ -427,6 +427,7 @@ async fn plan_transform_costs(
                 native_quantity: entry.native_quantity.to_owned(),
                 unit_cost: uc,
                 extended_cost: ec,
+                explicit_extended_cost: None,
             });
         } else if single_input_currency && input_currency.as_deref() == Some(cur.as_str()) {
             derived_indices.push(idx);
@@ -441,6 +442,7 @@ async fn plan_transform_costs(
                 native_quantity: entry.native_quantity.to_owned(),
                 unit_cost: "0.000000000000".into(),
                 extended_cost: "0.000000000000".into(),
+                explicit_extended_cost: None,
             });
         }
     }
@@ -467,18 +469,13 @@ async fn plan_transform_costs(
                    SELECT
                      n.idx,
                      n.qty,
-                     round(a.pool * n.qty / a.tot_q, 12) AS prelim,
-                     a.pool,
-                     count(*) OVER () AS cnt
+                     round(a.pool * sum(n.qty) OVER (ORDER BY n.idx) / a.tot_q, 12) AS cumulative
                    FROM numbered n CROSS JOIN absorbed a
                  ), final AS (
                    SELECT
                      idx,
                      qty,
-                     CASE
-                       WHEN idx = cnt THEN GREATEST(0::numeric, pool - COALESCE(sum(prelim) OVER (ORDER BY idx ROWS BETWEEN UNBOUNDED PRECEDING AND 1 PRECEDING), 0))
-                       ELSE prelim
-                     END AS ext
+                     cumulative - lag(cumulative, 1, 0::numeric) OVER (ORDER BY idx) AS ext
                    FROM shares
                  )
                  SELECT round(ext / qty, 12)::numeric(36,12)::text, ext::numeric(48,12)::text
@@ -498,6 +495,7 @@ async fn plan_transform_costs(
                 native_quantity: entry.native_quantity.to_owned(),
                 unit_cost: row.get(0),
                 extended_cost: row.get(1),
+                explicit_extended_cost: None,
             });
         }
     }
@@ -631,7 +629,8 @@ async fn plan_correction_costs(
                        ext::numeric(48,12)::text,
                        next_q::numeric(36,12)::text,
                        next_v::numeric(48,12)::text,
-                       (CASE WHEN next_q > 0 THEN round(next_v / next_q, 12) ELSE $5::text::numeric END)::numeric(36,12)::text
+                       (CASE WHEN next_q > 0 THEN round(next_v / next_q, 12) ELSE $5::text::numeric END)::numeric(36,12)::text,
+                       (SELECT raw_ext::numeric(48,12)::text FROM d)
                      FROM next_pool",
                     &[
                         &pool.0,
@@ -655,6 +654,7 @@ async fn plan_correction_costs(
                 native_quantity: entry.native_quantity.to_owned(),
                 unit_cost: base_uc,
                 extended_cost: row.get(0),
+                explicit_extended_cost: (source == CostSource::Explicit).then(|| row.get(4)),
             });
         } else {
             let pool = pools.get_mut(&entry.material_id).expect("material pool");
@@ -712,6 +712,7 @@ async fn plan_correction_costs(
                 native_quantity: entry.native_quantity.to_owned(),
                 unit_cost: uc,
                 extended_cost: ec,
+                explicit_extended_cost: None,
             });
         }
     }
@@ -732,7 +733,7 @@ pub(crate) async fn insert_posting_costs(
         let entry_id = entry_ids[cost.entry_position];
         let row = sql
             .query_one(
-                "INSERT INTO factory_inventory_cost_entries(tenant_id,company_id,transaction_id,transaction_entry_id,closing_id,material_id,location_id,native_unit_id,currency_code,entry_kind,cost_source,effective_date,native_quantity,unit_cost,extended_cost,request_id,request_fingerprint,actor_type,actor_id,evidence,reason,recorded_at) VALUES($1,$2,$3,$4,NULL,$5,$6,$7,$8,'posting',$9,$10::text::date,$11::text::numeric,$12::text::numeric,$13::text::numeric,NULL,NULL,'user',$14,$15,$16,clock_timestamp()) RETURNING id,to_jsonb(factory_inventory_cost_entries) AS saved",
+                "INSERT INTO factory_inventory_cost_entries(tenant_id,company_id,transaction_id,transaction_entry_id,closing_id,material_id,location_id,native_unit_id,currency_code,entry_kind,cost_source,effective_date,native_quantity,unit_cost,extended_cost,explicit_extended_cost,request_id,request_fingerprint,actor_type,actor_id,evidence,reason,recorded_at) VALUES($1,$2,$3,$4,NULL,$5,$6,$7,$8,'posting',$9,$10::text::date,$11::text::numeric,$12::text::numeric,$13::text::numeric,$14::text::numeric,NULL,NULL,'user',$15,$16,$17,clock_timestamp()) RETURNING id,to_jsonb(factory_inventory_cost_entries) AS saved",
                 &[
                     &meta.tenant,
                     &meta.company,
@@ -747,6 +748,7 @@ pub(crate) async fn insert_posting_costs(
                     &cost.native_quantity,
                     &cost.unit_cost,
                     &cost.extended_cost,
+                    &cost.explicit_extended_cost,
                     &meta.actor,
                     &meta.evidence,
                     &meta.reason,
@@ -760,21 +762,17 @@ pub(crate) async fn insert_posting_costs(
             new: row.get("saved"),
         });
     }
-    if meta.backdated {
+    if meta.needs_revaluation {
         let mut seed_materials: Vec<i64> = planned_costs.iter().map(|c| c.material_id).collect();
         seed_materials.sort_unstable();
         seed_materials.dedup();
-        let rev_evidence = format!(
-            "Backdated WACD revaluation from transaction #{}",
-            meta.transaction_id
-        );
+        let rev_evidence = format!("WACD revaluation from transaction #{}", meta.transaction_id);
         crate::revaluation::propagate_open_wacd(
             sql,
             &crate::revaluation::RevaluationScope {
                 tenant: meta.tenant,
                 company: meta.company,
                 actor: meta.actor,
-                timezone: meta.timezone,
                 seed_materials: &seed_materials,
                 evidence: &rev_evidence,
                 reason: meta.reason,

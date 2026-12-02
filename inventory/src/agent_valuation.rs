@@ -213,27 +213,6 @@ fn closing_preview_json(p: &ClosingPreview) -> Value {
     })
 }
 
-fn refuse_closing(error: crate::Error) -> Refusal {
-    match error {
-        crate::Error::ClosingPreviewChanged(fresh) => {
-            Refusal::InvalidInput(std::collections::BTreeMap::from([
-                (
-                    "preview_digest".into(),
-                    vec![format!(
-                        "closing figures for {} changed since review (new preview_digest: {}); review the fresh preview before confirming",
-                        fresh.period, fresh.preview_digest
-                    )],
-                ),
-                (
-                    "fresh_preview".into(),
-                    vec![closing_preview_json(&fresh).to_string()],
-                ),
-            ]))
-        }
-        other => refuse(other),
-    }
-}
-
 fn closing_summary_json(s: &PeriodClosingSummary) -> Value {
     json!({
         "id": s.id,
@@ -408,7 +387,10 @@ fn parse_close_period(input: &Value) -> Outcome<ClosePeriodRequest> {
         request_id: text_field(input, "request_id"),
         period_year: i32_field(input, "period_year")?,
         period_month: i32_field(input, "period_month")?,
-        preview_digest: text_field(input, "preview_digest"),
+        preview_digest: input["preview_digest"]
+            .as_str()
+            .unwrap_or_default()
+            .to_owned(),
         note: optional_text_field(input, "note"),
     })
 }
@@ -509,7 +491,7 @@ impl WriteHandler for ValuationWrite {
                     let closed = inv
                         .close_period_on(tx, scope, company, &request)
                         .await
-                        .map_err(refuse_closing)?;
+                        .map_err(refuse)?;
                     json!({
                         "summary": format!(
                             "Record period closing {} run {} ({} material line(s), {} adjustment(s))",
@@ -556,7 +538,7 @@ impl WriteHandler for ValuationWrite {
                 Self::ClosingRecord => closing_json(
                     &inv.close_period_on(tx, scope, company, &parse_close_period(input)?)
                         .await
-                        .map_err(refuse_closing)?,
+                        .map_err(refuse)?,
                 ),
             };
             Ok(Output::Data(Data::from(value)))
@@ -647,7 +629,7 @@ fn closing_record_schema() -> Value {
             "request_id": {"type": "string", "maxLength": 255, "description": "Unique in the company; identical retries return the original closing run."},
             "period_year": {"type": "integer", "minimum": 1970, "maximum": 9999},
             "period_month": {"type": "integer", "minimum": 1, "maximum": 12},
-            "preview_digest": {"type": "string", "maxLength": 128, "description": "SHA-256 preview_digest from factory.inventory.closing.preview covering the reviewed figures; commit recomputes under material locks and rejects with fresh_preview if anything changed."},
+            "preview_digest": {"type": "string", "maxLength": 64, "description": "Exact 64-character lowercase SHA-256 digest from factory.inventory.closing.preview. If figures change before commit, request a new preview."},
             "note": {"type": "string", "maxLength": 10000, "nullable": true, "description": "Closing note; required when recalculating an already closed period."},
         }),
     )

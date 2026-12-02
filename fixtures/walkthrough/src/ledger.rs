@@ -436,7 +436,7 @@ pub(super) async fn run(
     show("audit-failure transaction count: 0",client.query_one("SELECT count(*) FROM factory_inventory_transactions WHERE request_id='audit-failure'", &[]).await?.get::<_,i64>(0));
 
     println!("== ledger database backstops");
-    refused("zero overall but unbalanced per unit",client.execute("WITH t AS (INSERT INTO factory_inventory_transactions(tenant_id,company_id,kind,request_id,request_fingerprint,actor_type,actor_id,evidence,effective_at,recorded_at) VALUES(1,1,'transform','per-unit','x','user',1,'proof',now(),now()) RETURNING id) INSERT INTO factory_inventory_transaction_entries(tenant_id,company_id,transaction_id,role,native_quantity,native_unit_id,evidence,reconciliation_basis) SELECT 1,1,t.id,'variance',v.quantity,v.unit,'proof','proof' FROM t CROSS JOIN (VALUES($1::bigint,1),($2::bigint,-1)) AS v(unit,quantity)",&[&unit.id,&alternate.id]).await);
+    refused("zero overall but unbalanced per unit",client.execute("WITH t AS (INSERT INTO factory_inventory_transactions(tenant_id,company_id,kind,request_id,request_fingerprint,actor_type,actor_id,evidence,effective_at,effective_date,recorded_at) VALUES(1,1,'transform','per-unit','x','user',1,'proof',now(),(now() AT TIME ZONE 'UTC')::date,now()) RETURNING id) INSERT INTO factory_inventory_transaction_entries(tenant_id,company_id,transaction_id,role,native_quantity,native_unit_id,evidence,reconciliation_basis) SELECT 1,1,t.id,'variance',v.quantity,v.unit,'proof','proof' FROM t CROSS JOIN (VALUES($1::bigint,1),($2::bigint,-1)) AS v(unit,quantity)",&[&unit.id,&alternate.id]).await);
     for sql in [
         "UPDATE factory_inventory_transactions SET evidence='changed'",
         "DELETE FROM factory_inventory_transactions",
@@ -444,7 +444,7 @@ pub(super) async fn run(
         "DELETE FROM factory_inventory_transaction_entries",
         "TRUNCATE factory_inventory_transaction_entries",
         "TRUNCATE factory_inventory_transactions,factory_inventory_transaction_entries,factory_inventory_identities,factory_inventory_genealogy_links",
-        "INSERT INTO factory_inventory_transactions(tenant_id,company_id,kind,request_id,request_fingerprint,actor_type,actor_id,evidence,effective_at,recorded_at) VALUES(1,1,'receipt','empty','x','user',1,'proof',now(),now())",
+        "INSERT INTO factory_inventory_transactions(tenant_id,company_id,kind,request_id,request_fingerprint,actor_type,actor_id,evidence,effective_at,effective_date,recorded_at) VALUES(1,1,'receipt','empty','x','user',1,'proof',now(),(now() AT TIME ZONE 'UTC')::date,now())",
         "INSERT INTO factory_inventory_transaction_entries(tenant_id,company_id,transaction_id,role,material_id,location_id,native_quantity,native_unit_id,recorded_quantity,recorded_unit_id,observation) SELECT tenant_id,company_id,transaction_id,role,material_id,location_id,1,native_unit_id,1,recorded_unit_id,observation FROM factory_inventory_transaction_entries WHERE role='stock' LIMIT 1",
         "INSERT INTO factory_inventory_transaction_entries(tenant_id,company_id,transaction_id,role,material_id,location_id,native_quantity,native_unit_id,recorded_quantity,recorded_unit_id,observation) SELECT tenant_id,2,transaction_id,role,material_id,location_id,1,native_unit_id,1,recorded_unit_id,observation FROM factory_inventory_transaction_entries WHERE role='stock' LIMIT 1",
     ] { refused(sql,client.execute(sql,&[]).await); }

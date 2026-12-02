@@ -81,8 +81,8 @@ pub enum Error {
     PriorPeriodNeedsRecalculation(String),
     #[error("Inventory period {0} is already closed and current")]
     PeriodAlreadyClosed(String),
-    #[error("Closing preview for {} changed since review (new digest {})", .0.period, .0.preview_digest)]
-    ClosingPreviewChanged(Box<crate::ClosingPreview>),
+    #[error("Closing figures changed since review. Review the updated preview before confirming.")]
+    ClosingPreviewChanged,
     #[error("Inventory period {0} has not ended yet")]
     FuturePeriod(String),
     #[error("Period closing not found")]

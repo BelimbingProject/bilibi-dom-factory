@@ -90,7 +90,8 @@ pub(crate) async fn list(
     period_year: Option<i32>,
     period_month: Option<i32>,
     requested_limit: Option<i64>,
-) -> Result<Vec<PeriodClosingSummary>, Error> {
+    page_offset: Option<i64>,
+) -> Result<(Vec<PeriodClosingSummary>, u64), Error> {
     let limit = crate::limit(requested_limit)?;
     if let Some(y) = period_year {
         if !(1970..=9999).contains(&y) {
@@ -103,25 +104,78 @@ pub(crate) async fn list(
         }
     }
     access::readable(client, scope, company).await?;
+    let predicate = "c.tenant_id=$1 AND c.company_id=$2
+        AND ($3::integer IS NULL OR c.period_year=$3)
+        AND ($4::integer IS NULL OR c.period_month=$4)";
+    let tenant = scope.tenant();
+    let total: i64 = if page_offset.is_some() {
+        client
+            .query_one(
+                &format!("SELECT count(*) FROM factory_inventory_closings c WHERE {predicate}"),
+                &[&tenant, &company, &period_year, &period_month],
+            )
+            .await?
+            .get(0)
+    } else {
+        0
+    };
+    let offset = page_offset
+        .unwrap_or(0)
+        .min(total.saturating_sub(1).max(0) / limit * limit);
     let sql = format!(
-        "{} ORDER BY c.period_year DESC, c.period_month DESC, c.run_number DESC LIMIT $5",
-        summary_sql(
-            "c.tenant_id=$1 AND c.company_id=$2 AND ($3::integer IS NULL OR c.period_year=$3) AND ($4::integer IS NULL OR c.period_month=$4)"
-        )
+        "{} ORDER BY c.period_year DESC, c.period_month DESC, c.run_number DESC LIMIT $5 OFFSET $6",
+        summary_sql(predicate)
     );
     let rows = client
         .query(
             &sql,
             &[
-                &scope.tenant(),
+                &tenant,
                 &company,
                 &period_year,
                 &period_month,
                 &limit,
+                &offset,
             ],
         )
         .await?;
-    rows.iter().map(read_summary).collect()
+    Ok((
+        rows.iter().map(read_summary).collect::<Result<_, _>>()?,
+        total as u64,
+    ))
+}
+
+pub(crate) async fn default_period(
+    client: &(impl GenericClient + Sync),
+    scope: &Scope,
+    company: i64,
+    latest_completed: &str,
+) -> Result<String, Error> {
+    access::readable(client, scope, company).await?;
+    let row = client.query_one(
+        &format!("WITH current_runs AS (
+            SELECT DISTINCT ON (period_start) c.*
+            FROM factory_inventory_closings c
+            WHERE tenant_id=$1 AND company_id=$2
+            ORDER BY period_start, run_number DESC
+         ), bounds AS (
+            SELECT min(effective_date) AS first_date, max(effective_date) AS last_date
+            FROM factory_inventory_cost_entries WHERE tenant_id=$1 AND company_id=$2
+         ), latest AS (
+            SELECT max(period_end) AS period_end, max(period_start) AS period_start FROM current_runs
+         )
+         SELECT to_char(COALESCE(
+            (SELECT min(period_start) FROM current_runs c WHERE {NEEDS_RECALC_SQL}),
+            CASE WHEN latest.period_end + 1 <= bounds.last_date
+                      AND latest.period_end + 1 <= $3::text::date
+                 THEN latest.period_end + 1 ELSE latest.period_start END,
+            LEAST(bounds.first_date, $3::text::date),
+            $3::text::date
+         ), 'YYYY-MM')
+         FROM bounds CROSS JOIN latest"),
+        &[&scope.tenant(), &company, &latest_completed],
+    ).await?;
+    Ok(row.get(0))
 }
 
 pub(crate) async fn get(

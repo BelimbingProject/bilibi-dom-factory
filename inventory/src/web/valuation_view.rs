@@ -9,14 +9,14 @@ use super::{
     },
     Ctx,
 };
-use crate::{CostEntry, CostEntryKind, MaterialValuation, MaterialValuationDetail};
+use crate::{CostEntry, CostEntryKind, MaterialValuationDetail};
 use bilibi_database::{Db, Result};
 use bilibi_datetime::DisplayContext;
 use bilibi_ui::{
-    choices, params, status_badge, Alert, BadgeKind, Button, ButtonVariant, Card, Cell, Choice,
-    EmptyState, Field, FilterToolbar, FlashGroup, FlexRow, FlexTable, Form, Header, Html,
-    IconButton, InputKind, Modal, ModalWidth, PageVariant, Pagination, SectionHeading, StatItem,
-    StatStrip, StatusKind, Tab, TableEmpty, Tabs, ToolbarControl,
+    choices, list_state::PageCounts, params, status_badge, Alert, BadgeKind, Button, ButtonVariant,
+    Card, Cell, Choice, EmptyState, Field, FilterToolbar, FlashGroup, FlexRow, FlexTable, Form,
+    Header, Html, IconButton, InputKind, Modal, ModalWidth, PageVariant, Pagination,
+    SectionHeading, StatItem, StatStrip, StatusKind, Tab, TableEmpty, Tabs, ToolbarControl,
 };
 use std::collections::HashMap;
 
@@ -91,21 +91,11 @@ impl Valuation {
 
     fn render_balances_tab(&mut self, display: &DisplayContext, manage: bool) -> Result<Html> {
         let form = self.list.filters_form();
-        let search_needle = self.list.search.trim().to_lowercase();
-        let filtered: Vec<&MaterialValuation> = self
-            .valuations
-            .iter()
-            .filter(|v| {
-                search_needle.is_empty()
-                    || v.sku.to_lowercase().contains(&search_needle)
-                    || v.title.to_lowercase().contains(&search_needle)
-            })
-            .collect();
-
-        let page = self.list.paginate(&filtered);
+        let searching = !self.list.search.trim().is_empty();
+        let counts = PageCounts::new(self.list.page, self.list.page_size, self.total_rows);
         let _ = self
             .balance_columns
-            .load(page.entries, |v| v.item_id.to_string());
+            .load(&self.valuations, |row| row.item_id.to_string());
 
         let mut out = render(FilterToolbar {
             class: "mt-4",
@@ -129,8 +119,8 @@ impl Valuation {
             )
         })?;
 
-        let rows = page
-            .entries
+        let rows = self
+            .valuations
             .iter()
             .map(|v| {
                 let mut row = FlexRow::new(v.item_id.to_string())
@@ -179,7 +169,7 @@ impl Valuation {
             })
             .collect::<Result<Vec<_>>>()?;
 
-        let has_active_filter = !search_needle.is_empty() || self.as_of().is_some();
+        let has_active_filter = searching || self.as_of().is_some();
         let empty = if has_active_filter {
             let clear = action(
                 "valuation-clear-filters",
@@ -212,14 +202,14 @@ impl Valuation {
         flex.caption = "Material valuations";
         flex.framed = false;
         flex.actions = true;
-        if page.entries.is_empty() {
+        if self.valuations.is_empty() {
             flex.empty = Some(TableEmpty::State(empty));
         }
 
         let mut card_body = render(flex)?;
         card_body.push(&render(Pagination::new(
             "valuation-balances-pagination",
-            page.counts,
+            counts,
             &PAGE_SIZES,
         ))?);
         out.push(&render(Card {
@@ -360,23 +350,11 @@ impl Valuation {
 
     fn render_ledger_tab(&mut self, display: &DisplayContext, manage: bool) -> Result<Html> {
         let form = self.list.filters_form();
-        let search_needle = self.list.search.trim().to_lowercase();
-        let filtered: Vec<&CostEntry> = self
-            .ledger_entries
-            .iter()
-            .filter(|e| {
-                search_needle.is_empty()
-                    || e.sku.to_lowercase().contains(&search_needle)
-                    || e.title.to_lowercase().contains(&search_needle)
-                    || e.location_code.to_lowercase().contains(&search_needle)
-                    || e.evidence
-                        .as_deref()
-                        .is_some_and(|ev| ev.to_lowercase().contains(&search_needle))
-            })
-            .collect();
-
-        let page = self.list.paginate(&filtered);
-        let _ = self.ledger_columns.load(page.entries, |e| e.id.to_string());
+        let searching = !self.list.search.trim().is_empty();
+        let counts = PageCounts::new(self.list.page, self.list.page_size, self.total_rows);
+        let _ = self
+            .ledger_columns
+            .load(&self.ledger_entries, |row| row.id.to_string());
 
         let kind_choices: Vec<Choice> = choices(&[
             ("All entries", "all"),
@@ -409,8 +387,8 @@ impl Valuation {
             )
         })?;
 
-        let rows = page
-            .entries
+        let rows = self
+            .ledger_entries
             .iter()
             .map(|e| Self::entry_row(display, e, manage, "ledger"))
             .collect::<Result<Vec<_>>>()?;
@@ -427,8 +405,8 @@ impl Valuation {
         flex.caption = "Append-only cost ledger";
         flex.framed = false;
         flex.actions = manage;
-        if page.entries.is_empty() {
-            let has_filter = !search_needle.is_empty() || form["entry_kind"] != "all";
+        if self.ledger_entries.is_empty() {
+            let has_filter = searching || form["entry_kind"] != "all";
             let empty = if has_filter {
                 EmptyState::missing(
                     "No cost entries match",
@@ -452,7 +430,7 @@ impl Valuation {
         let mut card_body = render(flex)?;
         card_body.push(&render(Pagination::new(
             "valuation-ledger-pagination",
-            page.counts,
+            counts,
             &PAGE_SIZES,
         ))?);
         out.push(&render(Card {

@@ -366,14 +366,13 @@ pub(crate) async fn post(
     let mut items: Vec<_> = request.all_lines().map(|l| l.item_id).collect();
     items.sort_unstable();
     items.dedup();
-    let backdated = crate::revaluation::prepare_posting_locks(
+    let needs_revaluation = crate::revaluation::prepare_posting_locks(
         tx.sql(),
         tenant,
         company,
         &items,
-        effective,
         &effective_date,
-        &timezone,
+        kind == TransactionKind::Transform,
     )
     .await?;
     let mut materials = BTreeMap::new();
@@ -423,7 +422,6 @@ pub(crate) async fn post(
             materials_map: &materials,
             effective_at: effective,
             effective_date: &effective_date,
-            timezone: &timezone,
         },
     )
     .await?;
@@ -431,7 +429,7 @@ pub(crate) async fn post(
     let id = tx.mutate(move |sql| Box::pin(async move {
         let measurement = request.receipt_measurement.as_ref().map(|m| json!(m));
         let context = |key: &str| request.context.get(key);
-        let row = sql.query_one("INSERT INTO factory_inventory_transactions(tenant_id,company_id,kind,request_id,request_fingerprint,actor_type,actor_id,evidence,receipt_measurement,reason,corrects_transaction_id,posting_authority,operation_execution_ref,order_or_batch_ref,work_centre_ref,shipment_ref,destination_ref,effective_at,recorded_at) VALUES($1,$2,$3,$4,$5,'user',$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,LEAST($17,clock_timestamp()),clock_timestamp()) RETURNING id,to_jsonb(factory_inventory_transactions) AS saved", &[&tenant,&company,&kind.name(),&request.request_id,&fingerprint,&actor,&request.evidence,&measurement,&request.reason,&request.corrects_transaction_id,&module,&context("operation_execution"),&context("order_or_batch"),&context("work_centre"),&context("shipment"),&context("destination"),&effective]).await?;
+        let row = sql.query_one("INSERT INTO factory_inventory_transactions(tenant_id,company_id,kind,request_id,request_fingerprint,actor_type,actor_id,evidence,receipt_measurement,reason,corrects_transaction_id,posting_authority,operation_execution_ref,order_or_batch_ref,work_centre_ref,shipment_ref,destination_ref,effective_at,effective_date,recorded_at) VALUES($1,$2,$3,$4,$5,'user',$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18::text::date,clock_timestamp()) RETURNING id,to_jsonb(factory_inventory_transactions) AS saved", &[&tenant,&company,&kind.name(),&request.request_id,&fingerprint,&actor,&request.evidence,&measurement,&request.reason,&request.corrects_transaction_id,&module,&context("operation_execution"),&context("order_or_batch"),&context("work_centre"),&context("shipment"),&context("destination"),&effective,&effective_date]).await?;
         let id: i64 = row.get("id");
         let mut changes = vec![Change { kind:"factory_inventory_transactions".into(),id,old:json!({}),new:row.get("saved") }];
         let mut entry_ids = Vec::with_capacity(entries.len());
@@ -448,7 +446,7 @@ pub(crate) async fn post(
         }
         let meta = crate::posting_cost::PostingCostWrite {
             tenant, company, transaction_id: id, actor, effective_date: &effective_date,
-            timezone: &timezone, backdated, evidence: &request.evidence, reason: request.reason.as_deref(),
+            needs_revaluation, evidence: &request.evidence, reason: request.reason.as_deref(),
         };
         crate::posting_cost::insert_posting_costs(sql, &meta, &entry_ids, &planned_costs, &mut changes).await?;
         for (input, output) in links {

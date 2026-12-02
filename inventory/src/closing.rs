@@ -31,14 +31,15 @@ fn validate_request(request: &ClosePeriodRequest) -> Result<ClosePeriodRequest, 
         return Err(invalid("request_id", "should be at most 255 character(s)"));
     }
     validate_period(r.period_year, r.period_month)?;
-    r.preview_digest = r.preview_digest.trim().to_ascii_lowercase();
-    if r.preview_digest.is_empty() {
-        return Err(invalid("preview_digest", "can't be blank"));
-    }
-    if r.preview_digest.chars().count() > 128 {
+    if r.preview_digest.len() != 64
+        || !r
+            .preview_digest
+            .bytes()
+            .all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
+    {
         return Err(invalid(
             "preview_digest",
-            "should be at most 128 character(s)",
+            "must be a 64-character lowercase SHA-256 digest",
         ));
     }
     r.note = r
@@ -81,18 +82,17 @@ async fn check_period_sequence(
     year: i32,
     month: i32,
     period_start: &str,
-    timezone: &str,
 ) -> Result<(), Error> {
     if let Some(open) = client
         .query_opt(
             "WITH months AS (
                SELECT DISTINCT
-                 EXTRACT(YEAR FROM (t.effective_at AT TIME ZONE $4)::date)::integer AS yr,
-                 EXTRACT(MONTH FROM (t.effective_at AT TIME ZONE $4)::date)::integer AS mo
+                 EXTRACT(YEAR FROM t.effective_date)::integer AS yr,
+                 EXTRACT(MONTH FROM t.effective_date)::integer AS mo
                FROM factory_inventory_transactions t
                JOIN factory_inventory_transaction_entries e ON e.company_id=t.company_id AND e.transaction_id=t.id
                WHERE t.tenant_id=$1 AND t.company_id=$2 AND e.role='stock'
-                 AND (t.effective_at AT TIME ZONE $4)::date < $3::text::date
+                 AND t.effective_date < $3::text::date
              )
              SELECT m.yr, m.mo
              FROM months m
@@ -102,7 +102,7 @@ async fn check_period_sequence(
              )
              ORDER BY m.yr, m.mo
              LIMIT 1",
-            &[&tenant, &company, &period_start, &timezone],
+            &[&tenant, &company, &period_start],
         )
         .await?
     {
@@ -163,16 +163,7 @@ async fn calculate(
     }
     let period_start: String = bounds.get("p_start");
     let period_end: String = bounds.get("p_end");
-    check_period_sequence(
-        client,
-        tenant,
-        company,
-        year,
-        month,
-        &period_start,
-        &timezone,
-    )
-    .await?;
+    check_period_sequence(client, tenant, company, year, month, &period_start).await?;
 
     let latest_sql = format!(
         "SELECT c.id, c.run_number, ({NEEDS_RECALC_SQL}) AS needs_recalc
@@ -195,8 +186,8 @@ async fn calculate(
 
     let calculated: Value = client
         .query_one(
-            "SELECT factory_inventory_calculate_period_wacd($1, $2, $3::text::date, $4::text::date, $5)",
-            &[&tenant, &company, &period_start, &period_end, &timezone],
+            "SELECT factory_inventory_calculate_period_wacd($1, $2, $3::text::date, $4::text::date)",
+            &[&tenant, &company, &period_start, &period_end],
         )
         .await?
         .get(0);
@@ -371,11 +362,8 @@ pub(crate) async fn close_on(
         request.period_month,
     )
     .await?;
-    if preview.already_current && preview.preview_digest == request.preview_digest {
-        return Err(Error::PeriodAlreadyClosed(preview.period));
-    }
     if preview.preview_digest != request.preview_digest {
-        return Err(Error::ClosingPreviewChanged(Box::new(preview)));
+        return Err(Error::ClosingPreviewChanged);
     }
     if preview.already_current {
         return Err(Error::PeriodAlreadyClosed(preview.period));
@@ -506,6 +494,20 @@ pub(crate) async fn close_on(
                         new: saved.get("saved"),
                     });
                 }
+                let seed_materials: Vec<_> = raw_lines.iter().map(|line| line.material_id).collect();
+                crate::revaluation::propagate_open_wacd(
+                    sql,
+                    &crate::revaluation::RevaluationScope {
+                        tenant,
+                        company,
+                        actor,
+                        seed_materials: &seed_materials,
+                        evidence: &evidence,
+                        reason: request.note.as_deref(),
+                    },
+                    &mut changes,
+                )
+                .await?;
                 Ok((id, changes))
             })
         })
@@ -615,6 +617,36 @@ impl Inventory {
         .await
     }
 
+    pub(crate) async fn list_period_closings_page_on(
+        &self,
+        client: &(impl GenericClient + Sync),
+        scope: &Scope,
+        company: i64,
+        limit: i64,
+        offset: i64,
+    ) -> Result<(Vec<PeriodClosingSummary>, u64), Error> {
+        closing_read::list(
+            client,
+            scope,
+            company,
+            None,
+            None,
+            Some(limit),
+            Some(offset),
+        )
+        .await
+    }
+
+    pub(crate) async fn default_closing_period_on(
+        &self,
+        client: &(impl GenericClient + Sync),
+        scope: &Scope,
+        company: i64,
+        latest_completed: &str,
+    ) -> Result<String, Error> {
+        closing_read::default_period(client, scope, company, latest_completed).await
+    }
+
     pub async fn list_period_closings_on(
         &self,
         client: &(impl GenericClient + Sync),
@@ -624,7 +656,17 @@ impl Inventory {
         period_month: Option<i32>,
         limit: Option<i64>,
     ) -> Result<Vec<PeriodClosingSummary>, Error> {
-        closing_read::list(client, scope, company_id, period_year, period_month, limit).await
+        Ok(closing_read::list(
+            client,
+            scope,
+            company_id,
+            period_year,
+            period_month,
+            limit,
+            None,
+        )
+        .await?
+        .0)
     }
 
     /// Reads one immutable monthly closing run with its material summary lines
