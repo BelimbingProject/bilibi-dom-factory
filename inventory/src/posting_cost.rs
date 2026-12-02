@@ -476,7 +476,16 @@ async fn plan_correction_costs(
         .await?;
     let (root_id, root_kind): (i64, String) = (root.get(0), root.get(1));
 
-    for entry in stock_entries {
+    let ordered: Vec<&StockEntryPlan<'_>> = stock_entries
+        .iter()
+        .filter(|e| !e.native_quantity.starts_with('-'))
+        .chain(
+            stock_entries
+                .iter()
+                .filter(|e| e.native_quantity.starts_with('-')),
+        )
+        .collect();
+    for entry in ordered {
         let root_entry = tx
             .sql()
             .query_opt(
@@ -593,28 +602,42 @@ async fn plan_correction_costs(
             });
         } else {
             let pool = pools.get_mut(&entry.material_id).expect("material pool");
-            let (uc, ec) = if entry.native_quantity.starts_with('-') {
+            let root_uc = root_entry.as_ref().map(|r| r.get::<_, String>("root_uc"));
+            let (uc, ec) = if entry.native_quantity.starts_with('-') && root_uc.is_none() {
                 draw_from_pool(tx.sql(), pool, entry.native_quantity).await?
             } else {
-                let uc = root_entry
-                    .as_ref()
-                    .map(|r| r.get::<_, String>("root_uc"))
-                    .unwrap_or_else(|| pool.2.clone());
+                let uc = root_uc.unwrap_or_else(|| pool.2.clone());
                 let row = tx
                     .sql()
                     .query_one(
-                        "WITH calc AS (
+                        "WITH d AS (
                            SELECT
-                             round($3::text::numeric * $4::text::numeric, 12) AS ext,
-                             $1::text::numeric + $3::text::numeric AS next_q,
-                             $2::text::numeric + round($3::text::numeric * $4::text::numeric, 12) AS next_v
+                             $1::text::numeric AS cur_q,
+                             $2::text::numeric AS cur_v,
+                             $3::text::numeric AS q,
+                             round($3::text::numeric * $4::text::numeric, 12) AS raw_ext
+                         ), calc AS (
+                           SELECT
+                             cur_q, cur_v, q,
+                             CASE
+                               WHEN q < 0 AND cur_q + q <= 0 THEN -cur_v
+                               WHEN q < 0 AND cur_v + raw_ext < 0 THEN -cur_v
+                               ELSE raw_ext
+                             END AS ext
+                           FROM d
+                         ), next_pool AS (
+                           SELECT
+                             ext,
+                             cur_q + q AS next_q,
+                             CASE WHEN cur_q + q <= 0 THEN 0::numeric ELSE GREATEST(0::numeric, cur_v + ext) END AS next_v
+                           FROM calc
                          )
                          SELECT
                            ext::numeric(48,12)::text,
                            next_q::numeric(36,12)::text,
                            next_v::numeric(48,12)::text,
                            (CASE WHEN next_q > 0 THEN round(next_v / next_q, 12) ELSE $4::text::numeric END)::numeric(36,12)::text
-                         FROM calc",
+                         FROM next_pool",
                         &[&pool.0, &pool.1, &entry.native_quantity, &uc],
                     )
                     .await?;
@@ -636,6 +659,7 @@ async fn plan_correction_costs(
             });
         }
     }
+    planned.sort_by_key(|c| c.entry_position);
     Ok(())
 }
 

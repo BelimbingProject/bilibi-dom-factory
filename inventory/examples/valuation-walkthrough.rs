@@ -3117,6 +3117,19 @@ async fn main() -> Result<(), BoxError> {
         },
     )
     .await?;
+    let etfc_open = inv
+        .get_material_valuation(db, &manager.scope, c2, m_etfc.item_id, None)
+        .await?;
+    let erfc_open = inv
+        .get_material_valuation(db, &manager.scope, c2, m_erfc.item_id, None)
+        .await?;
+    check(
+        "two-sided corrections preserve open-month valuation before period close",
+        eq_dec(&etfc_open.summary.on_hand_quantity, "5")
+            && eq_dec(&etfc_open.summary.total_value, "50")
+            && eq_dec(&erfc_open.summary.on_hand_quantity, "5")
+            && eq_dec(&erfc_open.summary.total_value, "50"),
+    )?;
 
     // (k) Back-dated same-day positive corrections of consumption and transform input run chronologically.
     let m_bdc = chrono_material!("C2-BDC", "Backdated Positive Cons Corr");
@@ -3224,6 +3237,70 @@ async fn main() -> Result<(), BoxError> {
                 ..StockLine::default()
             }],
             ..PostingRequest::default()
+        },
+    )
+    .await?;
+
+    // (l) Negative explicit inflow correction clamped to 0 at post time recovers explicit unit_cost on close.
+    let m_clmp = chrono_material!("C2-CLMP", "Clamped Negative Explicit Corr");
+    let tx_clmp_r1 = inv
+        .record_receipt(
+            db,
+            &manager.scope,
+            c2,
+            &PostingRequest {
+                request_id: "c2-clmp-r1".into(),
+                evidence: "PO-C2-CLMP".into(),
+                effective_at: Some(utc_time(2026, 11, 1, 8)),
+                lines: vec![StockLine {
+                    item_id: m_clmp.item_id,
+                    location_id: Some(loc1.id),
+                    quantity: dec("10"),
+                    observation: Observation::Measured,
+                    ..StockLine::default()
+                }],
+                ..PostingRequest::default()
+            },
+        )
+        .await?;
+    let clmp_r1_entry = tx_clmp_r1
+        .entries
+        .iter()
+        .find(|e| e.role == "stock")
+        .expect("clmp receipt entry");
+    inv.record_correction(
+        db,
+        &manager.scope,
+        c2,
+        &PostingRequest {
+            request_id: "c2-clmp-k1".into(),
+            evidence: "CORR-C2-CLMP".into(),
+            reason: Some("Return damaged units before invoice arrived".into()),
+            corrects_transaction_id: Some(tx_clmp_r1.id),
+            effective_at: Some(utc_time(2026, 11, 2, 8)),
+            lines: vec![StockLine {
+                item_id: m_clmp.item_id,
+                location_id: Some(loc1.id),
+                quantity: dec("-4"),
+                observation: Observation::Counted,
+                unit_cost: Some(dec("10")),
+                ..StockLine::default()
+            }],
+            ..PostingRequest::default()
+        },
+    )
+    .await?;
+    inv.record_cost_basis(
+        db,
+        &manager.scope,
+        c2,
+        &CostBasisRequest {
+            request_id: "c2-clmp-cb".into(),
+            transaction_entry_id: clmp_r1_entry.id,
+            unit_cost: None,
+            extended_cost: Some(dec("100")),
+            evidence: "INV-C2-CLMP".into(),
+            reason: None,
         },
     )
     .await?;
@@ -3421,6 +3498,16 @@ async fn main() -> Result<(), BoxError> {
             && eq_dec(&bdti_val.summary.total_value, "0")
             && eq_dec(&c2_line(m_bdto.item_id).closing_quantity, "10")
             && eq_dec(&c2_line(m_bdto.item_id).closing_value, "100"),
+    )?;
+    let clmp_val = inv
+        .get_material_valuation(db, &manager.scope, c2, m_clmp.item_id, None)
+        .await?;
+    check(
+        "post-time clamped negative explicit inflow correction recovers explicit unit_cost on close",
+        eq_dec(&c2_line(m_clmp.item_id).closing_quantity, "6")
+            && eq_dec(&c2_line(m_clmp.item_id).closing_value, "60")
+            && eq_dec(&c2_line(m_clmp.item_id).closing_unit_cost, "10")
+            && eq_dec(&clmp_val.summary.total_value, "60"),
     )?;
 
     // Back-dated posting before closed Nov 2026 (into unclosed Oct 2026) is refused.

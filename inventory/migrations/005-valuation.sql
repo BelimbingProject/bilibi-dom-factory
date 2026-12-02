@@ -506,6 +506,7 @@ BEGIN
        e.material_id,
        e.native_quantity,
        COALESCE(p.cost_source, 'explicit') AS posting_source,
+       COALESCE(p.unit_cost, 0) AS posting_uc,
        EXISTS(
         SELECT 1 FROM factory_inventory_cost_entries cb
         WHERE cb.company_id = p_company_id AND cb.transaction_entry_id = e.id AND cb.entry_kind = 'cost_basis'
@@ -565,8 +566,14 @@ BEGIN
       v_cur_q := COALESCE((v_pool_qty->>v_mkey)::numeric, 0);
       v_cur_v := COALESCE((v_pool_val->>v_mkey)::numeric, 0);
       IF r_ent.posting_source = 'explicit' OR r_ent.has_basis THEN
-       v_ec := round(r_ent.basis_ec, 12);
-       v_uc := round(abs(v_ec / r_ent.native_quantity), 12);
+       IF r_ent.posting_source = 'explicit'
+          AND abs(r_ent.basis_ec) + abs(r_ent.native_quantity) * 0.000000000001 < round(abs(r_ent.native_quantity) * r_ent.posting_uc, 12) THEN
+        v_uc := r_ent.posting_uc;
+        v_ec := round(r_ent.native_quantity * v_uc, 12);
+       ELSE
+        v_ec := round(r_ent.basis_ec, 12);
+        v_uc := round(abs(v_ec / r_ent.native_quantity), 12);
+       END IF;
       ELSE
        IF r_ent.root_entry_id IS NOT NULL AND (v_entry_uc ? (r_ent.root_entry_id::text)) THEN
         v_root_uc := (v_entry_uc->>(r_ent.root_entry_id::text))::numeric;
@@ -666,6 +673,7 @@ BEGIN
       rt.root_kind,
       rt.root_date,
       COALESCE(p.cost_source, 'explicit') AS posting_source,
+      COALESCE(p.unit_cost, 0) AS posting_uc,
       EXISTS(
        SELECT 1 FROM factory_inventory_cost_entries cb
        WHERE cb.company_id = p_company_id AND cb.transaction_entry_id = e.id AND cb.entry_kind = 'cost_basis'
@@ -729,8 +737,15 @@ BEGIN
      v_cur_v := COALESCE((v_pool_val->>v_mkey)::numeric, 0);
      IF (r_ent.root_kind IN ('receipt', 'output') OR (r_ent.root_kind = 'transform' AND COALESCE(r_ent.root_entry_qty > 0, false)))
         AND (r_ent.posting_source = 'explicit' OR r_ent.has_basis) THEN
-      v_ec := round(r_ent.basis_ec, 12);
-      v_uc := round(abs(v_ec / r_ent.native_quantity), 12);
+      IF r_ent.native_quantity < 0
+         AND r_ent.posting_source = 'explicit'
+         AND abs(r_ent.basis_ec) + abs(r_ent.native_quantity) * 0.000000000001 < round(abs(r_ent.native_quantity) * r_ent.posting_uc, 12) THEN
+       v_uc := r_ent.posting_uc;
+       v_ec := round(r_ent.native_quantity * v_uc, 12);
+      ELSE
+       v_ec := round(r_ent.basis_ec, 12);
+       v_uc := round(abs(v_ec / r_ent.native_quantity), 12);
+      END IF;
      ELSE
       IF r_ent.root_entry_id IS NOT NULL AND (v_entry_uc ? (r_ent.root_entry_id::text)) THEN
        v_root_uc := (v_entry_uc->>(r_ent.root_entry_id::text))::numeric;
