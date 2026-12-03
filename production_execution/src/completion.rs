@@ -737,6 +737,18 @@ impl Completer {
             )
             .await?;
         if let Some(row) = existing {
+            if request.source == Source::Import
+                && request
+                    .inputs
+                    .iter()
+                    .chain(&request.outputs)
+                    .any(|line| line.unit_cost.is_some() || line.extended_cost.is_some())
+            {
+                self.inventory
+                    .production_import(scope, company, &AUTHORITY)?
+                    .authorize_cost_input_on(tx.sql())
+                    .await?;
+            }
             let (execution, stored) = orders::execution(&row)?;
             if stored != fingerprint {
                 return Err(Error::RequestIdConflict);
@@ -755,7 +767,12 @@ impl Completer {
         let transaction = self.post(tx, scope, company, order, request).await?;
         let (tenant, source) = (scope.tenant(), request.source.name());
         let inputs = serde_json::to_value(&request.inputs)?;
-        let outputs = serde_json::to_value(&request.outputs)?;
+        let mut execution_outputs = request.outputs.clone();
+        for output in &mut execution_outputs {
+            output.unit_cost = None;
+            output.extended_cost = None;
+        }
+        let outputs = serde_json::to_value(&execution_outputs)?;
         let variance = request
             .variance
             .as_ref()

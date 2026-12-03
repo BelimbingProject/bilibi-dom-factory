@@ -1,12 +1,47 @@
 //! Import validation and postings through a module's private registered
 //! authority; ordinary Inventory APIs retain their own capabilities.
 use crate::{
-    balance, conversions, genealogy, ledger, materials, units, Balance, Conversion, Error,
+    access, balance, conversions, genealogy, ledger, materials, units, Balance, Conversion, Error,
     Identity, Inventory, Material, MaterialTransaction, PostingAuthority, PostingRequest,
     ProductionImport, Trace, TransactionKind, Unit,
 };
 use bilibi_database::MutationTransaction;
 use bilibi_tenancy::Scope;
+
+impl ProductionImport<'_> {
+    /// Check Inventory permission to supply explicit costs on an import.
+    pub async fn authorize_cost_input_on(
+        &self,
+        client: &(impl tokio_postgres::GenericClient + Sync),
+    ) -> Result<(), Error> {
+        access::readable_for(
+            client,
+            self.scope(),
+            self.company(),
+            crate::contributions::CONFIGURATION_MANAGE,
+        )
+        .await
+    }
+
+    async fn can_view_costs_on(
+        &self,
+        client: &(impl tokio_postgres::GenericClient + Sync),
+    ) -> Result<bool, Error> {
+        match access::readable(client, self.scope(), self.company()).await {
+            Ok(()) => Ok(true),
+            Err(Error::Access(bilibi_database::Error::Forbidden)) => Ok(false),
+            Err(error) => Err(error),
+        }
+    }
+}
+
+fn hide_costs(transaction: &mut MaterialTransaction) {
+    for entry in &mut transaction.entries {
+        entry.unit_cost = None;
+        entry.extended_cost = None;
+        entry.currency_code = None;
+    }
+}
 
 impl Inventory {
     /// Bind an import path to its scope, company and registered authority.
@@ -53,7 +88,12 @@ impl Inventory {
         id: i64,
     ) -> Result<MaterialTransaction, Error> {
         import.authorize_on(client).await?;
-        ledger::read(client, import.scope().tenant(), import.company(), id).await
+        let mut transaction =
+            ledger::read(client, import.scope().tenant(), import.company(), id).await?;
+        if !import.can_view_costs_on(client).await? {
+            hide_costs(&mut transaction);
+        }
+        Ok(transaction)
     }
 
     /// Material lookup needed to prepare an import, without configuration view.
@@ -119,7 +159,13 @@ impl Inventory {
         transaction: i64,
     ) -> Result<Vec<MaterialTransaction>, Error> {
         import.authorize_on(client).await?;
-        ledger::corrections_authorized(client, import.scope(), import.company(), transaction).await
+        let mut corrections =
+            ledger::corrections_authorized(client, import.scope(), import.company(), transaction)
+                .await?;
+        if !import.can_view_costs_on(client).await? {
+            corrections.iter_mut().for_each(hide_costs);
+        }
+        Ok(corrections)
     }
 
     /// Recorded balance and conversion evidence used by imported run yield.
@@ -173,7 +219,7 @@ impl Inventory {
             }
             (true, true) => return Err(bilibi_database::Error::Invalid.into()),
         };
-        ledger::post(
+        let mut transaction = ledger::post(
             tx,
             &self.settings,
             import.scope(),
@@ -183,6 +229,10 @@ impl Inventory {
             Some(import.authority),
             Some(import),
         )
-        .await
+        .await?;
+        if !import.can_view_costs_on(tx.sql()).await? {
+            hide_costs(&mut transaction);
+        }
+        Ok(transaction)
     }
 }

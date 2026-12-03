@@ -18,6 +18,8 @@ pub(super) struct StockLineDraft {
     pub(super) observation: String,
     pub(super) identity_id: String,
     pub(super) output_role: String,
+    pub(super) unit_cost: String,
+    pub(super) extended_cost: String,
     pub(super) new_identity_kind: String,
     pub(super) new_identity_code: String,
 }
@@ -253,6 +255,8 @@ impl ExecutionDraft {
                         line.quantity = s::get(&posted, "quantity").into();
                         line.observation = s::get(&posted, "observation").into();
                         line.output_role = s::get(&posted, "output_role").into();
+                        line.unit_cost = s::get(&posted, "unit_cost").into();
+                        line.extended_cost = s::get(&posted, "extended_cost").into();
                         line.new_identity_kind = s::get(&posted, "new_identity_kind").into();
                         line.new_identity_code = s::get(&posted, "new_identity_code").into();
                     }
@@ -424,7 +428,11 @@ impl ExecutionDraft {
 
         let mut outputs = Vec::new();
         for (idx, row) in self.outputs.iter().enumerate() {
-            if row.item_id.trim().is_empty() && row.quantity.trim().is_empty() {
+            if row.item_id.trim().is_empty()
+                && row.quantity.trim().is_empty()
+                && row.unit_cost.trim().is_empty()
+                && row.extended_cost.trim().is_empty()
+            {
                 continue;
             }
             let dom = format!("exec-out-{idx}");
@@ -491,6 +499,14 @@ impl ExecutionDraft {
                 obj.insert("location_id".into(), json!(location_id));
                 obj.insert("quantity".into(), json!(quantity.to_string()));
                 obj.insert("observation".into(), json!(obs));
+                for (name, value) in [
+                    ("unit_cost", row.unit_cost.trim()),
+                    ("extended_cost", row.extended_cost.trim()),
+                ] {
+                    if !value.is_empty() {
+                        obj.insert(name.into(), json!(value));
+                    }
+                }
                 let role = row.output_role.trim();
                 if !role.is_empty() {
                     obj.insert("output_role".into(), json!(role));

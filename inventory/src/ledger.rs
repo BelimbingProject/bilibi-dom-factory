@@ -320,6 +320,12 @@ pub(crate) async fn post(
 ) -> Result<MaterialTransaction, Error> {
     if let Some(import) = import {
         import.authorize_on(tx.sql()).await?;
+        if request
+            .all_lines()
+            .any(|line| line.unit_cost.is_some() || line.extended_cost.is_some())
+        {
+            import.authorize_cost_input_on(tx.sql()).await?;
+        }
         bilibi_company::require_writable(tx.sql(), scope, company, true).await?;
     } else {
         access::writable(tx.sql(), scope, company).await?;
