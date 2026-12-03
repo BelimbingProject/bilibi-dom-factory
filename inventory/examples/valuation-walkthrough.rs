@@ -4613,6 +4613,63 @@ async fn main() -> Result<(), BoxError> {
         )?;
         partial_corrections.push((material.item_id, partial_cost));
     }
+    let revised_input = chrono_material!("C2-AGREED-IN", "Agreed rate input");
+    let agreed_output = chrono_material!("C2-AGREED-OUT", "Agreed rate output");
+    let revised_input_receipt =
+        chrono_receipt!("c2-agreed-in-receipt", revised_input, "20", "10", 24, 8);
+    let agreed_output_line = StockLine {
+        item_id: agreed_output.item_id,
+        location_id: Some(loc1.id),
+        quantity: dec("10"),
+        observation: Observation::Measured,
+        ..StockLine::default()
+    };
+    let agreed_transform = inv
+        .record_transform(
+            db,
+            &manager.scope,
+            c2,
+            &PostingRequest {
+                request_id: "c2-agreed-transform".into(),
+                evidence: "Two equally priced output lines".into(),
+                effective_at: Some(utc_time(2026, 11, 24, 10)),
+                inputs: vec![StockLine {
+                    item_id: revised_input.item_id,
+                    quantity: dec("20"),
+                    ..agreed_output_line.clone()
+                }],
+                outputs: vec![agreed_output_line.clone(); 2],
+                ..PostingRequest::default()
+            },
+            &AUTHORITY,
+        )
+        .await?;
+    let agreed_correction = inv
+        .record_production_correction(
+            db,
+            &manager.scope,
+            c2,
+            &PostingRequest {
+                request_id: "c2-agreed-correction".into(),
+                corrects_transaction_id: Some(agreed_transform.id),
+                reason: Some("Correct output quantity".into()),
+                evidence: "Counted output".into(),
+                effective_at: Some(utc_time(2026, 11, 25, 8)),
+                lines: vec![StockLine {
+                    quantity: dec("-5"),
+                    ..agreed_output_line
+                }],
+                ..PostingRequest::default()
+            },
+            &AUTHORITY,
+        )
+        .await?;
+    check(
+        "the unpriced output correction initially posts at the agreed 10 per unit",
+        agreed_correction.entries.iter().any(|entry| {
+            entry.role == "stock" && eq_dec(entry.extended_cost.as_deref().unwrap_or(""), "-50")
+        }),
+    )?;
     let c2_nov_p1 = inv
         .preview_period_closing(db, &manager.scope, c2, 2026, 11)
         .await?;
@@ -4884,6 +4941,20 @@ async fn main() -> Result<(), BoxError> {
         .await?;
     let (equal_rate_item, revised_receipt_entry, accepted_correction_id) =
         equal_rate_correction.ok_or("missing equal-rate correction")?;
+    inv.record_cost_basis(
+        db,
+        &manager.scope,
+        c2,
+        &CostBasisRequest {
+            request_id: "c2-agreed-input-settlement".into(),
+            transaction_entry_id: entry_id(&revised_input_receipt, 0),
+            unit_cost: Some(dec("30")),
+            extended_cost: None,
+            evidence: "Final input invoice".into(),
+            reason: Some("Invoice arrived after closing".into()),
+        },
+    )
+    .await?;
     inv.record_cost_basis(
         db,
         &manager.scope,
@@ -5170,6 +5241,21 @@ async fn main() -> Result<(), BoxError> {
             row.line.item_id == equal_rate_item
                 && eq_dec(&row.line.closing_quantity, "15")
                 && eq_dec(&row.line.closing_value, "350")
+        }),
+    )?;
+    let agreed_correction = inv
+        .get_transaction(db, &manager.scope, c2, agreed_correction.id)
+        .await?;
+    check(
+        "matching output rates both rise to 30 and reprice the correction to 150",
+        agreed_correction.entries.iter().any(|entry| {
+            entry.role == "stock"
+                && eq_dec(entry.unit_cost.as_deref().unwrap_or(""), "30")
+                && eq_dec(entry.extended_cost.as_deref().unwrap_or(""), "-150")
+        }) && c2_nov_r2.lines.iter().any(|row| {
+            row.line.item_id == agreed_output.item_id
+                && eq_dec(&row.line.closing_quantity, "15")
+                && eq_dec(&row.line.closing_value, "450")
         }),
     )?;
     let carry_issue = inv

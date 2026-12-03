@@ -262,7 +262,6 @@ DECLARE
  v_cur_v numeric;
  v_uc numeric;
  v_ec numeric;
- v_root_uc numeric;
  v_absorbed numeric;
  v_explicit_out numeric;
  v_derived_curr text;
@@ -430,18 +429,16 @@ BEGIN
     IF r_ent.posting_source = 'explicit' OR r_ent.has_basis THEN
      v_ec := GREATEST(0::numeric, COALESCE(r_ent.explicit_extended_cost, r_ent.basis_ec));
      v_uc := round(v_ec / r_ent.native_quantity, 12);
-    ELSIF cardinality(r_ent.root_entries) > 1 THEN
-     v_uc := r_ent.posting_uc;
-     v_ec := r_ent.posting_ec;
     ELSE
-     SELECT root_rate INTO v_root_uc FROM factory_inventory_correction_root_rate(
+     SELECT CASE WHEN ambiguous THEN r_ent.posting_uc ELSE COALESCE(root_rate, 0) END,
+            CASE WHEN ambiguous THEN r_ent.posting_ec ELSE round(r_ent.native_quantity * COALESCE(root_rate, 0), 12) END
+     INTO v_uc, v_ec
+     FROM factory_inventory_correction_root_rate(
       p_company_id, r_ent.root_entries, v_entry_uc, v_prior_by_entry,
       CASE WHEN r_ent.root_date >= p_period_start OR r_ent.root_entries IS NULL THEN
        CASE WHEN v_cur_q > 0 THEN round(v_cur_v / v_cur_q, 12) ELSE COALESCE((v_carry_uc->>v_mkey)::numeric, 0) END
       END
      );
-     v_uc := COALESCE(v_root_uc, 0);
-     v_ec := round(r_ent.native_quantity * v_uc, 12);
     END IF;
    END IF;
    v_cur_q := v_cur_q + r_ent.native_quantity;
@@ -711,18 +708,16 @@ BEGIN
         AND (r_ent.posting_source = 'explicit' OR r_ent.has_basis) THEN
       v_ec := COALESCE(r_ent.explicit_extended_cost, r_ent.basis_ec);
       v_uc := round(abs(v_ec / r_ent.native_quantity), 12);
-     ELSIF cardinality(r_ent.root_entries) > 1 THEN
-      v_uc := r_ent.posting_uc;
-      v_ec := r_ent.posting_ec;
      ELSE
-      SELECT root_rate INTO v_root_uc FROM factory_inventory_correction_root_rate(
+      SELECT CASE WHEN ambiguous THEN r_ent.posting_uc ELSE COALESCE(root_rate, 0) END,
+             CASE WHEN ambiguous THEN r_ent.posting_ec ELSE round(r_ent.native_quantity * COALESCE(root_rate, 0), 12) END
+      INTO v_uc, v_ec
+      FROM factory_inventory_correction_root_rate(
        p_company_id, r_ent.root_entries, v_entry_uc, v_prior_by_entry,
        CASE WHEN r_ent.root_date >= p_period_start OR r_ent.root_entries IS NULL THEN
         CASE WHEN v_cur_q > 0 THEN round(v_cur_v / v_cur_q, 12) ELSE COALESCE((v_carry_uc->>v_mkey)::numeric, 0) END
        END
       );
-      v_uc := COALESCE(v_root_uc, 0);
-      v_ec := round(r_ent.native_quantity * v_uc, 12);
      END IF;
      IF r_ent.native_quantity < 0 THEN
       IF v_cur_q + r_ent.native_quantity <= 0 THEN
