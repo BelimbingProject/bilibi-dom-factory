@@ -4471,6 +4471,15 @@ async fn main() -> Result<(), BoxError> {
     };
     inv.record_consumption(db, &manager.scope, c2, &review_issue)
         .await?;
+    let replay_material = chrono_material!("C2-REPLAY", "Open settlement material");
+    let replay_nov_receipt =
+        chrono_receipt!("c2-replay-nov-receipt", replay_material, "10", "10", 20, 8);
+    let mut replay_issue_request = review_issue.clone();
+    replay_issue_request.request_id = "c2-replay-nov-issue".into();
+    replay_issue_request.lines[0].item_id = replay_material.item_id;
+    replay_issue_request.lines[0].quantity = dec("5");
+    inv.record_consumption(db, &manager.scope, c2, &replay_issue_request)
+        .await?;
     let paused_material = chrono_material!("C2-PAUSE", "Settled depleted material");
     let depleted_receipt = chrono_receipt!("c2-pause-original", paused_material, "10", "10", 26, 8);
     let mut depleted_issue = review_issue.clone();
@@ -4923,6 +4932,64 @@ async fn main() -> Result<(), BoxError> {
     let before_open_issue = inv
         .preview_period_closing(db, &manager.scope, c2, 2026, 11)
         .await?;
+    let replay_dec_receipt = inv
+        .record_receipt(
+            db,
+            &manager.scope,
+            c2,
+            &PostingRequest {
+                request_id: "c2-replay-dec-receipt".into(),
+                evidence: "December receipt".into(),
+                effective_at: Some(utc_time(2026, 12, 1, 8)),
+                lines: vec![StockLine {
+                    unit_cost: Some(dec("10")),
+                    ..replay_issue_request.lines[0].clone()
+                }],
+                ..PostingRequest::default()
+            },
+        )
+        .await?;
+    replay_issue_request.request_id = "c2-replay-dec-issue".into();
+    replay_issue_request.effective_at = Some(utc_time(2026, 12, 2, 8));
+    let replay_dec_issue = inv
+        .record_consumption(db, &manager.scope, c2, &replay_issue_request)
+        .await?;
+    inv.record_cost_basis(
+        db,
+        &manager.scope,
+        c2,
+        &CostBasisRequest {
+            request_id: "c2-replay-nov-settlement".into(),
+            transaction_entry_id: entry_id(&replay_nov_receipt, 0),
+            unit_cost: None,
+            extended_cost: Some(dec("200")),
+            evidence: "November receipt invoice".into(),
+            reason: Some("Invoice arrived after closing".into()),
+        },
+    )
+    .await?;
+    let replay_dec_settlement = CostBasisRequest {
+        request_id: "c2-replay-dec-settlement".into(),
+        transaction_entry_id: entry_id(&replay_dec_receipt, 0),
+        unit_cost: None,
+        extended_cost: Some(dec("60")),
+        evidence: "December receipt invoice".into(),
+        reason: None,
+    };
+    let blocked_settlement = inv
+        .record_cost_basis(db, &manager.scope, c2, &replay_dec_settlement)
+        .await;
+    let unchanged_issue = inv
+        .get_transaction(db, &manager.scope, c2, replay_dec_issue.id)
+        .await?;
+    check(
+        "open settlement rolls back while November is stale",
+        matches!(blocked_settlement, Err(InvError::Access(bilibi_database::Error::Refused(ref message)))
+            if message == &InvError::PostingNeedsRecalculation("2026-11".into()).to_string())
+            && unchanged_issue.entries.iter().any(|entry| {
+                entry.role == "stock" && eq_dec(entry.extended_cost.as_deref().unwrap_or(""), "-50")
+            }),
+    )?;
     review_issue.request_id = "c2-review-dec-issue".into();
     review_issue.effective_at = Some(utc_time(2026, 12, 1, 8));
     review_issue.lines[0].quantity = dec("5");
@@ -5000,6 +5067,19 @@ async fn main() -> Result<(), BoxError> {
     let carry_issue = inv
         .get_transaction(db, &manager.scope, c2, carry_issue.id)
         .await?;
+    let saved_settlement = inv
+        .record_cost_basis(db, &manager.scope, c2, &replay_dec_settlement)
+        .await?;
+    let repriced_issue = inv
+        .get_transaction(db, &manager.scope, c2, replay_dec_issue.id)
+        .await?;
+    check(
+        "December settlement adds 10 and reprices the issue to 80 after recalculation",
+        eq_dec(&saved_settlement.extended_cost, "10")
+            && repriced_issue.entries.iter().any(|entry| {
+                entry.role == "stock" && eq_dec(entry.extended_cost.as_deref().unwrap_or(""), "-80")
+            }),
+    )?;
     inv.record_receipt(db, &manager.scope, c2, &new_receipt)
         .await?;
     let new_stock = inv

@@ -82,9 +82,30 @@ pub(crate) async fn ensure_materials_current(
     company: i64,
     materials: &[i64],
 ) -> Result<(), Error> {
+    if let Some(period) = pending_material_closings(client, tenant, company, materials, None)
+        .await?
+        .into_iter()
+        .map(|(_, period)| period)
+        .min()
+    {
+        return Err(Error::PostingNeedsRecalculation(period));
+    }
+    Ok(())
+}
+
+pub(crate) async fn pending_material_closings(
+    client: &(impl GenericClient + Sync),
+    tenant: i64,
+    company: i64,
+    materials: &[i64],
+    resolving_end: Option<&str>,
+) -> Result<Vec<(i64, String)>, bilibi_database::Error> {
+    if materials.is_empty() {
+        return Ok(Vec::new());
+    }
     let downstream = revaluation::DOWNSTREAM_TRANSFORM_JOINS;
-    let pending = client
-        .query_opt(
+    Ok(client
+        .query(
             &format!(
                 "WITH RECURSIVE affected(material_id, from_date, timezone, period_start) AS (
                 SELECT e.material_id, (t.effective_at AT TIME ZONE c.timezone)::date,
@@ -99,6 +120,7 @@ pub(crate) async fn ensure_materials_current(
                   AND e.transaction_id=t.id AND e.role='stock' AND e.native_quantity > 0
                   AND (t.kind='transform' OR e.id=cb.transaction_entry_id)
                 WHERE c.tenant_id=$1 AND c.company_id=$2
+                  AND c.period_end IS DISTINCT FROM $4::text::date
                   AND (t.effective_at AT TIME ZONE c.timezone)::date <= c.period_end
                   AND NOT EXISTS (
                       SELECT 1 FROM factory_inventory_closings next
@@ -109,17 +131,16 @@ pub(crate) async fn ensure_materials_current(
                 FROM affected a
                 {downstream}
              )
-             SELECT to_char(period_start, 'YYYY-MM') FROM affected
+             SELECT material_id, to_char(min(period_start), 'YYYY-MM') FROM affected
              WHERE material_id=ANY($3)
-             ORDER BY period_start LIMIT 1"
+             GROUP BY material_id"
             ),
-            &[&tenant, &company, &materials],
+            &[&tenant, &company, &materials, &resolving_end],
         )
-        .await?;
-    if let Some(row) = pending {
-        return Err(Error::PostingNeedsRecalculation(row.get(0)));
-    }
-    Ok(())
+        .await?
+        .into_iter()
+        .map(|row| (row.get(0), row.get(1)))
+        .collect())
 }
 
 async fn check_period_sequence(

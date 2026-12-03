@@ -227,6 +227,23 @@ pub(crate) async fn plan_open_wacd(
     if let Some(affected) = affected {
         adjustments.retain(|row| affected.contains(&row.material_id));
     }
+    let mut materials: Vec<i64> = adjustments.iter().map(|row| row.material_id).collect();
+    if closing_end.is_none() {
+        materials.extend(seeds.unwrap_or_default());
+    }
+    materials.sort_unstable();
+    materials.dedup();
+    let pending =
+        crate::closing::pending_material_closings(client, tenant, company, &materials, closing_end)
+            .await?;
+    if closing_end.is_some() {
+        let deferred: HashSet<_> = pending.into_iter().map(|(material, _)| material).collect();
+        adjustments.retain(|row| !deferred.contains(&row.material_id));
+    } else if let Some(period) = pending.into_iter().map(|(_, period)| period).min() {
+        return Err(bilibi_database::Error::refused(
+            Error::PostingNeedsRecalculation(period),
+        ));
+    }
     Ok(adjustments)
 }
 
