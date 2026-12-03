@@ -109,11 +109,7 @@ pub enum Error {
 }
 impl From<tokio_postgres::Error> for Error {
     fn from(error: tokio_postgres::Error) -> Self {
-        if error.code().is_some_and(|code| code.code() == "PIV01") {
-            Self::AmbiguousCorrectionCost
-        } else {
-            Self::Access(error.into())
-        }
+        Self::Access(error.into())
     }
 }
 fn fields(errors: &[FieldError]) -> String {

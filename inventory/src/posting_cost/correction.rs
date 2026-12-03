@@ -74,10 +74,11 @@ pub(super) async fn plan_correction_costs(
             .sql()
             .query_opt(
                 "SELECT root_entry_qty > 0 AS positive,
-                        CASE WHEN NOT $7 THEN
-                          factory_inventory_correction_root_rate($1, root_entries)::numeric(36,12)::text
-                        END AS root_uc
-                 FROM factory_inventory_correction_roots($1, $2, $3, $4, $5, $6)",
+                        root_rate::numeric(36,12)::text AS root_uc,
+                        COALESCE(ambiguous, false) AS ambiguous
+                 FROM factory_inventory_correction_roots($1, $2, $3, $4, $5, $6)
+                 LEFT JOIN LATERAL factory_inventory_correction_root_rate($1, root_entries)
+                   ON NOT $7",
                 &[
                     &company,
                     &root_id,
@@ -89,6 +90,12 @@ pub(super) async fn plan_correction_costs(
                 ],
             )
             .await?;
+        if root_entry
+            .as_ref()
+            .is_some_and(|row| row.get::<_, bool>("ambiguous"))
+        {
+            return Err(Error::AmbiguousCorrectionCost);
+        }
         let inflow_root = root_kind == "receipt"
             || root_kind == "output"
             || (root_kind == "transform"

@@ -210,14 +210,8 @@ CREATE FUNCTION factory_inventory_correction_root_rate(
  p_replayed_rates jsonb DEFAULT '{}'::jsonb,
  p_prior_adjustments jsonb DEFAULT '{}'::jsonb,
  p_pool_rate numeric DEFAULT NULL
-) RETURNS numeric LANGUAGE plpgsql STABLE AS $$
-DECLARE
- v_min numeric;
- v_max numeric;
- v_replayed numeric;
-BEGIN
- SELECT min(rate), max(rate), max(replayed)
- INTO v_min, v_max, v_replayed
+) RETURNS TABLE(root_rate numeric, ambiguous boolean) LANGUAGE sql STABLE AS $$
+ SELECT COALESCE(max(replayed), p_pool_rate, min(rate)), min(rate) <> max(rate)
  FROM (
   SELECT (p_replayed_rates->>e.id::text)::numeric AS replayed,
          COALESCE(
@@ -229,13 +223,7 @@ BEGIN
          ) AS rate
   FROM factory_inventory_transaction_entries e
   WHERE e.company_id = p_company_id AND e.id = ANY(p_entries)
- ) AS rates;
- IF v_min <> v_max THEN
-  RAISE EXCEPTION 'Enter an explicit cost because the matching original lines have different unit costs'
-   USING ERRCODE = 'PIV01';
- END IF;
- RETURN COALESCE(v_replayed, p_pool_rate, v_min);
-END;
+ ) AS rates
 $$;
 
 -- Day-by-day Weighted Average Date (WACD) recalculation for one company and
@@ -390,6 +378,8 @@ BEGIN
      WHERE cb.company_id = p_company_id AND cb.transaction_entry_id = e.id AND cb.entry_kind = 'cost_basis'
     ) AS has_basis,
     p.explicit_extended_cost,
+    p.unit_cost AS posting_uc,
+    p.extended_cost AS posting_ec,
     COALESCE((
      SELECT sum(cb.extended_cost)
      FROM factory_inventory_cost_entries cb
@@ -440,8 +430,11 @@ BEGIN
     IF r_ent.posting_source = 'explicit' OR r_ent.has_basis THEN
      v_ec := GREATEST(0::numeric, COALESCE(r_ent.explicit_extended_cost, r_ent.basis_ec));
      v_uc := round(v_ec / r_ent.native_quantity, 12);
+    ELSIF cardinality(r_ent.root_entries) > 1 THEN
+     v_uc := r_ent.posting_uc;
+     v_ec := r_ent.posting_ec;
     ELSE
-     v_root_uc := factory_inventory_correction_root_rate(
+     SELECT root_rate INTO v_root_uc FROM factory_inventory_correction_root_rate(
       p_company_id, r_ent.root_entries, v_entry_uc, v_prior_by_entry,
       CASE WHEN r_ent.root_date >= p_period_start OR r_ent.root_entries IS NULL THEN
        CASE WHEN v_cur_q > 0 THEN round(v_cur_v / v_cur_q, 12) ELSE COALESCE((v_carry_uc->>v_mkey)::numeric, 0) END
@@ -683,6 +676,8 @@ BEGIN
       rt.root_date,
       COALESCE(p.cost_source, 'explicit') AS posting_source,
       p.explicit_extended_cost,
+      p.unit_cost AS posting_uc,
+      p.extended_cost AS posting_ec,
       EXISTS(
        SELECT 1 FROM factory_inventory_cost_entries cb
        WHERE cb.company_id = p_company_id AND cb.transaction_entry_id = e.id AND cb.entry_kind = 'cost_basis'
@@ -716,8 +711,11 @@ BEGIN
         AND (r_ent.posting_source = 'explicit' OR r_ent.has_basis) THEN
       v_ec := COALESCE(r_ent.explicit_extended_cost, r_ent.basis_ec);
       v_uc := round(abs(v_ec / r_ent.native_quantity), 12);
+     ELSIF cardinality(r_ent.root_entries) > 1 THEN
+      v_uc := r_ent.posting_uc;
+      v_ec := r_ent.posting_ec;
      ELSE
-      v_root_uc := factory_inventory_correction_root_rate(
+      SELECT root_rate INTO v_root_uc FROM factory_inventory_correction_root_rate(
        p_company_id, r_ent.root_entries, v_entry_uc, v_prior_by_entry,
        CASE WHEN r_ent.root_date >= p_period_start OR r_ent.root_entries IS NULL THEN
         CASE WHEN v_cur_q > 0 THEN round(v_cur_v / v_cur_q, 12) ELSE COALESCE((v_carry_uc->>v_mkey)::numeric, 0) END

@@ -4544,6 +4544,7 @@ async fn main() -> Result<(), BoxError> {
         10
     );
     let mut partial_corrections = Vec::new();
+    let mut equal_rate_correction = None;
     for (sku, rates, partial_cost) in [
         ("C2-RATES-LOW-FIRST", ["10", "30"], "350"),
         ("C2-RATES-HIGH-FIRST", ["30", "10"], "350"),
@@ -4601,6 +4602,9 @@ async fn main() -> Result<(), BoxError> {
         let posted = inv
             .record_correction(db, &manager.scope, c2, &partial)
             .await?;
+        if rates[0] == rates[1] {
+            equal_rate_correction = Some((material.item_id, entry_id(&root, 0), posted.id));
+        }
         check(
             &format!("{sku} books the explicit or agreed correction cost"),
             posted.entries.iter().any(|entry| {
@@ -4878,6 +4882,22 @@ async fn main() -> Result<(), BoxError> {
             },
         )
         .await?;
+    let (equal_rate_item, revised_receipt_entry, accepted_correction_id) =
+        equal_rate_correction.ok_or("missing equal-rate correction")?;
+    inv.record_cost_basis(
+        db,
+        &manager.scope,
+        c2,
+        &CostBasisRequest {
+            request_id: "c2-equal-rate-late-settlement".into(),
+            transaction_entry_id: revised_receipt_entry,
+            unit_cost: Some(dec("30")),
+            extended_cost: None,
+            evidence: "Final receipt invoice".into(),
+            reason: Some("Invoice arrived after closing".into()),
+        },
+    )
+    .await?;
     let aout_val_700 = inv
         .get_material_valuation(db, &manager.scope, c2, m_aout.item_id, None)
         .await?;
@@ -5137,6 +5157,21 @@ async fn main() -> Result<(), BoxError> {
             },
         )
         .await?;
+    let accepted_correction = inv
+        .get_transaction(db, &manager.scope, c2, accepted_correction_id)
+        .await?;
+    check(
+        "late settlement preserves the accepted correction at 10 per unit on recalculation",
+        accepted_correction.entries.iter().any(|entry| {
+            entry.role == "stock"
+                && eq_dec(entry.unit_cost.as_deref().unwrap_or(""), "10")
+                && eq_dec(entry.extended_cost.as_deref().unwrap_or(""), "-50")
+        }) && c2_nov_r2.lines.iter().any(|row| {
+            row.line.item_id == equal_rate_item
+                && eq_dec(&row.line.closing_quantity, "15")
+                && eq_dec(&row.line.closing_value, "350")
+        }),
+    )?;
     let carry_issue = inv
         .get_transaction(db, &manager.scope, c2, carry_issue.id)
         .await?;
