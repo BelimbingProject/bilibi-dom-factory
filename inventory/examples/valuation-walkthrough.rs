@@ -4471,6 +4471,24 @@ async fn main() -> Result<(), BoxError> {
     };
     inv.record_consumption(db, &manager.scope, c2, &review_issue)
         .await?;
+    let paused_material = chrono_material!("C2-PAUSE", "Settled depleted material");
+    let depleted_receipt = chrono_receipt!("c2-pause-original", paused_material, "10", "10", 26, 8);
+    let mut depleted_issue = review_issue.clone();
+    depleted_issue.request_id = "c2-pause-deplete".into();
+    depleted_issue.effective_at = Some(utc_time(2026, 11, 27, 8));
+    depleted_issue.lines[0].item_id = paused_material.item_id;
+    inv.record_consumption(db, &manager.scope, c2, &depleted_issue)
+        .await?;
+    let new_receipt = PostingRequest {
+        request_id: "c2-pause-new-receipt".into(),
+        evidence: "New stock receipt".into(),
+        effective_at: Some(utc_time(2026, 12, 2, 8)),
+        lines: vec![StockLine {
+            unit_cost: Some(dec("10")),
+            ..depleted_issue.lines[0].clone()
+        }],
+        ..PostingRequest::default()
+    };
     let c2_nov_p1 = inv
         .preview_period_closing(db, &manager.scope, c2, 2026, 11)
         .await?;
@@ -4770,6 +4788,41 @@ async fn main() -> Result<(), BoxError> {
         },
     )
     .await?;
+    check(
+        "depleted material closes with zero quantity and value",
+        eq_dec(&c2_line(paused_material.item_id).closing_quantity, "0")
+            && eq_dec(&c2_line(paused_material.item_id).closing_value, "0"),
+    )?;
+    inv.record_cost_basis(
+        db,
+        &manager.scope,
+        c2,
+        &CostBasisRequest {
+            request_id: "c2-pause-settlement".into(),
+            transaction_entry_id: entry_id(&depleted_receipt, 0),
+            unit_cost: None,
+            extended_cost: Some(dec("200")),
+            evidence: "Settled receipt invoice".into(),
+            reason: Some("Invoice received after close".into()),
+        },
+    )
+    .await?;
+    let blocked = inv
+        .record_receipt(db, &manager.scope, c2, &new_receipt)
+        .await;
+    check(
+        "closed settlement pauses new receipts for the depleted material",
+        matches!(blocked, Err(InvError::PostingNeedsRecalculation(ref period)) if period == "2026-11"),
+    )?;
+    let before_open_issue = inv
+        .preview_period_closing(db, &manager.scope, c2, 2026, 11)
+        .await?;
+    review_issue.request_id = "c2-review-dec-issue".into();
+    review_issue.effective_at = Some(utc_time(2026, 12, 1, 8));
+    review_issue.lines[0].quantity = dec("5");
+    let new_issue = inv
+        .record_consumption(db, &manager.scope, c2, &review_issue)
+        .await?;
     inv.record_cost_basis(
         db,
         &manager.scope,
@@ -4784,15 +4837,6 @@ async fn main() -> Result<(), BoxError> {
         },
     )
     .await?;
-    let before_open_issue = inv
-        .preview_period_closing(db, &manager.scope, c2, 2026, 11)
-        .await?;
-    review_issue.request_id = "c2-review-dec-issue".into();
-    review_issue.effective_at = Some(utc_time(2026, 12, 1, 8));
-    review_issue.lines[0].quantity = dec("5");
-    let new_issue = inv
-        .record_consumption(db, &manager.scope, c2, &review_issue)
-        .await?;
     let stale = inv
         .close_period(
             db,
@@ -4808,7 +4852,7 @@ async fn main() -> Result<(), BoxError> {
         )
         .await;
     check(
-        "a new open-period delta invalidates the reviewed closing",
+        "a settlement with a new open-period delta invalidates the reviewed closing",
         matches!(stale, Err(InvError::ClosingPreviewChanged)),
     )?;
     let c2_nov_p2 = inv
@@ -4822,18 +4866,16 @@ async fn main() -> Result<(), BoxError> {
     let open_agent_preview = plans.preview(db, &manager.browser, &open_plan).await?;
     check(
         "closing and agent reviews show the same exact open-period delta",
-        c2_nov_p2
-            .open_revaluations
-            .iter()
-            .any(|a| a.transaction_id == new_issue.id && eq_dec(&a.adjustment_extended_cost, "50"))
-            && open_agent_preview["results"][0]["preview"]["result"]["open_revaluations"]
-                .as_array()
-                .is_some_and(|rows| {
-                    rows.iter().any(|a| {
-                        a["transaction_id"] == new_issue.id
-                            && eq_dec(a["adjustment_extended_cost"].as_str().unwrap_or(""), "50")
-                    })
-                }),
+        c2_nov_p2.open_revaluations.iter().any(|a| {
+            a.transaction_id == new_issue.id && eq_dec(&a.adjustment_extended_cost, "-50")
+        }) && open_agent_preview["results"][0]["preview"]["result"]["open_revaluations"]
+            .as_array()
+            .is_some_and(|rows| {
+                rows.iter().any(|a| {
+                    a["transaction_id"] == new_issue.id
+                        && eq_dec(a["adjustment_extended_cost"].as_str().unwrap_or(""), "-50")
+                })
+            }),
     )?;
     let c2_nov_r2 = inv
         .close_period(
@@ -4852,6 +4894,16 @@ async fn main() -> Result<(), BoxError> {
     let carry_issue = inv
         .get_transaction(db, &manager.scope, c2, carry_issue.id)
         .await?;
+    inv.record_receipt(db, &manager.scope, c2, &new_receipt)
+        .await?;
+    let new_stock = inv
+        .get_material_valuation(db, &manager.scope, c2, paused_material.item_id, None)
+        .await?;
+    check(
+        "recalculation releases the receipt and new stock carries only its own cost",
+        eq_dec(&new_stock.summary.on_hand_quantity, "10")
+            && eq_dec(&new_stock.summary.total_value, "100"),
+    )?;
     inv.record_receipt(
         db,
         &manager.scope,

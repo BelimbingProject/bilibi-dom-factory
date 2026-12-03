@@ -390,6 +390,8 @@ pub(crate) async fn post(
         }
         materials.insert(item, material);
     }
+    let material_ids: Vec<i64> = materials.values().map(|(id, _)| *id).collect();
+    crate::closing::ensure_materials_current(tx.sql(), tenant, company, &material_ids).await?;
     for line in request.all_lines() {
         for location in [line.location_id, line.from_location_id, line.to_location_id]
             .into_iter()

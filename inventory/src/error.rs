@@ -77,6 +77,10 @@ pub enum Error {
     InvalidDefaultCurrency,
     #[error("Inventory period {0} is closed")]
     PeriodClosed(String),
+    #[error(
+        "Recalculate the {0} inventory closing before posting movements for the affected material"
+    )]
+    PostingNeedsRecalculation(String),
     #[error("Earlier inventory period {0} must be closed first")]
     PriorPeriodOpen(String),
     #[error("Earlier inventory period {0} needs recalculation first")]

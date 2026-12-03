@@ -76,6 +76,39 @@ struct RawPreviewLine {
     line: ClosingPreviewLine,
 }
 
+pub(crate) async fn ensure_materials_current(
+    client: &(impl GenericClient + Sync),
+    tenant: i64,
+    company: i64,
+    materials: &[i64],
+) -> Result<(), Error> {
+    let pending = client
+        .query_opt(
+            "SELECT to_char(c.period_start, 'YYYY-MM')
+             FROM factory_inventory_closings c
+             WHERE c.tenant_id=$1 AND c.company_id=$2
+               AND NOT EXISTS (
+                   SELECT 1 FROM factory_inventory_closings next
+                   WHERE next.company_id=c.company_id AND next.supersedes_closing_id=c.id
+               )
+               AND EXISTS (
+                   SELECT 1 FROM factory_inventory_cost_entries cb
+                   JOIN factory_inventory_transactions t ON t.company_id=cb.company_id
+                     AND t.id=cb.transaction_id
+                   WHERE cb.tenant_id=$1 AND cb.company_id=$2 AND cb.material_id=ANY($3)
+                     AND cb.entry_kind='cost_basis' AND cb.recorded_at > c.recorded_at
+                     AND (t.effective_at AT TIME ZONE c.timezone)::date <= c.period_end
+               )
+             ORDER BY c.period_start LIMIT 1",
+            &[&tenant, &company, &materials],
+        )
+        .await?;
+    if let Some(row) = pending {
+        return Err(Error::PostingNeedsRecalculation(row.get(0)));
+    }
+    Ok(())
+}
+
 async fn check_period_sequence(
     client: &(impl GenericClient + Sync),
     tenant: i64,
