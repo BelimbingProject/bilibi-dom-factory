@@ -117,7 +117,7 @@ CREATE TABLE factory_inventory_cost_entries (
  CONSTRAINT factory_inventory_cost_entries_native_unit_foreign FOREIGN KEY(company_id,native_unit_id) REFERENCES factory_inventory_units(company_id,id),
  CONSTRAINT factory_inventory_cost_entries_request_unique UNIQUE(company_id,request_id),
  CONSTRAINT factory_inventory_cost_entries_kind CHECK(entry_kind IN ('posting','cost_basis','revaluation','period_adjustment')),
- CONSTRAINT factory_inventory_cost_entries_source CHECK(cost_source IN ('explicit','derived_transform','wacd_issue','transfer','correction_pro_rata','period_recalculation')),
+ CONSTRAINT factory_inventory_cost_entries_source CHECK(cost_source IN ('explicit','derived_transform','wacd_issue','transfer','period_recalculation')),
  CONSTRAINT factory_inventory_cost_entries_currency CHECK(currency_code ~ '^[A-Z]{3}$'),
  CONSTRAINT factory_inventory_cost_entries_numbers CHECK(
    native_quantity <> 'NaN'::numeric
@@ -163,67 +163,17 @@ END;
 $$;
 CREATE TRIGGER factory_inventory_cost_entries_entry_guard BEFORE INSERT ON factory_inventory_cost_entries FOR EACH ROW EXECUTE FUNCTION factory_inventory_cost_entries_check_entry();
 
-CREATE FUNCTION factory_inventory_relocation_quantities(
- p_materials bigint[], p_quantities numeric[], p_priced boolean[]
-) RETURNS TABLE(line_number bigint, previous_quantity numeric, cumulative numeric)
-LANGUAGE sql IMMUTABLE AS $$
- SELECT line_number, cumulative - quantity, cumulative
- FROM (
-  SELECT line_number, quantity,
-   sum(quantity) OVER (PARTITION BY material, quantity > 0 ORDER BY line_number) AS cumulative,
-   sum(quantity) OVER (PARTITION BY material) AS net,
-   bool_or(priced) OVER (PARTITION BY material) AS has_price
-  FROM unnest(p_materials, p_quantities, p_priced) WITH ORDINALITY AS e(material, quantity, priced, line_number)
- ) AS legs
- WHERE net = 0 AND NOT has_price
-$$;
-
-CREATE FUNCTION factory_inventory_correction_roots(
+CREATE FUNCTION factory_inventory_correction_root_is_output(
  p_company_id bigint, p_transaction_id bigint, p_material_id bigint,
- p_location_id bigint, p_identity_id bigint, p_root_kind text
-) RETURNS TABLE(root_entry_qty numeric, root_entries bigint[])
-LANGUAGE sql STABLE AS $$
- WITH candidates AS (
-  SELECT e.id, e.native_quantity, e.location_id, e.identity_id
-  FROM factory_inventory_transaction_entries e
-  WHERE e.company_id = p_company_id AND e.transaction_id = p_transaction_id
-    AND e.material_id = p_material_id AND e.role = 'stock'
- ), best AS (
-  SELECT * FROM candidates
-  ORDER BY (identity_id IS NOT DISTINCT FROM p_identity_id) DESC,
-           (location_id = p_location_id) DESC, id
-  LIMIT 1
- )
- SELECT b.native_quantity, ARRAY(
-  SELECT e.id FROM candidates e
-  WHERE e.id = b.id
-     OR (p_identity_id IS NULL AND b.identity_id IS NULL AND e.identity_id IS NULL
-         AND b.location_id = p_location_id AND e.location_id = p_location_id
-         AND (p_root_kind IN ('receipt', 'output') OR (p_root_kind = 'transform' AND b.native_quantity > 0))
-         AND (e.native_quantity > 0) = (b.native_quantity > 0))
- )
- FROM best b
-$$;
-
-CREATE FUNCTION factory_inventory_correction_root_rate(
- p_company_id bigint, p_entries bigint[],
- p_replayed_rates jsonb DEFAULT '{}'::jsonb,
- p_prior_adjustments jsonb DEFAULT '{}'::jsonb,
- p_pool_rate numeric DEFAULT NULL
-) RETURNS TABLE(root_rate numeric, ambiguous boolean) LANGUAGE sql STABLE AS $$
- SELECT COALESCE(max(replayed), p_pool_rate, min(rate)), min(rate) <> max(rate)
- FROM (
-  SELECT (p_replayed_rates->>e.id::text)::numeric AS replayed,
-         COALESCE(
-          (p_replayed_rates->>e.id::text)::numeric,
-          round(abs((COALESCE((
-           SELECT sum(c.extended_cost) FROM factory_inventory_cost_entries c
-           WHERE c.company_id = e.company_id AND c.transaction_entry_id = e.id
-          ), 0) + COALESCE((p_prior_adjustments->>e.id::text)::numeric, 0)) / e.native_quantity), 12)
-         ) AS rate
-  FROM factory_inventory_transaction_entries e
-  WHERE e.company_id = p_company_id AND e.id = ANY(p_entries)
- ) AS rates
+ p_location_id bigint, p_identity_id bigint
+) RETURNS boolean LANGUAGE sql STABLE AS $$
+ SELECT e.native_quantity > 0
+ FROM factory_inventory_transaction_entries e
+ WHERE e.company_id = p_company_id AND e.transaction_id = p_transaction_id
+   AND e.material_id = p_material_id AND e.role = 'stock'
+ ORDER BY (e.identity_id IS NOT DISTINCT FROM p_identity_id) DESC,
+          (e.location_id = p_location_id) DESC, e.id
+ LIMIT 1
 $$;
 
 -- Day-by-day Weighted Average Date (WACD) recalculation for one company and
@@ -281,13 +231,9 @@ DECLARE
  v_close_v numeric;
  v_close_uc numeric;
  v_adjustments jsonb := '[]'::jsonb;
- v_prior_by_entry jsonb;
  v_lines jsonb := '[]'::jsonb;
  v_totals jsonb := '[]'::jsonb;
 BEGIN
- SELECT COALESCE(jsonb_object_agg(a->>'transaction_entry_id', a->'adjustment_extended_cost'), '{}'::jsonb)
- INTO v_prior_by_entry
- FROM jsonb_array_elements(p_prior_adjustments) AS a;
  -- 1. Opening pool before p_period_start for every stocked material.
  FOR r_mat IN
   WITH prior_costs AS (
@@ -368,33 +314,22 @@ BEGIN
     e.material_id,
     e.native_quantity,
     t.kind,
-    rt.root_id,
     rt.root_kind,
-    rt.root_date,
-    COALESCE(p.cost_source, 'explicit') AS posting_source,
-    EXISTS(
-     SELECT 1 FROM factory_inventory_cost_entries cb
-     WHERE cb.company_id = p_company_id AND cb.transaction_entry_id = e.id AND cb.entry_kind = 'cost_basis'
-    ) AS has_basis,
-    p.explicit_extended_cost,
-    p.unit_cost AS posting_uc,
-    p.extended_cost AS posting_ec,
-    COALESCE((
+    CASE WHEN t.kind = 'correction' THEN p.explicit_extended_cost ELSE COALESCE((
      SELECT sum(cb.extended_cost)
      FROM factory_inventory_cost_entries cb
      WHERE cb.company_id = p_company_id AND cb.transaction_entry_id = e.id
-       AND (t.kind <> 'correction' OR cb.entry_kind IN ('posting','cost_basis'))
-    ), 0) AS basis_ec,
-    mr.root_entries,
-    mr.root_entry_qty
+    ), 0) END AS basis_ec,
+    CASE WHEN t.kind = 'correction' AND rt.root_kind = 'transform' THEN
+     factory_inventory_correction_root_is_output(
+      p_company_id, rt.root_id, e.material_id, e.location_id, e.identity_id
+     )
+    END AS root_is_output
    FROM factory_inventory_transaction_entries e
    JOIN factory_inventory_transactions t ON t.company_id = e.company_id AND t.id = e.transaction_id
    JOIN roots rt ON rt.tx_id = t.id
    LEFT JOIN factory_inventory_cost_entries p
      ON p.company_id = e.company_id AND p.transaction_entry_id = e.id AND p.entry_kind = 'posting'
-   LEFT JOIN LATERAL factory_inventory_correction_roots(
-    p_company_id, rt.root_id, e.material_id, e.location_id, e.identity_id, rt.root_kind
-   ) mr ON t.kind = 'correction'
    WHERE e.tenant_id = p_tenant_id AND e.company_id = p_company_id
      AND e.role = 'stock'
      AND (t.effective_at AT TIME ZONE p_timezone)::date = v_day
@@ -422,25 +357,8 @@ BEGIN
    v_ekey := r_ent.entry_id::text;
    v_cur_q := COALESCE((v_pool_qty->>v_mkey)::numeric, 0);
    v_cur_v := COALESCE((v_pool_val->>v_mkey)::numeric, 0);
-   IF r_ent.kind <> 'correction' THEN
-    v_ec := GREATEST(0::numeric, round(r_ent.basis_ec, 12));
-    v_uc := round(v_ec / r_ent.native_quantity, 12);
-   ELSE
-    IF r_ent.posting_source = 'explicit' OR r_ent.has_basis THEN
-     v_ec := GREATEST(0::numeric, COALESCE(r_ent.explicit_extended_cost, r_ent.basis_ec));
-     v_uc := round(v_ec / r_ent.native_quantity, 12);
-    ELSE
-     SELECT CASE WHEN ambiguous THEN r_ent.posting_uc ELSE COALESCE(root_rate, 0) END,
-            CASE WHEN ambiguous THEN r_ent.posting_ec ELSE round(r_ent.native_quantity * COALESCE(root_rate, 0), 12) END
-     INTO v_uc, v_ec
-     FROM factory_inventory_correction_root_rate(
-      p_company_id, r_ent.root_entries, v_entry_uc, v_prior_by_entry,
-      CASE WHEN r_ent.root_date >= p_period_start OR r_ent.root_entries IS NULL THEN
-       CASE WHEN v_cur_q > 0 THEN round(v_cur_v / v_cur_q, 12) ELSE COALESCE((v_carry_uc->>v_mkey)::numeric, 0) END
-      END
-     );
-    END IF;
-   END IF;
+   v_ec := GREATEST(0::numeric, round(r_ent.basis_ec, 12));
+   v_uc := round(v_ec / r_ent.native_quantity, 12);
    v_cur_q := v_cur_q + r_ent.native_quantity;
    v_cur_v := CASE WHEN v_cur_q <= 0 THEN 0 ELSE GREATEST(0::numeric, v_cur_v + v_ec) END;
    v_pool_qty := jsonb_set(v_pool_qty, ARRAY[v_mkey], to_jsonb(v_cur_q::text));
@@ -454,7 +372,7 @@ BEGIN
     v_rcpt_qty := jsonb_set(v_rcpt_qty, ARRAY[v_mkey], to_jsonb((COALESCE((v_rcpt_qty->>v_mkey)::numeric, 0) + r_ent.native_quantity)::text));
     v_rcpt_val := jsonb_set(v_rcpt_val, ARRAY[v_mkey], to_jsonb((COALESCE((v_rcpt_val->>v_mkey)::numeric, 0) + v_ec)::text));
    ELSIF r_ent.root_kind = 'output'
-      OR (r_ent.root_kind = 'transform' AND (r_ent.kind <> 'correction' OR COALESCE(r_ent.root_entry_qty > 0, false))) THEN
+      OR (r_ent.root_kind = 'transform' AND (r_ent.kind <> 'correction' OR COALESCE(r_ent.root_is_output, false))) THEN
     v_out_qty := jsonb_set(v_out_qty, ARRAY[v_mkey], to_jsonb((COALESCE((v_out_qty->>v_mkey)::numeric, 0) + r_ent.native_quantity)::text));
     v_out_val := jsonb_set(v_out_val, ARRAY[v_mkey], to_jsonb((COALESCE((v_out_val->>v_mkey)::numeric, 0) + v_ec)::text));
    ELSE
@@ -625,42 +543,17 @@ BEGIN
     END LOOP;
    ELSE
     FOR r_ent IN
-     WITH legs AS (
-      SELECT array_agg(e.id ORDER BY e.id) AS ids,
-             array_agg(e.material_id ORDER BY e.id) AS materials,
-             array_agg(e.native_quantity ORDER BY e.id) AS quantities,
-             array_agg(p.explicit_extended_cost IS NOT NULL ORDER BY e.id) AS priced
-      FROM factory_inventory_transaction_entries e
-      LEFT JOIN factory_inventory_cost_entries p
-        ON p.company_id=e.company_id AND p.transaction_entry_id=e.id AND p.entry_kind='posting'
-      WHERE e.tenant_id=p_tenant_id AND e.company_id=p_company_id
-        AND e.transaction_id=r_tx.id AND e.role='stock'
-     )
-     SELECT ids[q.line_number] AS entry_id, materials[q.line_number] AS material_id, q.previous_quantity, q.cumulative
-     FROM legs CROSS JOIN LATERAL factory_inventory_relocation_quantities(materials, quantities, priced) q
-    LOOP
-     v_mkey := r_ent.material_id::text;
-     v_ekey := r_ent.entry_id::text;
-     v_cur_q := COALESCE((v_pool_qty->>v_mkey)::numeric, 0);
-     v_cur_v := COALESCE((v_pool_val->>v_mkey)::numeric, 0);
-     v_uc := CASE WHEN v_cur_q > 0 THEN round(v_cur_v / v_cur_q, 12) ELSE COALESCE((v_carry_uc->>v_mkey)::numeric, 0) END;
-     v_ec := round(r_ent.cumulative * v_uc, 12) - round(r_ent.previous_quantity * v_uc, 12);
-     v_entry_uc := jsonb_set(v_entry_uc, ARRAY[v_ekey], to_jsonb(v_uc::text));
-     v_entry_ec := jsonb_set(v_entry_ec, ARRAY[v_ekey], to_jsonb(v_ec::text));
-    END LOOP;
-
-    FOR r_ent IN
-     WITH RECURSIVE anc(id, kind, effective_at, corrects_transaction_id) AS (
-      SELECT t.id, t.kind, t.effective_at, t.corrects_transaction_id
+     WITH RECURSIVE anc(id, kind, corrects_transaction_id) AS (
+      SELECT t.id, t.kind, t.corrects_transaction_id
       FROM factory_inventory_transactions t
       WHERE t.tenant_id = p_tenant_id AND t.company_id = p_company_id AND t.id = r_tx.id
       UNION ALL
-      SELECT p.id, p.kind, p.effective_at, p.corrects_transaction_id
+      SELECT p.id, p.kind, p.corrects_transaction_id
       FROM factory_inventory_transactions p
       JOIN anc a ON p.id = a.corrects_transaction_id
       WHERE p.tenant_id = p_tenant_id AND p.company_id = p_company_id
      ), rt AS (
-      SELECT id AS root_id, kind AS root_kind, (effective_at AT TIME ZONE p_timezone)::date AS root_date
+      SELECT id AS root_id, kind AS root_kind
       FROM anc
       WHERE corrects_transaction_id IS NULL
       LIMIT 1
@@ -670,30 +563,16 @@ BEGIN
       e.material_id,
       e.native_quantity,
       rt.root_kind,
-      rt.root_date,
-      COALESCE(p.cost_source, 'explicit') AS posting_source,
       p.explicit_extended_cost,
-      p.unit_cost AS posting_uc,
-      p.extended_cost AS posting_ec,
-      EXISTS(
-       SELECT 1 FROM factory_inventory_cost_entries cb
-       WHERE cb.company_id = p_company_id AND cb.transaction_entry_id = e.id AND cb.entry_kind = 'cost_basis'
-      ) AS has_basis,
-      COALESCE((
-       SELECT sum(cb.extended_cost)
-       FROM factory_inventory_cost_entries cb
-       WHERE cb.company_id = p_company_id AND cb.transaction_entry_id = e.id
-         AND cb.entry_kind IN ('posting','cost_basis')
-      ), 0) AS basis_ec,
-      mr.root_entries,
-      mr.root_entry_qty
+      CASE WHEN rt.root_kind = 'transform' THEN
+       factory_inventory_correction_root_is_output(
+        p_company_id, rt.root_id, e.material_id, e.location_id, e.identity_id
+       )
+      END AS root_is_output
      FROM factory_inventory_transaction_entries e
      CROSS JOIN rt
      LEFT JOIN factory_inventory_cost_entries p
        ON p.company_id = e.company_id AND p.transaction_entry_id = e.id AND p.entry_kind = 'posting'
-     LEFT JOIN LATERAL factory_inventory_correction_roots(
-      p_company_id, rt.root_id, e.material_id, e.location_id, e.identity_id, rt.root_kind
-     ) mr ON true
      WHERE e.tenant_id = p_tenant_id AND e.company_id = p_company_id
        AND e.transaction_id = r_tx.id
        AND e.role = 'stock'
@@ -704,21 +583,8 @@ BEGIN
      v_ekey := r_ent.entry_id::text;
      v_cur_q := COALESCE((v_pool_qty->>v_mkey)::numeric, 0);
      v_cur_v := COALESCE((v_pool_val->>v_mkey)::numeric, 0);
-     IF (r_ent.root_kind IN ('receipt', 'output') OR (r_ent.root_kind = 'transform' AND COALESCE(r_ent.root_entry_qty > 0, false)))
-        AND (r_ent.posting_source = 'explicit' OR r_ent.has_basis) THEN
-      v_ec := COALESCE(r_ent.explicit_extended_cost, r_ent.basis_ec);
-      v_uc := round(abs(v_ec / r_ent.native_quantity), 12);
-     ELSE
-      SELECT CASE WHEN ambiguous THEN r_ent.posting_uc ELSE COALESCE(root_rate, 0) END,
-             CASE WHEN ambiguous THEN r_ent.posting_ec ELSE round(r_ent.native_quantity * COALESCE(root_rate, 0), 12) END
-      INTO v_uc, v_ec
-      FROM factory_inventory_correction_root_rate(
-       p_company_id, r_ent.root_entries, v_entry_uc, v_prior_by_entry,
-       CASE WHEN r_ent.root_date >= p_period_start OR r_ent.root_entries IS NULL THEN
-        CASE WHEN v_cur_q > 0 THEN round(v_cur_v / v_cur_q, 12) ELSE COALESCE((v_carry_uc->>v_mkey)::numeric, 0) END
-       END
-      );
-     END IF;
+     v_ec := r_ent.explicit_extended_cost;
+     v_uc := round(abs(v_ec / r_ent.native_quantity), 12);
      IF r_ent.native_quantity < 0 THEN
       IF v_cur_q + r_ent.native_quantity <= 0 THEN
        v_ec := -v_cur_v;
@@ -738,7 +604,7 @@ BEGIN
      IF r_ent.root_kind = 'receipt' THEN
       v_rcpt_qty := jsonb_set(v_rcpt_qty, ARRAY[v_mkey], to_jsonb((COALESCE((v_rcpt_qty->>v_mkey)::numeric, 0) + r_ent.native_quantity)::text));
       v_rcpt_val := jsonb_set(v_rcpt_val, ARRAY[v_mkey], to_jsonb((COALESCE((v_rcpt_val->>v_mkey)::numeric, 0) + v_ec)::text));
-     ELSIF r_ent.root_kind = 'output' OR (r_ent.root_kind = 'transform' AND COALESCE(r_ent.root_entry_qty > 0, false)) THEN
+     ELSIF r_ent.root_kind = 'output' OR (r_ent.root_kind = 'transform' AND COALESCE(r_ent.root_is_output, false)) THEN
       v_out_qty := jsonb_set(v_out_qty, ARRAY[v_mkey], to_jsonb((COALESCE((v_out_qty->>v_mkey)::numeric, 0) + r_ent.native_quantity)::text));
       v_out_val := jsonb_set(v_out_val, ARRAY[v_mkey], to_jsonb((COALESCE((v_out_val->>v_mkey)::numeric, 0) + v_ec)::text));
      ELSE

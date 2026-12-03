@@ -238,6 +238,7 @@ pub(super) async fn run(
     let mut correction = request("correct", vec![line(item, b, -2)]);
     correction.reason = Some("measurement corrected".into());
     correction.corrects_transaction_id = Some(received.id);
+    correction.lines[0].extended_cost = Some(Decimal::ZERO);
     show(
         "correction subtracts 2",
         inventory
@@ -246,6 +247,9 @@ pub(super) async fn run(
     );
     correction.request_id = "self-funded".into();
     correction.lines = vec![line(item, b, 20), line(item, b, -10)];
+    for entry in &mut correction.lines {
+        entry.extended_cost = Some(Decimal::ZERO);
+    }
     refused(
         "own additions cannot fund withdrawals",
         inventory
@@ -394,6 +398,7 @@ pub(super) async fn run(
     );
     correction.request_id = "retired-correction".into();
     correction.lines = vec![line(item, a, 1)];
+    correction.lines[0].extended_cost = Some(Decimal::ZERO);
     show(
         "correction of retired material",
         inventory

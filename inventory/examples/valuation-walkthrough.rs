@@ -2004,6 +2004,7 @@ async fn main() -> Result<(), BoxError> {
                 item_id: m_tdst.item_id,
                 location_id: Some(loc1.id),
                 quantity: dec("-5"),
+                unit_cost: Some(dec("12")),
                 observation: Observation::Counted,
                 ..StockLine::default()
             }],
@@ -2085,6 +2086,7 @@ async fn main() -> Result<(), BoxError> {
                 item_id: m_rw.item_id,
                 location_id: Some(loc2.id),
                 quantity: dec("-5"),
+                unit_cost: Some(dec("10")),
                 observation: Observation::Counted,
                 ..StockLine::default()
             }],
@@ -2160,6 +2162,7 @@ async fn main() -> Result<(), BoxError> {
                 item_id: m_xfer.item_id,
                 location_id: Some(loc2.id),
                 quantity: dec("-10"),
+                unit_cost: Some(dec("10")),
                 observation: Observation::Counted,
                 ..StockLine::default()
             }],
@@ -2386,6 +2389,7 @@ async fn main() -> Result<(), BoxError> {
                 item_id: m_neg_out.item_id,
                 location_id: Some(loc1.id),
                 quantity: dec("-50"),
+                unit_cost: Some(dec("10")),
                 observation: Observation::Counted,
                 ..StockLine::default()
             }],
@@ -2515,6 +2519,7 @@ async fn main() -> Result<(), BoxError> {
                 item_id: m_negp_out.item_id,
                 location_id: Some(loc1.id),
                 quantity: dec("-10"),
+                unit_cost: Some(dec("10")),
                 observation: Observation::Counted,
                 ..StockLine::default()
             }],
@@ -2598,6 +2603,7 @@ async fn main() -> Result<(), BoxError> {
                 item_id: m_ec_in.item_id,
                 location_id: Some(loc1.id),
                 quantity: dec("10"),
+                unit_cost: Some(dec("10")),
                 observation: Observation::Counted,
                 ..StockLine::default()
             }],
@@ -2708,6 +2714,7 @@ async fn main() -> Result<(), BoxError> {
                 item_id: m_sc_in.item_id,
                 location_id: Some(loc1.id),
                 quantity: dec("10"),
+                unit_cost: Some(dec("10")),
                 observation: Observation::Counted,
                 ..StockLine::default()
             }],
@@ -2807,6 +2814,7 @@ async fn main() -> Result<(), BoxError> {
                 item_id: m_scw.item_id,
                 location_id: Some(loc1.id),
                 quantity: dec("10"),
+                unit_cost: Some(dec("15")),
                 observation: Observation::Counted,
                 ..StockLine::default()
             }],
@@ -2930,6 +2938,7 @@ async fn main() -> Result<(), BoxError> {
                 item_id: m_ti_in.item_id,
                 location_id: Some(loc1.id),
                 quantity: dec("10"),
+                unit_cost: Some(dec("10")),
                 observation: Observation::Counted,
                 ..StockLine::default()
             }],
@@ -3068,6 +3077,7 @@ async fn main() -> Result<(), BoxError> {
                 item_id: m_rv_in.item_id,
                 location_id: Some(loc1.id),
                 quantity: dec("-100"),
+                unit_cost: Some(dec("20")),
                 observation: Observation::Counted,
                 ..StockLine::default()
             }],
@@ -3115,6 +3125,7 @@ async fn main() -> Result<(), BoxError> {
                 item_id: m_tf_in.item_id,
                 location_id: Some(loc2.id),
                 quantity: dec("5"),
+                unit_cost: Some(dec("10")),
                 observation: Observation::Counted,
                 ..StockLine::default()
             }],
@@ -3163,6 +3174,7 @@ async fn main() -> Result<(), BoxError> {
                 item_id: m_pcr_a.item_id,
                 location_id: Some(loc1.id),
                 quantity: dec("10"),
+                unit_cost: Some(dec("10")),
                 observation: Observation::Counted,
                 ..StockLine::default()
             }],
@@ -3210,6 +3222,7 @@ async fn main() -> Result<(), BoxError> {
                 item_id: m_pcr_b.item_id,
                 location_id: Some(loc1.id),
                 quantity: dec("10"),
+                unit_cost: Some(dec("10")),
                 observation: Observation::Counted,
                 ..StockLine::default()
             }],
@@ -3259,6 +3272,7 @@ async fn main() -> Result<(), BoxError> {
                     item_id: m_tfc.item_id,
                     location_id: Some(loc1.id),
                     quantity: dec("-5"),
+                    unit_cost: Some(dec("20")),
                     observation: Observation::Counted,
                     ..StockLine::default()
                 },
@@ -3266,6 +3280,7 @@ async fn main() -> Result<(), BoxError> {
                     item_id: m_tfc.item_id,
                     location_id: Some(loc2.id),
                     quantity: dec("5"),
+                    unit_cost: Some(dec("20")),
                     observation: Observation::Counted,
                     ..StockLine::default()
                 },
@@ -3288,6 +3303,7 @@ async fn main() -> Result<(), BoxError> {
                 item_id: m_tfc.item_id,
                 location_id: Some(loc1.id),
                 quantity: dec("-10"),
+                unit_cost: Some(dec("10")),
                 observation: Observation::Counted,
                 ..StockLine::default()
             }],
@@ -3374,6 +3390,7 @@ async fn main() -> Result<(), BoxError> {
                     item_id: m_etfc.item_id,
                     location_id: Some(loc1.id),
                     quantity: dec("-5"),
+                    unit_cost: Some(dec("30")),
                     observation: Observation::Counted,
                     ..StockLine::default()
                 },
@@ -3381,6 +3398,7 @@ async fn main() -> Result<(), BoxError> {
                     item_id: m_etfc.item_id,
                     location_id: Some(loc2.id),
                     quantity: dec("5"),
+                    unit_cost: Some(dec("30")),
                     observation: Observation::Counted,
                     ..StockLine::default()
                 },
@@ -3446,6 +3464,7 @@ async fn main() -> Result<(), BoxError> {
                     item_id: m_erfc.item_id,
                     location_id: Some(loc1.id),
                     quantity: dec("-5"),
+                    unit_cost: Some(dec("100")),
                     observation: Observation::Counted,
                     ..StockLine::default()
                 },
@@ -3453,6 +3472,7 @@ async fn main() -> Result<(), BoxError> {
                     item_id: m_erfc.item_id,
                     location_id: Some(loc2.id),
                     quantity: dec("5"),
+                    unit_cost: Some(dec("100")),
                     observation: Observation::Counted,
                     ..StockLine::default()
                 },
@@ -3512,6 +3532,7 @@ async fn main() -> Result<(), BoxError> {
                 item_id: m_bdc.item_id,
                 location_id: Some(loc1.id),
                 quantity: dec("5"),
+                unit_cost: Some(dec("10")),
                 observation: Observation::Counted,
                 ..StockLine::default()
             }],
@@ -3557,6 +3578,7 @@ async fn main() -> Result<(), BoxError> {
                 item_id: m_bdti.item_id,
                 location_id: Some(loc1.id),
                 quantity: dec("5"),
+                unit_cost: Some(dec("10")),
                 observation: Observation::Counted,
                 ..StockLine::default()
             }],
@@ -4262,16 +4284,16 @@ async fn main() -> Result<(), BoxError> {
                 corrects_transaction_id: Some(priced_receipt.id),
                 effective_at: Some(utc_time(2026, 11, 15, 8)),
                 lines: vec![
-                    relocate_line(loc1.id, "-5", None),
-                    relocate_line(loc2.id, "2", None),
-                    relocate_line(loc2.id, "3", None),
+                    relocate_line(loc1.id, "-5", Some("20")),
+                    relocate_line(loc2.id, "2", Some("20")),
+                    relocate_line(loc2.id, "3", Some("20")),
                 ],
                 ..PostingRequest::default()
             },
         )
         .await?;
     check(
-        "unpriced relocation uses one rate across unequal root prices and split legs",
+        "explicit relocation uses the submitted rate across split legs",
         eq_dec(
             moved.entries[0].extended_cost.as_deref().unwrap_or(""),
             "-100",
@@ -4376,6 +4398,7 @@ async fn main() -> Result<(), BoxError> {
             item_id: past_output.item_id,
             location_id: Some(loc1.id),
             quantity: dec("-5"),
+            unit_cost: Some(dec("10")),
             observation: Observation::Measured,
             ..StockLine::default()
         }],
@@ -4388,6 +4411,7 @@ async fn main() -> Result<(), BoxError> {
     draw.reason = None;
     draw.corrects_transaction_id = None;
     draw.lines[0].quantity = dec("5");
+    draw.lines[0].unit_cost = None;
     inv.record_consumption(db, &manager.scope, c2, &draw)
         .await?;
     check(
@@ -4543,6 +4567,73 @@ async fn main() -> Result<(), BoxError> {
         27,
         10
     );
+    let backdated = chrono_material!("C2-BACKDATED-COST", "Backdated correction cost");
+    chrono_receipt!("c2-backdated-opening", backdated, "10", "40", 1, 8);
+    let later_receipt = inv
+        .record_receipt(
+            db,
+            &manager.scope,
+            c2,
+            &PostingRequest {
+                request_id: "c2-backdated-receipt".into(),
+                evidence: "Two counted lines".into(),
+                effective_at: Some(utc_time(2026, 11, 3, 8)),
+                lines: vec![
+                    StockLine {
+                        item_id: backdated.item_id,
+                        location_id: Some(loc1.id),
+                        quantity: dec("5"),
+                        unit_cost: Some(dec("10")),
+                        observation: Observation::Counted,
+                        ..StockLine::default()
+                    };
+                    2
+                ],
+                ..PostingRequest::default()
+            },
+        )
+        .await?;
+    for (request_id, quantity, booked, balance) in [
+        ("c2-backdated-negative", "-2", "-20", "480"),
+        ("c2-backdated-positive", "2", "20", "500"),
+    ] {
+        let correction = inv
+            .record_correction(
+                db,
+                &manager.scope,
+                c2,
+                &PostingRequest {
+                    request_id: request_id.into(),
+                    corrects_transaction_id: Some(later_receipt.id),
+                    reason: Some("Correct the earlier count".into()),
+                    evidence: "Counted quantity".into(),
+                    effective_at: Some(utc_time(2026, 11, 2, 8)),
+                    lines: vec![StockLine {
+                        item_id: backdated.item_id,
+                        location_id: Some(loc1.id),
+                        quantity: dec(quantity),
+                        unit_cost: Some(dec("10")),
+                        observation: Observation::Counted,
+                        ..StockLine::default()
+                    }],
+                    ..PostingRequest::default()
+                },
+            )
+            .await?;
+        let correction = inv
+            .get_transaction(db, &manager.scope, c2, correction.id)
+            .await?;
+        let valuation = inv
+            .get_material_valuation(db, &manager.scope, c2, backdated.item_id, None)
+            .await?;
+        check(
+            &format!("{request_id} retains its submitted cost during open replay"),
+            correction.entries.iter().any(|entry| {
+                entry.role == "stock"
+                    && eq_dec(entry.extended_cost.as_deref().unwrap_or(""), booked)
+            }) && eq_dec(&valuation.summary.total_value, balance),
+        )?;
+    }
     let mut partial_corrections = Vec::new();
     let mut equal_rate_correction = None;
     for (sku, rates, partial_cost) in [
@@ -4589,16 +4680,14 @@ async fn main() -> Result<(), BoxError> {
             }],
             ..PostingRequest::default()
         };
-        if rates[0] != rates[1] {
-            let refusal = inv
-                .record_correction(db, &manager.scope, c2, &partial)
-                .await;
-            check(
-                &format!("{sku} refuses an unpriced partial correction"),
-                matches!(refusal, Err(InvError::AmbiguousCorrectionCost)),
-            )?;
-            partial.lines[0].extended_cost = Some(dec("50"));
-        }
+        let refusal = inv
+            .record_correction(db, &manager.scope, c2, &partial)
+            .await;
+        check(
+            &format!("{sku} refuses an unpriced partial correction"),
+            matches!(refusal, Err(InvError::CorrectionCostRequired)),
+        )?;
+        partial.lines[0].extended_cost = Some(dec("50"));
         let posted = inv
             .record_correction(db, &manager.scope, c2, &partial)
             .await?;
@@ -4606,7 +4695,7 @@ async fn main() -> Result<(), BoxError> {
             equal_rate_correction = Some((material.item_id, entry_id(&root, 0), posted.id));
         }
         check(
-            &format!("{sku} books the explicit or agreed correction cost"),
+            &format!("{sku} books the explicit correction cost"),
             posted.entries.iter().any(|entry| {
                 entry.role == "stock" && eq_dec(entry.extended_cost.as_deref().unwrap_or(""), "-50")
             }),
@@ -4657,6 +4746,7 @@ async fn main() -> Result<(), BoxError> {
                 effective_at: Some(utc_time(2026, 11, 25, 8)),
                 lines: vec![StockLine {
                     quantity: dec("-5"),
+                    unit_cost: Some(dec("10")),
                     ..agreed_output_line
                 }],
                 ..PostingRequest::default()
@@ -4665,7 +4755,7 @@ async fn main() -> Result<(), BoxError> {
         )
         .await?;
     check(
-        "the unpriced output correction initially posts at the agreed 10 per unit",
+        "the output correction posts at the submitted 10 per unit",
         agreed_correction.entries.iter().any(|entry| {
             entry.role == "stock" && eq_dec(entry.extended_cost.as_deref().unwrap_or(""), "-50")
         }),
@@ -4696,7 +4786,7 @@ async fn main() -> Result<(), BoxError> {
             .line
     };
     check(
-        "closing preserves the explicit and equally priced partial correction costs",
+        "closing preserves the submitted partial correction costs",
         partial_corrections.iter().all(|(item, value)| {
             eq_dec(&c2_line(*item).closing_quantity, "15")
                 && eq_dec(&c2_line(*item).closing_value, value)
@@ -4758,7 +4848,7 @@ async fn main() -> Result<(), BoxError> {
         .get_material_valuation(db, &manager.scope, c2, m_sc_in.item_id, None)
         .await?;
     check(
-        "same-day consumption positive correction runs before negative consumption and uses day WACD",
+        "same-day positive correction uses its submitted cost before a later consumption",
         eq_dec(&c2_line(m_sc_in.item_id).closing_quantity, "0")
             && eq_dec(&c2_line(m_sc_in.item_id).closing_value, "0")
             && eq_dec(&c2_line(m_sc_in.item_id).adjustment_value, "0")
@@ -4799,7 +4889,7 @@ async fn main() -> Result<(), BoxError> {
         .get_material_valuation(db, &manager.scope, c2, m_tf_in.item_id, None)
         .await?;
     check(
-        "same-day transfer correction pools at day WACD before the transform and conserves cost",
+        "same-day transfer correction enters the pool before the transform",
         eq_dec(&c2_line(m_tf_in.item_id).closing_quantity, "0")
             && eq_dec(&c2_line(m_tf_in.item_id).closing_value, "0")
             && eq_dec(&tf_in_val.summary.on_hand_quantity, "0")
@@ -5247,15 +5337,15 @@ async fn main() -> Result<(), BoxError> {
         .get_transaction(db, &manager.scope, c2, agreed_correction.id)
         .await?;
     check(
-        "matching output rates both rise to 30 and reprice the correction to 150",
+        "output rates rise to 30 and the correction stays at the submitted 50",
         agreed_correction.entries.iter().any(|entry| {
             entry.role == "stock"
-                && eq_dec(entry.unit_cost.as_deref().unwrap_or(""), "30")
-                && eq_dec(entry.extended_cost.as_deref().unwrap_or(""), "-150")
+                && eq_dec(entry.unit_cost.as_deref().unwrap_or(""), "10")
+                && eq_dec(entry.extended_cost.as_deref().unwrap_or(""), "-50")
         }) && c2_nov_r2.lines.iter().any(|row| {
             row.line.item_id == agreed_output.item_id
                 && eq_dec(&row.line.closing_quantity, "15")
-                && eq_dec(&row.line.closing_value, "450")
+                && eq_dec(&row.line.closing_value, "550")
         }),
     )?;
     let carry_issue = inv

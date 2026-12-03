@@ -45,7 +45,6 @@ pub enum CostSource {
     DerivedTransform,
     WacdIssue,
     Transfer,
-    CorrectionProRata,
     PeriodRecalculation,
 }
 
@@ -56,7 +55,6 @@ impl CostSource {
             Self::DerivedTransform => "derived_transform",
             Self::WacdIssue => "wacd_issue",
             Self::Transfer => "transfer",
-            Self::CorrectionProRata => "correction_pro_rata",
             Self::PeriodRecalculation => "period_recalculation",
         }
     }
@@ -67,7 +65,6 @@ impl CostSource {
             "derived_transform" => Some(Self::DerivedTransform),
             "wacd_issue" => Some(Self::WacdIssue),
             "transfer" => Some(Self::Transfer),
-            "correction_pro_rata" => Some(Self::CorrectionProRata),
             "period_recalculation" => Some(Self::PeriodRecalculation),
             _ => None,
         }

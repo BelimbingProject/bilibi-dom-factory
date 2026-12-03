@@ -71,10 +71,8 @@ pub enum Error {
     NativeUnit,
     #[error("Enter explicit costs for transform outputs whose costs cannot be derived")]
     TransformOutputCostRequired,
-    #[error(
-        "Enter an explicit cost because the matching original lines have different unit costs"
-    )]
-    AmbiguousCorrectionCost,
+    #[error("Enter a unit cost or total cost for each correction line")]
+    CorrectionCostRequired,
     #[error("Invalid item statuses")]
     InvalidItemStatuses,
     #[error("Invalid default currency")]

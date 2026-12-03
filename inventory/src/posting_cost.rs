@@ -1,10 +1,7 @@
 //! Real-time Weighted Average Date (WACD) cost planning and insertion for
 //! operational stock movements inside `ledger::post`, plus closed-period
 //! protection against back-dated physical movements.
-use crate::{
-    ledger_request::{invalid, TransactionKind},
-    CostSource, Decimal, Error, Material, PostingRequest,
-};
+use crate::{ledger_request::TransactionKind, CostSource, Decimal, Error, Material};
 use bilibi_database::{Change, MutationTransaction};
 use bilibi_tenancy::Scope;
 use serde_json::json;
@@ -33,7 +30,6 @@ pub(crate) struct StockEntryPlan<'a> {
     pub position: usize,
     pub material_id: i64,
     pub location_id: i64,
-    pub identity_id: Option<i64>,
     pub native_unit_id: i64,
     pub native_quantity: &'a str,
     pub unit_cost: Option<Decimal>,
@@ -43,7 +39,6 @@ pub(crate) struct StockEntryPlan<'a> {
 pub(crate) struct PostingCostInput<'a> {
     pub company: i64,
     pub kind: TransactionKind,
-    pub request: &'a PostingRequest,
     pub stock_entries: &'a [StockEntryPlan<'a>],
     pub materials_map: &'a BTreeMap<i64, (i64, Material)>,
     pub effective_at: SystemTime,
@@ -355,8 +350,6 @@ pub(crate) async fn plan_posting_costs(
         TransactionKind::Correction => {
             correction::plan_correction_costs(
                 tx,
-                (tenant, company),
-                input.request,
                 input.stock_entries,
                 &currencies,
                 &mut pools,

@@ -78,14 +78,14 @@ pub struct StockLine {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub identity: Option<NewIdentity>,
     /// Optional non-negative cost per native unit on receipts, production
-    /// outputs, transform outputs and inflow corrections (mutually exclusive
-    /// with `extended_cost`). Consumption, transform inputs and transfers
+    /// outputs and transform outputs. Corrections require either this field
+    /// or `extended_cost`, never both. Consumption, transform inputs and transfers
     /// derive their cost from Weighted Average Date (WACD) stock.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub unit_cost: Option<Decimal>,
-    /// Optional non-negative total extended cost of the line's quantity in the
+    /// Non-negative total cost of the line's quantity in the
     /// item's currency on receipts, production outputs, transform outputs and
-    /// inflow corrections (mutually exclusive with `unit_cost`).
+    /// corrections (mutually exclusive with `unit_cost`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub extended_cost: Option<Decimal>,
 }
@@ -431,6 +431,12 @@ fn validate_lines(
         }
         if line.unit_cost.is_some() && line.extended_cost.is_some() {
             return Err(fail("unit_cost and extended_cost cannot both be provided"));
+        }
+        if kind == TransactionKind::Correction
+            && line.unit_cost.is_none()
+            && line.extended_cost.is_none()
+        {
+            return Err(Error::CorrectionCostRequired);
         }
         for (name, slot) in [
             ("unit_cost", &mut line.unit_cost),

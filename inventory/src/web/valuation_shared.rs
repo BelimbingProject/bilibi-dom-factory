@@ -176,7 +176,6 @@ pub(super) fn cost_source_label(source: CostSource) -> &'static str {
         CostSource::DerivedTransform => "Derived transform",
         CostSource::WacdIssue => "WACD issue",
         CostSource::Transfer => "Transfer",
-        CostSource::CorrectionProRata => "Pro-rata correction",
         CostSource::PeriodRecalculation => "Period recalculation",
     }
 }

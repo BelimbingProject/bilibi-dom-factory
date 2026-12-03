@@ -413,7 +413,6 @@ pub(crate) async fn post(
             position: e.position,
             material_id: e.material_id.expect("stock material"),
             location_id: e.location_id.expect("stock location"),
-            identity_id: e.identity_id,
             native_unit_id: e.native_unit_id,
             native_quantity: &e.native_quantity,
             unit_cost: e.unit_cost,
@@ -426,7 +425,6 @@ pub(crate) async fn post(
         &crate::posting_cost::PostingCostInput {
             company,
             kind,
-            request: &request,
             stock_entries: &stock_plans,
             materials_map: &materials,
             effective_at: effective,

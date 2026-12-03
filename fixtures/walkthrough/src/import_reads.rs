@@ -115,7 +115,7 @@ pub(super) async fn run(
         .find(|entry| entry.identity_id == Some(identity) && entry.role == "stock")
         .ok_or("missing import output")?;
     let waste = pe.record_wastage(db, manager, 1, execution, &serde_json::json!({"request_id":"import-read-wastage", "reason_id":reason["id"], "item_id":material, "location_id":output.location_id, "identity_id":identity, "quantity":"0.25", "observation":"measured"})).await?;
-    pe.correct_wastage(db, manager, 1, waste["id"].as_i64().ok_or("missing wastage id")?, &serde_json::json!({"request_id":"import-read-wastage-correction", "quantity":"0.125", "correction_reason":"Import read proof"})).await?;
+    pe.correct_wastage(db, manager, 1, waste["id"].as_i64().ok_or("missing wastage id")?, &serde_json::json!({"request_id":"import-read-wastage-correction", "quantity":"0.125", "extended_cost":"0", "correction_reason":"Import read proof"})).await?;
     let corrected = importer.get_run_yield(db, execution).await?;
     verify(
         "import yield includes exact wastage and its correction postings",
