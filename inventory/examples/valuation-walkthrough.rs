@@ -19,9 +19,11 @@ use bilibi_factory_inventory::{
     Observation, PostingAuthority, PostingRequest, StockLine, POSTING_AUTHORITIES,
 };
 use bilibi_tenancy::{ProofFuture, Scope};
+use bilibi_ui::page::{LiveBody, LiveInput, LiveRequest, LiveState, PageRequest, PageService};
 use bilibi_walkthrough_fixture::registry::{Contribution, Provenance};
 use serde_json::json;
 use std::{
+    collections::HashMap,
     str::FromStr,
     time::{Duration, SystemTime, UNIX_EPOCH},
 };
@@ -105,6 +107,22 @@ struct Actor {
     browser: Browser,
 }
 
+async fn live_event(
+    db: &mut bilibi_database::Db,
+    page: &mut dyn LiveState<Scope, bilibi_database::Error>,
+    actor: &Actor,
+    event: serde_json::Value,
+) -> Result<LiveBody, BoxError> {
+    Ok(page
+        .update(LiveRequest {
+            db,
+            scope: &actor.scope,
+            credential: &actor.browser.token,
+            input: LiveInput::Event(&event),
+        })
+        .await?)
+}
+
 async fn sign_in(
     db: &mut bilibi_database::Db,
     app: &'static bilibi_web::App,
@@ -160,22 +178,23 @@ async fn main() -> Result<(), BoxError> {
     bilibi_database::migrate(db, &bilibi_web::modules()?).await?;
     bilibi_walkthrough_fixture::install(db).await?;
 
-    // Link the fixture's read-only viewer (user 2) to company 1 and add a second
-    // company in tenant 1 to prove company isolation.
     db.get()
         .await?
         .batch_execute(
             "WITH p AS (
                  INSERT INTO persons(tenant_id,name,code,kind,email)
-                 SELECT u.tenant_id,u.name,'val_viewer','human',i.email
+                 SELECT u.tenant_id,u.name,'val_operator_' || u.id,'human',i.email
                  FROM users u JOIN user_identities i ON i.id=u.identity_id
-                 WHERE u.tenant_id=1 AND u.id=2 AND u.person_id IS NULL
-                 RETURNING id,tenant_id
+                 WHERE u.tenant_id=1 AND u.id IN (2,4) AND u.person_id IS NULL
+                 RETURNING id,tenant_id,code
              ), u AS (
-                 UPDATE users u SET person_id=p.id FROM p WHERE u.tenant_id=p.tenant_id AND u.id=2
-                 RETURNING u.tenant_id,u.person_id
+                 UPDATE users u SET person_id=p.id FROM p
+                 WHERE u.tenant_id=p.tenant_id AND p.code='val_operator_' || u.id
+                 RETURNING u.tenant_id,u.id,u.person_id
              ) INSERT INTO user_desks(tenant_id,person_id,company_id)
-               SELECT tenant_id,person_id,1 FROM u ON CONFLICT DO NOTHING;
+               SELECT tenant_id,person_id,1 FROM u
+               UNION ALL SELECT tenant_id,person_id,2 FROM u WHERE id=4
+               ON CONFLICT DO NOTHING;
              INSERT INTO user_desks(tenant_id,person_id,company_id)
                VALUES (1,1,2) ON CONFLICT DO NOTHING;",
         )
@@ -4059,9 +4078,46 @@ async fn main() -> Result<(), BoxError> {
     let agent_preview_ok = plans
         .preview(db, &manager.browser, &c2_oct_agent_op)
         .await?;
+    let mut closer = sign_in(db, app, "manager@example.test").await?;
+    app.user
+        .choose_company(
+            db,
+            &closer.browser.token,
+            &closer.scope.csrf,
+            Some(c2),
+            &Default::default(),
+        )
+        .await?;
+    closer.scope = app.security.guard(db, &closer.browser.token).await?;
+    let page = app
+        .services
+        .get::<PageService<Scope, bilibi_database::Error>>("factory/inventory.pages")?;
+    let mut closing_page = page
+        .0
+        .mount(PageRequest {
+            db,
+            operation: "closings",
+            scope: Some(&closer.scope),
+            path: &HashMap::new(),
+            query: &HashMap::from([
+                ("year".into(), "2026".into()),
+                ("month".into(), "10".into()),
+            ]),
+            body: &[],
+            framed: false,
+        })
+        .await?
+        .ok_or("closings page is not live")?;
+    let open_review = json!({"type": "open_close_modal"});
+    let confirmation = live_event(db, &mut *closing_page, &closer, open_review.clone()).await?;
+    check(
+        "live closing confirmation shows the original review",
+        confirmation.html.contains("id=\"close-period-form\"")
+            && confirmation.html.contains(&format!("value=\"{digest_2}\"")),
+    )?;
     inv.record_cost_basis(
         db,
-        &manager.scope,
+        &admin.scope,
         c2,
         &CostBasisRequest {
             request_id: "c2-bd1-r5-cb2".into(),
@@ -4076,60 +4132,51 @@ async fn main() -> Result<(), BoxError> {
     let stale_agent_commit = plans
         .commit(db, &manager.scope, &manager.browser, &c2_oct_agent_op)
         .await;
-    let stale_ui_submit = contracts
-        .submit(
-            db,
-            &page_close_call,
-            json!({
-                "company_id": c2,
-                "request_id": "c2-oct-ui-stale",
-                "period_year": 2026,
-                "period_month": 10,
-                "preview_digest": digest_2,
-                "note": "UI stale confirmation",
-            }),
-        )
-        .await;
-    let c2_closings_still_empty = inv
-        .list_period_closings(db, &manager.scope, c2, Some(2026), Some(10), None)
-        .await?;
     check(
-        "agent commit and UI submit refuse stale review with only a digest field error",
+        "agent commit refuses stale review with only a digest field error",
         agent_preview_ok["valid"] == true
             && matches!(stale_agent_commit, Err(bilibi_agent_api::Error::PlanRejected(ref results))
                 if results[0]["error"]["fields"].as_object()
-                    .is_some_and(|fields| fields.len() == 1 && fields.contains_key("preview_digest")))
-            && matches!(stale_ui_submit, Err(bilibi_agent_api::Error::InvalidInput(ref fields))
-                if fields.len() == 1 && fields.contains_key("preview_digest"))
-            && c2_closings_still_empty.is_empty(),
+                    .is_some_and(|fields| fields.len() == 1 && fields.contains_key("preview_digest"))),
     )?;
-
-    let current_oct_preview = inv
+    let submit = |digest: &str| {
+        json!({"type": "commit_closing", "closing[preview_digest]": digest,
+               "closing[note]": "Confirmed after reviewing the closing figures"})
+    };
+    let refreshed = live_event(db, &mut *closing_page, &closer, submit(&digest_2)).await?;
+    check(
+        "stale live submit closes confirmation and shows the updated value",
+        refreshed.html.contains("Closing figures changed.")
+            && refreshed.html.contains("108.00 USD")
+            && !refreshed.html.contains("id=\"close-period-form\""),
+    )?;
+    let fresh_digest = inv
         .preview_period_closing(db, &manager.scope, c2, 2026, 10)
-        .await?;
-    let c2_oct_confirmed = contracts
-        .submit(
-            db,
-            &page_close_call,
-            json!({
-                "company_id": c2,
-                "request_id": "c2-oct-ui-confirmed",
-                "period_year": 2026,
-                "period_month": 10,
-                "preview_digest": current_oct_preview.preview_digest,
-                "note": "Confirmed with fresh preview digest",
-            }),
-        )
+        .await?
+        .preview_digest;
+    let replay = live_event(db, &mut *closing_page, &closer, submit(&fresh_digest)).await?;
+    check(
+        "live submit without a reopened review cannot record a closing",
+        !replay.html.contains("id=\"close-period-form\"")
+            && inv
+                .list_period_closings(db, &manager.scope, c2, Some(2026), Some(10), None)
+                .await?
+                .is_empty(),
+    )?;
+    let reopened = live_event(db, &mut *closing_page, &closer, open_review).await?;
+    check(
+        "reopening live review shows the fresh confirmation",
+        fresh_digest != digest_2 && reopened.html.contains(&format!("value=\"{fresh_digest}\"")),
+    )?;
+    live_event(db, &mut *closing_page, &closer, submit(&fresh_digest)).await?;
+    let confirmed = inv
+        .list_period_closings(db, &manager.scope, c2, Some(2026), Some(10), None)
         .await?;
     check(
-        "re-confirming with the fresh preview_digest records C2 Oct 2026 closing run",
-        c2_oct_confirmed["result"]["summary"]["run_number"] == 1
-            && eq_dec(
-                c2_oct_confirmed["result"]["summary"]["totals"][0]["closing_value"]
-                    .as_str()
-                    .unwrap_or(""),
-                "108",
-            ),
+        "fresh live confirmation records exactly one closing at the updated value",
+        confirmed.len() == 1
+            && confirmed[0].run_number == 1
+            && eq_dec(&confirmed[0].totals[0].closing_value, "108"),
     )?;
 
     for (sku, receipt_first) in [("C2-DAILY-A", false), ("C2-DAILY-B", true)] {

@@ -19,7 +19,7 @@ use bilibi_ui::{
 };
 use serde_json::{Map, Value};
 use std::{
-    collections::{BTreeMap, HashMap},
+    collections::HashMap,
     sync::{Arc, LazyLock},
 };
 
@@ -571,26 +571,13 @@ impl Closings {
                 (self.period_year, self.period_month) = (draft.period_year, draft.period_month);
                 self.explicit_period = true;
                 self.load(db, ctx).await?;
-                if let Some(fresh) = &self.preview {
-                    if !fresh.already_current {
-                        draft.request_id = next_request_id("closing");
-                        draft.preview_digest = fresh.preview_digest.clone();
-                        draft.next_run_number = fresh.next_run_number;
-                        draft.timezone = fresh.timezone.clone();
-                        draft.line_count = fresh.lines.len();
-                        draft.adjustment_count = fresh.adjustments.len();
-                        draft.open_revaluations.clone_from(&fresh.open_revaluations);
-                        draft.totals = fresh.totals.clone();
-                        draft.errors = ModalErrors {
-                            banner: Some(
-                                "Closing figures changed while you were reviewing. Inspect the updated preview and confirm again.".into(),
-                            ),
-                            fields: BTreeMap::new(),
-                        };
-                        self.modal = Some(draft);
-                    } else {
+                if let Some(preview) = &self.preview {
+                    if preview.already_current {
                         self.notice
                             .say("This period was already closed in another session.");
+                    } else {
+                        self.notice
+                            .say("Closing figures changed. Review the updated figures before opening a new confirmation.");
                     }
                 }
             }
