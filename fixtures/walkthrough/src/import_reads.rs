@@ -156,13 +156,36 @@ pub(super) async fn run(
     };
     let trace = importer.trace_backward(db, identity).await?;
     verify_trace("import trace includes both source lots and the run", &trace)?;
-    let ordinary_trace = pe.trace_backward(db, manager, 1, identity).await?;
+    let mut ordinary_trace = pe.trace_backward(db, manager, 1, identity).await?;
     verify_trace(
         "ordinary trace includes both source lots and the run",
         &ordinary_trace,
     )?;
     verify(
-        "import backward trace matches ordinary genealogy and resources",
+        "ordinary trace includes receipt costs for an Inventory viewer",
+        ordinary_trace
+            .material
+            .receipts
+            .iter()
+            .flat_map(|receipt| &receipt.entries)
+            .any(|entry| {
+                entry.unit_cost.is_some()
+                    && entry.extended_cost.is_some()
+                    && entry.currency_code.is_some()
+            }),
+    )?;
+    for entry in ordinary_trace
+        .material
+        .receipts
+        .iter_mut()
+        .flat_map(|receipt| &mut receipt.entries)
+    {
+        entry.unit_cost = None;
+        entry.extended_cost = None;
+        entry.currency_code = None;
+    }
+    verify(
+        "import backward trace matches ordinary trace after removing costs",
         format!("{trace:?}") == format!("{ordinary_trace:?}"),
     )?;
 

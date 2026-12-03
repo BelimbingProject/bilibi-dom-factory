@@ -23,23 +23,23 @@ impl ProductionImport<'_> {
         .await
     }
 
-    async fn can_view_costs_on(
+    async fn apply_cost_visibility_on(
         &self,
         client: &(impl tokio_postgres::GenericClient + Sync),
-    ) -> Result<bool, Error> {
+        transactions: &mut [MaterialTransaction],
+    ) -> Result<(), Error> {
         match access::readable(client, self.scope(), self.company()).await {
-            Ok(()) => Ok(true),
-            Err(Error::Access(bilibi_database::Error::Forbidden)) => Ok(false),
+            Ok(()) => Ok(()),
+            Err(Error::Access(bilibi_database::Error::Forbidden)) => {
+                for entry in transactions.iter_mut().flat_map(|tx| &mut tx.entries) {
+                    entry.unit_cost = None;
+                    entry.extended_cost = None;
+                    entry.currency_code = None;
+                }
+                Ok(())
+            }
             Err(error) => Err(error),
         }
-    }
-}
-
-fn hide_costs(transaction: &mut MaterialTransaction) {
-    for entry in &mut transaction.entries {
-        entry.unit_cost = None;
-        entry.extended_cost = None;
-        entry.currency_code = None;
     }
 }
 
@@ -90,9 +90,9 @@ impl Inventory {
         import.authorize_on(client).await?;
         let mut transaction =
             ledger::read(client, import.scope().tenant(), import.company(), id).await?;
-        if !import.can_view_costs_on(client).await? {
-            hide_costs(&mut transaction);
-        }
+        import
+            .apply_cost_visibility_on(client, std::slice::from_mut(&mut transaction))
+            .await?;
         Ok(transaction)
     }
 
@@ -140,14 +140,18 @@ impl Inventory {
         identity: i64,
     ) -> Result<Trace, Error> {
         import.authorize_on(client).await?;
-        genealogy::trace_authorized(
+        let mut trace = genealogy::trace_authorized(
             client,
             import.scope(),
             import.company(),
             identity,
             genealogy::Direction::Backward,
         )
-        .await
+        .await?;
+        import
+            .apply_cost_visibility_on(client, &mut trace.receipts)
+            .await?;
+        Ok(trace)
     }
 
     /// Correction evidence used by imported run yield, including corrections
@@ -162,9 +166,9 @@ impl Inventory {
         let mut corrections =
             ledger::corrections_authorized(client, import.scope(), import.company(), transaction)
                 .await?;
-        if !import.can_view_costs_on(client).await? {
-            corrections.iter_mut().for_each(hide_costs);
-        }
+        import
+            .apply_cost_visibility_on(client, &mut corrections)
+            .await?;
         Ok(corrections)
     }
 
@@ -230,9 +234,9 @@ impl Inventory {
             Some(import),
         )
         .await?;
-        if !import.can_view_costs_on(tx.sql()).await? {
-            hide_costs(&mut transaction);
-        }
+        import
+            .apply_cost_visibility_on(tx.sql(), std::slice::from_mut(&mut transaction))
+            .await?;
         Ok(transaction)
     }
 }

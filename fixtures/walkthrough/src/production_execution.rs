@@ -1491,6 +1491,29 @@ async fn main() -> Result<(), Error> {
         .find(|entry| entry.native_quantity.starts_with('2') && entry.role == "stock")
         .and_then(|entry| entry.identity_id)
         .ok_or("missing imported lot")?;
+    let trace = importer.trace_backward(db, output_identity).await?;
+    let receipts = &trace.material.receipts;
+    verify(
+        "import-only genealogy preserves both source receipts and hides their costs",
+        trace.material.root.id == output_identity
+            && receipts.len() == 2
+            && [aged, free_lot].iter().all(|identity| {
+                receipts.iter().any(|receipt| {
+                    receipt.kind == "receipt"
+                        && receipt.entries.iter().any(|entry| {
+                            entry.role == "stock" && entry.identity_id == Some(*identity)
+                        })
+                })
+            })
+            && receipts
+                .iter()
+                .flat_map(|receipt| &receipt.entries)
+                .all(|entry| {
+                    entry.unit_cost.is_none()
+                        && entry.extended_cost.is_none()
+                        && entry.currency_code.is_none()
+                }),
+    )?;
     verify(
         "import-only transforms mature held inputs and creates a lot",
         posted.kind == "transform"
