@@ -139,6 +139,18 @@ pub(crate) struct ReplayAdjustment {
     pub adjustment: PlannedCostAdjustment,
 }
 
+pub(crate) const DOWNSTREAM_TRANSFORM_JOINS: &str = "
+ JOIN factory_inventory_transaction_entries in_e
+   ON in_e.tenant_id=$1 AND in_e.company_id=$2 AND in_e.material_id=a.material_id
+  AND in_e.role='stock' AND in_e.native_quantity < 0
+ JOIN factory_inventory_transactions t
+   ON t.company_id=in_e.company_id AND t.id=in_e.transaction_id AND t.kind='transform'
+  AND (t.effective_at AT TIME ZONE a.timezone)::date >= a.from_date
+ JOIN factory_inventory_transaction_entries out_e
+   ON out_e.company_id=t.company_id AND out_e.transaction_id=t.id
+  AND out_e.role='stock' AND out_e.native_quantity > 0
+  AND out_e.material_id IS NOT NULL";
+
 pub(crate) async fn plan_open_wacd(
     client: &(impl GenericClient + Sync),
     (tenant, company): (i64, i64),
@@ -180,23 +192,16 @@ pub(crate) async fn plan_open_wacd(
         Some(
             client
                 .query(
-                    "WITH RECURSIVE affected(material_id) AS (
-               SELECT unnest($3::bigint[])
+                    &format!(
+                        "WITH RECURSIVE affected(material_id, from_date, timezone) AS (
+               SELECT unnest($3::bigint[]), $4::text::date, $5::text
                UNION
-               SELECT out_e.material_id
+               SELECT out_e.material_id, a.from_date, a.timezone
                FROM affected a
-               JOIN factory_inventory_transaction_entries in_e
-                 ON in_e.tenant_id=$1 AND in_e.company_id=$2 AND in_e.material_id=a.material_id
-                AND in_e.role='stock' AND in_e.native_quantity < 0
-               JOIN factory_inventory_transactions t
-                 ON t.company_id=in_e.company_id AND t.id=in_e.transaction_id AND t.kind='transform'
-                AND (t.effective_at AT TIME ZONE $5)::date >= $4::text::date
-               JOIN factory_inventory_transaction_entries out_e
-                 ON out_e.company_id=t.company_id AND out_e.transaction_id=t.id
-                AND out_e.role='stock' AND out_e.native_quantity > 0
-                AND out_e.material_id IS NOT NULL
+               {DOWNSTREAM_TRANSFORM_JOINS}
              )
-             SELECT material_id FROM affected",
+             SELECT material_id FROM affected"
+                    ),
                     &[&tenant, &company, &seeds, &p_start, &timezone],
                 )
                 .await?

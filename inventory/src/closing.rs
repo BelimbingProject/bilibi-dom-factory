@@ -82,24 +82,37 @@ pub(crate) async fn ensure_materials_current(
     company: i64,
     materials: &[i64],
 ) -> Result<(), Error> {
+    let downstream = revaluation::DOWNSTREAM_TRANSFORM_JOINS;
     let pending = client
         .query_opt(
-            "SELECT to_char(c.period_start, 'YYYY-MM')
-             FROM factory_inventory_closings c
-             WHERE c.tenant_id=$1 AND c.company_id=$2
-               AND NOT EXISTS (
-                   SELECT 1 FROM factory_inventory_closings next
-                   WHERE next.company_id=c.company_id AND next.supersedes_closing_id=c.id
-               )
-               AND EXISTS (
-                   SELECT 1 FROM factory_inventory_cost_entries cb
-                   JOIN factory_inventory_transactions t ON t.company_id=cb.company_id
-                     AND t.id=cb.transaction_id
-                   WHERE cb.tenant_id=$1 AND cb.company_id=$2 AND cb.material_id=ANY($3)
-                     AND cb.entry_kind='cost_basis' AND cb.recorded_at > c.recorded_at
-                     AND (t.effective_at AT TIME ZONE c.timezone)::date <= c.period_end
-               )
-             ORDER BY c.period_start LIMIT 1",
+            &format!(
+                "WITH RECURSIVE affected(material_id, from_date, timezone, period_start) AS (
+                SELECT e.material_id, (t.effective_at AT TIME ZONE c.timezone)::date,
+                       c.timezone::text, c.period_start
+                FROM factory_inventory_closings c
+                JOIN factory_inventory_cost_entries cb ON cb.tenant_id=c.tenant_id
+                  AND cb.company_id=c.company_id AND cb.entry_kind='cost_basis'
+                  AND cb.recorded_at > c.recorded_at
+                JOIN factory_inventory_transactions t ON t.company_id=cb.company_id
+                  AND t.id=cb.transaction_id
+                JOIN factory_inventory_transaction_entries e ON e.company_id=t.company_id
+                  AND e.transaction_id=t.id AND e.role='stock' AND e.native_quantity > 0
+                  AND (t.kind='transform' OR e.id=cb.transaction_entry_id)
+                WHERE c.tenant_id=$1 AND c.company_id=$2
+                  AND (t.effective_at AT TIME ZONE c.timezone)::date <= c.period_end
+                  AND NOT EXISTS (
+                      SELECT 1 FROM factory_inventory_closings next
+                      WHERE next.company_id=c.company_id AND next.supersedes_closing_id=c.id
+                  )
+                UNION
+                SELECT out_e.material_id, a.from_date, a.timezone, a.period_start
+                FROM affected a
+                {downstream}
+             )
+             SELECT to_char(period_start, 'YYYY-MM') FROM affected
+             WHERE material_id=ANY($3)
+             ORDER BY period_start LIMIT 1"
+            ),
             &[&tenant, &company, &materials],
         )
         .await?;

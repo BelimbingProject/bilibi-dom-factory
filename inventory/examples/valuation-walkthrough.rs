@@ -4489,6 +4489,51 @@ async fn main() -> Result<(), BoxError> {
         }],
         ..PostingRequest::default()
     };
+    let split_input = chrono_material!("C2-SPLIT-IN", "Split input");
+    let settled_output = chrono_material!("C2-SPLIT-A", "Settled output");
+    let sibling_output = chrono_material!("C2-SPLIT-B", "Sibling output");
+    let downstream_output = chrono_material!("C2-SPLIT-NEXT", "Downstream output");
+    chrono_receipt!("c2-split-receipt", split_input, "20", "5", 26, 8);
+    let split = inv
+        .record_transform(
+            db,
+            &manager.scope,
+            c2,
+            &PostingRequest {
+                request_id: "c2-split-transform".into(),
+                evidence: "Split material into two equal outputs".into(),
+                effective_at: Some(utc_time(2026, 11, 26, 10)),
+                inputs: vec![StockLine {
+                    item_id: split_input.item_id,
+                    location_id: Some(loc1.id),
+                    quantity: dec("20"),
+                    observation: Observation::Measured,
+                    ..StockLine::default()
+                }],
+                outputs: [settled_output.item_id, sibling_output.item_id]
+                    .into_iter()
+                    .map(|item_id| StockLine {
+                        item_id,
+                        location_id: Some(loc1.id),
+                        quantity: dec("10"),
+                        observation: Observation::Measured,
+                        ..StockLine::default()
+                    })
+                    .collect(),
+                ..PostingRequest::default()
+            },
+            &AUTHORITY,
+        )
+        .await?;
+    chrono_transform!(
+        "c2-split-downstream",
+        sibling_output,
+        loc1.id,
+        downstream_output,
+        "2",
+        27,
+        10
+    );
     let c2_nov_p1 = inv
         .preview_period_closing(db, &manager.scope, c2, 2026, 11)
         .await?;
@@ -4814,6 +4859,67 @@ async fn main() -> Result<(), BoxError> {
         "closed settlement pauses new receipts for the depleted material",
         matches!(blocked, Err(InvError::PostingNeedsRecalculation(ref period)) if period == "2026-11"),
     )?;
+    let settled_entry = split
+        .entries
+        .iter()
+        .find(|entry| entry.item_id == Some(settled_output.item_id))
+        .ok_or("missing settled output")?;
+    check(
+        "the split starts with 50 for each output before downstream use",
+        eq_dec(&c2_line(settled_output.item_id).closing_value, "50")
+            && eq_dec(&c2_line(sibling_output.item_id).closing_value, "40")
+            && eq_dec(&c2_line(downstream_output.item_id).closing_value, "10"),
+    )?;
+    inv.record_cost_basis(
+        db,
+        &manager.scope,
+        c2,
+        &CostBasisRequest {
+            request_id: "c2-split-settlement".into(),
+            transaction_entry_id: settled_entry.id,
+            extended_cost: Some(dec("80")),
+            unit_cost: None,
+            evidence: "Settled output invoice".into(),
+            reason: Some("Output cost arrived after close".into()),
+        },
+    )
+    .await?;
+    let derived_issues = [
+        ("c2-split-sibling-issue", sibling_output.item_id, "5", "-10"),
+        (
+            "c2-split-downstream-issue",
+            downstream_output.item_id,
+            "1",
+            "-2",
+        ),
+    ]
+    .map(|(request_id, item_id, quantity, cost)| {
+        (
+            PostingRequest {
+                request_id: request_id.into(),
+                evidence: "Issue derived output".into(),
+                effective_at: Some(utc_time(2026, 12, 2, 8)),
+                lines: vec![StockLine {
+                    item_id,
+                    location_id: Some(loc1.id),
+                    quantity: dec(quantity),
+                    observation: Observation::Measured,
+                    ..StockLine::default()
+                }],
+                ..PostingRequest::default()
+            },
+            cost,
+        )
+    });
+    for (request, _) in &derived_issues {
+        let blocked = inv
+            .record_consumption(db, &manager.scope, c2, request)
+            .await;
+        check(
+            &format!("stale settlement pauses {}", request.request_id),
+            matches!(blocked, Err(InvError::PostingNeedsRecalculation(ref period)) if period == "2026-11"),
+        )?;
+    }
     let before_open_issue = inv
         .preview_period_closing(db, &manager.scope, c2, 2026, 11)
         .await?;
@@ -4904,6 +5010,21 @@ async fn main() -> Result<(), BoxError> {
         eq_dec(&new_stock.summary.on_hand_quantity, "10")
             && eq_dec(&new_stock.summary.total_value, "100"),
     )?;
+    for (request, expected_cost) in &derived_issues {
+        let posted = inv
+            .record_consumption(db, &manager.scope, c2, request)
+            .await?;
+        check(
+            &format!(
+                "recalculation releases {} at the revised cost",
+                request.request_id
+            ),
+            posted.entries.iter().any(|entry| {
+                entry.role == "stock"
+                    && eq_dec(entry.extended_cost.as_deref().unwrap_or(""), expected_cost)
+            }),
+        )?;
+    }
     inv.record_receipt(
         db,
         &manager.scope,

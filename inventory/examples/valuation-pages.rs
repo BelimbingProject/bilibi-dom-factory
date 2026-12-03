@@ -372,27 +372,6 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         )
         .await?;
 
-        let rcpt1_entry_id = rcpt1
-            .entries
-            .iter()
-            .find(|e| e.role == "stock")
-            .expect("stock entry")
-            .id;
-        inv.record_cost_basis(
-            db,
-            &scope,
-            company,
-            &CostBasisRequest {
-                request_id: "seed-oct02-freight".into(),
-                transaction_entry_id: rcpt1_entry_id,
-                unit_cost: None,
-                extended_cost: Some(dec("1120.00")),
-                evidence: "FREIGHT-INV-2026-88".into(),
-                reason: Some("Port handling invoice received after October close".into()),
-            },
-        )
-        .await?;
-
         inv.record_receipt(
             db,
             &scope,
@@ -410,6 +389,27 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                     ..StockLine::default()
                 }],
                 ..PostingRequest::default()
+            },
+        )
+        .await?;
+
+        let rcpt1_entry_id = rcpt1
+            .entries
+            .iter()
+            .find(|e| e.role == "stock")
+            .expect("stock entry")
+            .id;
+        inv.record_cost_basis(
+            db,
+            &scope,
+            company,
+            &CostBasisRequest {
+                request_id: "seed-oct02-freight".into(),
+                transaction_entry_id: rcpt1_entry_id,
+                unit_cost: None,
+                extended_cost: Some(dec("1120.00")),
+                evidence: "FREIGHT-INV-2026-88".into(),
+                reason: Some("Port handling invoice received after October close".into()),
             },
         )
         .await?;
