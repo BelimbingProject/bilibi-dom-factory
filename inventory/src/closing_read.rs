@@ -147,11 +147,10 @@ pub(crate) async fn list(
 
 pub(crate) async fn default_period(
     client: &(impl GenericClient + Sync),
-    scope: &Scope,
+    tenant: i64,
     company: i64,
-    latest_completed: &str,
-) -> Result<String, Error> {
-    access::readable(client, scope, company).await?;
+    timezone: &str,
+) -> Result<(String, String), Error> {
     let row = client.query_one(
         &format!("WITH current_runs AS (
             SELECT DISTINCT ON (period_start) c.*
@@ -159,23 +158,25 @@ pub(crate) async fn default_period(
             WHERE tenant_id=$1 AND company_id=$2
             ORDER BY period_start, run_number DESC
          ), bounds AS (
-            SELECT min(effective_date) AS first_date, max(effective_date) AS last_date
-            FROM factory_inventory_cost_entries WHERE tenant_id=$1 AND company_id=$2
+            SELECT min((t.effective_at AT TIME ZONE $3)::date) AS first_date,
+                   max((t.effective_at AT TIME ZONE $3)::date) AS last_date,
+                   date_trunc('month', clock_timestamp() AT TIME ZONE $3)::date - 1 AS latest_completed
+            FROM factory_inventory_transactions t WHERE tenant_id=$1 AND company_id=$2
          ), latest AS (
             SELECT max(period_end) AS period_end, max(period_start) AS period_start FROM current_runs
          )
          SELECT to_char(COALESCE(
             (SELECT min(period_start) FROM current_runs c WHERE {NEEDS_RECALC_SQL}),
             CASE WHEN latest.period_end + 1 <= bounds.last_date
-                      AND latest.period_end + 1 <= $3::text::date
+                      AND latest.period_end + 1 <= bounds.latest_completed
                  THEN latest.period_end + 1 ELSE latest.period_start END,
-            LEAST(bounds.first_date, $3::text::date),
-            $3::text::date
-         ), 'YYYY-MM')
+            LEAST(bounds.first_date, bounds.latest_completed),
+            bounds.latest_completed
+         ), 'YYYY-MM'), to_char(bounds.latest_completed, 'YYYY-MM')
          FROM bounds CROSS JOIN latest"),
-        &[&scope.tenant(), &company, &latest_completed],
+        &[&tenant, &company, &timezone],
     ).await?;
-    Ok(row.get(0))
+    Ok((row.get(0), row.get(1)))
 }
 
 pub(crate) async fn get(
@@ -267,11 +268,11 @@ pub(crate) async fn get_authorized(
     let adj_rows = client
         .query(
             &format!(
-                "SELECT {COST_ENTRY_COLUMNS} FROM {COST_ENTRY_FROM}
+                "SELECT {COST_ENTRY_COLUMNS}, (t.effective_at AT TIME ZONE $4)::date::text AS effective_date FROM {COST_ENTRY_FROM}
                  WHERE c.tenant_id=$1 AND c.company_id=$2 AND c.closing_id=$3
-                 ORDER BY c.effective_date, c.transaction_id, c.id"
+                 ORDER BY effective_date, c.transaction_id, c.id"
             ),
-            &[&tenant, &company, &closing_id],
+            &[&tenant, &company, &closing_id, &summary.timezone],
         )
         .await?;
     let adjustments = adj_rows

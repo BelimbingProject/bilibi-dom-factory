@@ -359,7 +359,7 @@ pub(crate) async fn post(
         if row.get::<_,String>(1) != fingerprint { return Err(Error::RequestIdConflict); }
         return read(tx.sql(),tenant,company,row.get(0)).await;
     }
-    let timezone = crate::settings::company_timezone(tx.sql(), settings, scope, company).await?;
+    let timezone = crate::settings::valuation_timezone(tx.sql(), settings, scope, company).await?;
     let eff_row = tx.sql().query_one("WITH eff AS (SELECT LEAST(COALESCE($1::timestamptz, clock_timestamp()), clock_timestamp()) AS ts) SELECT ts, (ts AT TIME ZONE $2)::date::text FROM eff", &[&request.effective_at, &timezone]).await?;
     let (effective, effective_date): (SystemTime, String) = (eff_row.get(0), eff_row.get(1));
     crate::posting_cost::ensure_period_open(tx.sql(), tenant, company, &effective_date).await?;
@@ -371,8 +371,9 @@ pub(crate) async fn post(
         tenant,
         company,
         &items,
-        &effective_date,
-        kind == TransactionKind::Transform,
+        (effective, &timezone),
+        kind,
+        &request,
     )
     .await?;
     let mut materials = BTreeMap::new();
@@ -421,6 +422,7 @@ pub(crate) async fn post(
             stock_entries: &stock_plans,
             materials_map: &materials,
             effective_at: effective,
+            timezone: &timezone,
             effective_date: &effective_date,
         },
     )
@@ -429,7 +431,7 @@ pub(crate) async fn post(
     let id = tx.mutate(move |sql| Box::pin(async move {
         let measurement = request.receipt_measurement.as_ref().map(|m| json!(m));
         let context = |key: &str| request.context.get(key);
-        let row = sql.query_one("INSERT INTO factory_inventory_transactions(tenant_id,company_id,kind,request_id,request_fingerprint,actor_type,actor_id,evidence,receipt_measurement,reason,corrects_transaction_id,posting_authority,operation_execution_ref,order_or_batch_ref,work_centre_ref,shipment_ref,destination_ref,effective_at,effective_date,recorded_at) VALUES($1,$2,$3,$4,$5,'user',$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18::text::date,clock_timestamp()) RETURNING id,to_jsonb(factory_inventory_transactions) AS saved", &[&tenant,&company,&kind.name(),&request.request_id,&fingerprint,&actor,&request.evidence,&measurement,&request.reason,&request.corrects_transaction_id,&module,&context("operation_execution"),&context("order_or_batch"),&context("work_centre"),&context("shipment"),&context("destination"),&effective,&effective_date]).await?;
+        let row = sql.query_one("INSERT INTO factory_inventory_transactions(tenant_id,company_id,kind,request_id,request_fingerprint,actor_type,actor_id,evidence,receipt_measurement,reason,corrects_transaction_id,posting_authority,operation_execution_ref,order_or_batch_ref,work_centre_ref,shipment_ref,destination_ref,effective_at,recorded_at) VALUES($1,$2,$3,$4,$5,'user',$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,clock_timestamp()) RETURNING id,to_jsonb(factory_inventory_transactions) AS saved", &[&tenant,&company,&kind.name(),&request.request_id,&fingerprint,&actor,&request.evidence,&measurement,&request.reason,&request.corrects_transaction_id,&module,&context("operation_execution"),&context("order_or_batch"),&context("work_centre"),&context("shipment"),&context("destination"),&effective]).await?;
         let id: i64 = row.get("id");
         let mut changes = vec![Change { kind:"factory_inventory_transactions".into(),id,old:json!({}),new:row.get("saved") }];
         let mut entry_ids = Vec::with_capacity(entries.len());
@@ -445,7 +447,7 @@ pub(crate) async fn post(
             changes.push(Change {kind:"factory_inventory_transaction_entries".into(),id:row.get("id"),old:json!({}),new:row.get("saved")});
         }
         let meta = crate::posting_cost::PostingCostWrite {
-            tenant, company, transaction_id: id, actor, effective_date: &effective_date,
+            tenant, company, transaction_id: id, actor, timezone: &timezone,
             needs_revaluation, evidence: &request.evidence, reason: request.reason.as_deref(),
         };
         crate::posting_cost::insert_posting_costs(sql, &meta, &entry_ids, &planned_costs, &mut changes).await?;

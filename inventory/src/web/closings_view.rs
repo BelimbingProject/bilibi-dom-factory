@@ -4,8 +4,7 @@
 use super::{
     action, buttons,
     closings::{
-        current_year_month, latest_completed_year_month, CloseModalDraft, Closings, PriorBlock,
-        CLOSING_FIELDS, DESCRIPTION, MONTHS, PAGE_SIZES,
+        CloseModalDraft, Closings, PriorBlock, CLOSING_FIELDS, DESCRIPTION, MONTHS, PAGE_SIZES,
     },
     primary, render, text,
     valuation_shared::{
@@ -50,7 +49,7 @@ impl Closings {
             })?);
         }
 
-        content.push(&self.render_period_selector(&display)?);
+        content.push(&self.render_period_selector()?);
         content.push(&self.render_preview_section(&display, manage)?);
         content.push(&self.render_runs_section(&display)?);
 
@@ -74,8 +73,9 @@ impl Closings {
         Ok(html.as_str().to_owned())
     }
 
-    fn render_period_selector(&self, display: &DisplayContext) -> Result<Html> {
-        let (today_year, _) = current_year_month(display);
+    fn render_period_selector(&self) -> Result<Html> {
+        let (last_year, last_month) = self.latest_completed;
+        let today_year = last_year + i32::from(last_month == 12);
         let mut years: BTreeSet<i32> = ((today_year - 3)..=today_year).collect();
         years.insert(self.period_year);
         for run in &self.runs {
@@ -147,7 +147,7 @@ impl Closings {
                     )
                 }
                 PriorBlock::NotEnded => {
-                    let (ly, lm) = latest_completed_year_month(display);
+                    let (ly, lm) = self.latest_completed;
                     (
                         status_badge(BadgeKind::Neutral, "Not ended yet"),
                         StatusKind::Info,

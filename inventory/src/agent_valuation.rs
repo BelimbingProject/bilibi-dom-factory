@@ -551,7 +551,7 @@ fn valuation_list_schema() -> Value {
         &["company_id"],
         json!({
             "company_id": company_schema(),
-            "as_of": {"type": "string", "format": "date", "nullable": true, "description": "Optional YYYY-MM-DD cut-off date in the company timezone."},
+            "as_of": {"type": "string", "format": "date", "nullable": true, "description": "Optional YYYY-MM-DD cut-off date in the valuation timezone."},
             "limit": limit_schema(),
         }),
     )
@@ -563,7 +563,7 @@ fn valuation_get_schema() -> Value {
         json!({
             "company_id": company_schema(),
             "item_id": id_schema(),
-            "as_of": {"type": "string", "format": "date", "nullable": true, "description": "Optional YYYY-MM-DD cut-off date in the company timezone."},
+            "as_of": {"type": "string", "format": "date", "nullable": true, "description": "Optional YYYY-MM-DD cut-off date in the valuation timezone."},
         }),
     )
 }

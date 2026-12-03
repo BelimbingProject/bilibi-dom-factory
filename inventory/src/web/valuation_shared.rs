@@ -10,7 +10,7 @@ use bilibi_ui::{
     error_sentence, status_badge, Alert, BadgeKind, Cell, ErrorSummary, Html, Instant, InstantView,
     StatusKind,
 };
-use std::{collections::BTreeMap, str::FromStr, time::SystemTime};
+use std::{collections::BTreeMap, time::SystemTime};
 
 pub(super) async fn display_context(
     pages: &Pages,
@@ -80,8 +80,8 @@ fn decimal_places(raw: &str, min_places: u32, max_places: u32) -> u32 {
 }
 
 pub(super) fn format_money(raw: &str, currency: &str) -> String {
-    let formatted = match Decimal::from_str(raw.trim()) {
-        Ok(dec) => bilibi_locale::money(dec, decimal_places(raw, 2, 6)),
+    let formatted = match Decimal::from_str_exact(raw.trim()) {
+        Ok(dec) => bilibi_locale::money(dec, decimal_places(raw, 2, 12)),
         Err(_) => format_quantity(raw),
     };
     if currency.is_empty() {
@@ -92,15 +92,11 @@ pub(super) fn format_money(raw: &str, currency: &str) -> String {
 }
 
 pub(super) fn format_unit_cost(raw: &str, currency: &str, unit_code: &str) -> String {
-    let formatted = match Decimal::from_str(raw.trim()) {
-        Ok(dec) => bilibi_locale::money(dec, decimal_places(raw, 2, 6)),
-        Err(_) => format_quantity(raw),
-    };
-    match (currency.is_empty(), unit_code.is_empty()) {
-        (true, true) => formatted,
-        (false, true) => format!("{formatted} {currency}"),
-        (true, false) => format!("{formatted} / {unit_code}"),
-        (false, false) => format!("{formatted} {currency} / {unit_code}"),
+    let formatted = format_money(raw, currency);
+    if unit_code.is_empty() {
+        formatted
+    } else {
+        format!("{formatted} / {unit_code}")
     }
 }
 

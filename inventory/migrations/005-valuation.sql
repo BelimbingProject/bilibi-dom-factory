@@ -1,5 +1,3 @@
-ALTER TABLE factory_inventory_transactions ADD COLUMN effective_date date NOT NULL;
-
 -- Weighted Average Date (WACD) inventory valuation and append-only monthly
 -- period closings. Every table stays company-local and append-only under the
 -- ledger trigger defined in 003-ledger.sql.
@@ -98,7 +96,6 @@ CREATE TABLE factory_inventory_cost_entries (
  currency_code char(3) NOT NULL,
  entry_kind varchar(24) NOT NULL,
  cost_source varchar(24) NOT NULL,
- effective_date date NOT NULL,
  native_quantity numeric(36,12) NOT NULL,
  unit_cost numeric(36,12) NOT NULL,
  extended_cost numeric(48,12) NOT NULL,
@@ -137,7 +134,7 @@ CREATE TABLE factory_inventory_cost_entries (
 -- `cost_basis` or `period_adjustment` rows may follow it.
 CREATE UNIQUE INDEX factory_inventory_cost_entries_posting_unique_idx ON factory_inventory_cost_entries(company_id,transaction_entry_id) WHERE entry_kind = 'posting';
 CREATE INDEX factory_inventory_cost_entries_entry_index ON factory_inventory_cost_entries(company_id,transaction_entry_id);
-CREATE INDEX factory_inventory_cost_entries_material_date_index ON factory_inventory_cost_entries(company_id,material_id,effective_date,id);
+CREATE INDEX factory_inventory_cost_entries_material_index ON factory_inventory_cost_entries(company_id,material_id,id);
 CREATE INDEX factory_inventory_cost_entries_closing_index ON factory_inventory_cost_entries(company_id,closing_id) WHERE closing_id IS NOT NULL;
 CREATE TRIGGER factory_inventory_cost_entries_append_only BEFORE UPDATE OR DELETE ON factory_inventory_cost_entries FOR EACH ROW EXECUTE FUNCTION factory_inventory_ledger_refuse_change();
 CREATE TRIGGER factory_inventory_cost_entries_no_truncate BEFORE TRUNCATE ON factory_inventory_cost_entries FOR EACH STATEMENT EXECUTE FUNCTION factory_inventory_ledger_refuse_change();
@@ -163,6 +160,21 @@ END;
 $$;
 CREATE TRIGGER factory_inventory_cost_entries_entry_guard BEFORE INSERT ON factory_inventory_cost_entries FOR EACH ROW EXECUTE FUNCTION factory_inventory_cost_entries_check_entry();
 
+CREATE FUNCTION factory_inventory_relocation_quantities(
+ p_materials bigint[], p_quantities numeric[], p_priced boolean[]
+) RETURNS TABLE(line_number bigint, previous_quantity numeric, cumulative numeric)
+LANGUAGE sql IMMUTABLE AS $$
+ SELECT line_number, cumulative - quantity, cumulative
+ FROM (
+  SELECT line_number, quantity,
+   sum(quantity) OVER (PARTITION BY material, quantity > 0 ORDER BY line_number) AS cumulative,
+   sum(quantity) OVER (PARTITION BY material) AS net,
+   bool_or(priced) OVER (PARTITION BY material) AS has_price
+  FROM unnest(p_materials, p_quantities, p_priced) WITH ORDINALITY AS e(material, quantity, priced, line_number)
+ ) AS legs
+ WHERE net = 0 AND NOT has_price
+$$;
+
 -- Day-by-day Weighted Average Date (WACD) recalculation for one company and
 -- calendar period. Uses only in-memory jsonb maps and SQL reads so previews
 -- and commits share one exact implementation without temporary tables.
@@ -170,7 +182,8 @@ CREATE FUNCTION factory_inventory_calculate_period_wacd(
  p_tenant_id bigint,
  p_company_id bigint,
  p_period_start date,
- p_period_end date
+ p_period_end date,
+ p_timezone text
 ) RETURNS jsonb LANGUAGE plpgsql AS $$
 DECLARE
  v_open_qty jsonb := '{}'::jsonb;
@@ -203,6 +216,7 @@ DECLARE
  v_derived_curr text;
  v_tot_derived_q numeric;
  v_derived_count integer;
+ v_derived_units integer;
  v_cumulative_qty numeric;
  v_cumulative_cost numeric;
  v_allocated numeric;
@@ -226,7 +240,7 @@ BEGIN
     JOIN factory_inventory_transactions t ON t.company_id = e.company_id AND t.id = e.transaction_id
     WHERE e.tenant_id = p_tenant_id AND e.company_id = p_company_id
       AND e.material_id = m.id AND e.role = 'stock'
-      AND t.effective_date < p_period_start
+      AND (t.effective_at AT TIME ZONE p_timezone)::date < p_period_start
    ), 0) AS open_q,
    COALESCE((
     SELECT sum(c.extended_cost)
@@ -234,7 +248,7 @@ BEGIN
     JOIN factory_inventory_transactions t ON t.company_id = c.company_id AND t.id = c.transaction_id
     WHERE c.tenant_id = p_tenant_id AND c.company_id = p_company_id
       AND c.material_id = m.id
-      AND t.effective_date < p_period_start
+      AND (t.effective_at AT TIME ZONE p_timezone)::date < p_period_start
    ), 0) AS open_v,
    COALESCE((
     SELECT c.unit_cost
@@ -242,8 +256,8 @@ BEGIN
     JOIN factory_inventory_transactions t ON t.company_id = c.company_id AND t.id = c.transaction_id
     WHERE c.tenant_id = p_tenant_id AND c.company_id = p_company_id
       AND c.material_id = m.id
-      AND t.effective_date < p_period_start
-    ORDER BY t.effective_date DESC, c.id DESC
+      AND (t.effective_at AT TIME ZONE p_timezone)::date < p_period_start
+    ORDER BY (t.effective_at AT TIME ZONE p_timezone)::date DESC, c.id DESC
     LIMIT 1
    ), 0) AS last_uc
   FROM factory_inventory_materials m
@@ -263,12 +277,12 @@ BEGIN
 
  -- 2. Walk each distinct effective calendar day in ascending order.
  FOR v_day IN
-  SELECT DISTINCT t.effective_date AS eff_date
+  SELECT DISTINCT (t.effective_at AT TIME ZONE p_timezone)::date AS eff_date
   FROM factory_inventory_transactions t
   JOIN factory_inventory_transaction_entries e ON e.company_id = t.company_id AND e.transaction_id = t.id
   WHERE t.tenant_id = p_tenant_id AND t.company_id = p_company_id
     AND e.role = 'stock'
-    AND t.effective_date BETWEEN p_period_start AND p_period_end
+    AND (t.effective_at AT TIME ZONE p_timezone)::date BETWEEN p_period_start AND p_period_end
   ORDER BY eff_date
  LOOP
   -- 2a. Direct positive inflows (receipts, standalone outputs, explicit or
@@ -276,7 +290,7 @@ BEGIN
   -- or earlier-day transactions) pool BEFORE transforms and day outflows.
   FOR r_ent IN
    WITH RECURSIVE roots(tx_id, root_id, root_kind, root_date) AS (
-    SELECT t.id, t.id, t.kind, t.effective_date
+    SELECT t.id, t.id, t.kind, (t.effective_at AT TIME ZONE p_timezone)::date
     FROM factory_inventory_transactions t
     WHERE t.tenant_id = p_tenant_id AND t.company_id = p_company_id AND t.corrects_transaction_id IS NULL
     UNION ALL
@@ -323,7 +337,7 @@ BEGIN
    ) mr ON t.kind = 'correction'
    WHERE e.tenant_id = p_tenant_id AND e.company_id = p_company_id
      AND e.role = 'stock'
-     AND t.effective_date = v_day
+     AND (t.effective_at AT TIME ZONE p_timezone)::date = v_day
      AND e.native_quantity > 0
      AND (
       t.kind IN ('receipt', 'output')
@@ -399,7 +413,7 @@ BEGIN
    FROM factory_inventory_transactions t
    WHERE t.tenant_id = p_tenant_id AND t.company_id = p_company_id
      AND t.kind IN ('transform', 'transfer', 'consumption', 'correction')
-     AND t.effective_date = v_day
+     AND (t.effective_at AT TIME ZONE p_timezone)::date = v_day
    ORDER BY t.effective_at, t.id
   LOOP
    IF r_tx.kind = 'transform' THEN
@@ -433,8 +447,8 @@ BEGIN
      v_absorbed := v_absorbed + (-v_ec);
     END LOOP;
 
-    SELECT COALESCE(sum(e.native_quantity), 0), count(*)::integer, min(i.currency_code)
-    INTO v_tot_derived_q, v_derived_count, v_derived_curr
+    SELECT COALESCE(sum(e.native_quantity), 0), count(*)::integer, min(i.currency_code), count(DISTINCT e.native_unit_id)::integer
+    INTO v_tot_derived_q, v_derived_count, v_derived_curr, v_derived_units
     FROM factory_inventory_transaction_entries e
     JOIN factory_inventory_materials m ON m.company_id = e.company_id AND m.id = e.material_id
     JOIN commerce_inventory_items i ON i.company_id = m.company_id AND i.id = m.item_id
@@ -448,6 +462,10 @@ BEGIN
        WHERE cb.company_id = p_company_id AND cb.transaction_entry_id = e.id AND cb.entry_kind = 'cost_basis'
       );
 
+    IF v_derived_units > 1 THEN
+     RAISE EXCEPTION 'Transform outputs with different native units require explicit costs'
+      USING ERRCODE = 'check_violation';
+    END IF;
     IF v_derived_count > 0 AND v_tot_derived_q > 0 THEN
      SELECT COALESCE(sum((v_entry_ec->>(e.id::text))::numeric), 0)
      INTO v_explicit_out
@@ -549,7 +567,7 @@ BEGIN
       WHERE e.tenant_id = p_tenant_id AND e.company_id = p_company_id
         AND t.kind = 'correction'
         AND e.role = 'stock'
-        AND t.effective_date = v_day
+        AND (t.effective_at AT TIME ZONE p_timezone)::date = v_day
         AND (t.effective_at, t.id) < (r_tx.effective_at, r_tx.id)
         AND NOT (v_entry_ec ? (e.id::text))
         AND e.native_quantity < 0
@@ -649,17 +667,42 @@ BEGIN
     END LOOP;
    ELSE
     FOR r_ent IN
-     WITH RECURSIVE anc(id, kind, effective_at, effective_date, corrects_transaction_id) AS (
-      SELECT t.id, t.kind, t.effective_at, t.effective_date, t.corrects_transaction_id
+     WITH legs AS (
+      SELECT array_agg(e.id ORDER BY e.id) AS ids,
+             array_agg(e.material_id ORDER BY e.id) AS materials,
+             array_agg(e.native_quantity ORDER BY e.id) AS quantities,
+             array_agg(p.explicit_extended_cost IS NOT NULL ORDER BY e.id) AS priced
+      FROM factory_inventory_transaction_entries e
+      LEFT JOIN factory_inventory_cost_entries p
+        ON p.company_id=e.company_id AND p.transaction_entry_id=e.id AND p.entry_kind='posting'
+      WHERE e.tenant_id=p_tenant_id AND e.company_id=p_company_id
+        AND e.transaction_id=r_tx.id AND e.role='stock'
+     )
+     SELECT ids[q.line_number] AS entry_id, materials[q.line_number] AS material_id, q.previous_quantity, q.cumulative
+     FROM legs CROSS JOIN LATERAL factory_inventory_relocation_quantities(materials, quantities, priced) q
+    LOOP
+     v_mkey := r_ent.material_id::text;
+     v_ekey := r_ent.entry_id::text;
+     v_cur_q := COALESCE((v_pool_qty->>v_mkey)::numeric, 0);
+     v_cur_v := COALESCE((v_pool_val->>v_mkey)::numeric, 0);
+     v_uc := CASE WHEN v_cur_q > 0 THEN round(v_cur_v / v_cur_q, 12) ELSE COALESCE((v_carry_uc->>v_mkey)::numeric, 0) END;
+     v_ec := round(r_ent.cumulative * v_uc, 12) - round(r_ent.previous_quantity * v_uc, 12);
+     v_entry_uc := jsonb_set(v_entry_uc, ARRAY[v_ekey], to_jsonb(v_uc::text));
+     v_entry_ec := jsonb_set(v_entry_ec, ARRAY[v_ekey], to_jsonb(v_ec::text));
+    END LOOP;
+
+    FOR r_ent IN
+     WITH RECURSIVE anc(id, kind, effective_at, corrects_transaction_id) AS (
+      SELECT t.id, t.kind, t.effective_at, t.corrects_transaction_id
       FROM factory_inventory_transactions t
       WHERE t.tenant_id = p_tenant_id AND t.company_id = p_company_id AND t.id = r_tx.id
       UNION ALL
-      SELECT p.id, p.kind, p.effective_at, p.effective_date, p.corrects_transaction_id
+      SELECT p.id, p.kind, p.effective_at, p.corrects_transaction_id
       FROM factory_inventory_transactions p
       JOIN anc a ON p.id = a.corrects_transaction_id
       WHERE p.tenant_id = p_tenant_id AND p.company_id = p_company_id
      ), rt AS (
-      SELECT id AS root_id, kind AS root_kind, effective_at AS root_eff, effective_date AS root_date
+      SELECT id AS root_id, kind AS root_kind, effective_at AS root_eff, (effective_at AT TIME ZONE p_timezone)::date AS root_date
       FROM anc
       WHERE corrects_transaction_id IS NULL
       LIMIT 1
@@ -796,7 +839,7 @@ BEGIN
    i.sku,
    i.currency_code,
    l.code AS location_code,
-   t.effective_date AS eff_date,
+   (t.effective_at AT TIME ZONE p_timezone)::date AS eff_date,
    COALESCE((
     SELECT sum(c.extended_cost)
     FROM factory_inventory_cost_entries c
@@ -809,8 +852,8 @@ BEGIN
   JOIN factory_inventory_locations l ON l.company_id = e.company_id AND l.id = e.location_id
   WHERE e.tenant_id = p_tenant_id AND e.company_id = p_company_id
     AND e.role = 'stock'
-    AND t.effective_date BETWEEN p_period_start AND p_period_end
-  ORDER BY t.effective_date, t.id, e.id
+    AND (t.effective_at AT TIME ZONE p_timezone)::date BETWEEN p_period_start AND p_period_end
+  ORDER BY (t.effective_at AT TIME ZONE p_timezone)::date, t.id, e.id
  LOOP
   v_mkey := r_ent.material_id::text;
   v_ekey := r_ent.entry_id::text;
@@ -858,7 +901,7 @@ BEGIN
     JOIN factory_inventory_transactions t ON t.company_id = e.company_id AND t.id = e.transaction_id
     WHERE e.tenant_id = p_tenant_id AND e.company_id = p_company_id
       AND e.material_id = m.id AND e.role = 'stock'
-      AND t.effective_date BETWEEN p_period_start AND p_period_end
+      AND (t.effective_at AT TIME ZONE p_timezone)::date BETWEEN p_period_start AND p_period_end
    ) AS has_period_entries
   FROM factory_inventory_materials m
   JOIN commerce_inventory_items i ON i.company_id = m.company_id AND i.id = m.item_id

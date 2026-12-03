@@ -156,14 +156,18 @@ async fn configure(
     effective(tx.sql(), settings, scope, company_id).await
 }
 
-/// The company's configured IANA timezone (`localization.timezone`), falling
-/// back to `UTC` when unset or unrecognised.
-pub(crate) async fn company_timezone(
+pub(crate) async fn valuation_timezone(
     client: &(impl GenericClient + Sync),
     settings: &Settings,
     scope: &Scope,
     company_id: i64,
 ) -> Result<String, Error> {
+    if let Some(row) = client.query_opt(
+        "SELECT timezone FROM factory_inventory_closings WHERE tenant_id=$1 AND company_id=$2 ORDER BY id LIMIT 1",
+        &[&scope.tenant(), &company_id],
+    ).await? {
+        return Ok(row.get(0));
+    }
     let resolved = settings
         .get(client, scope, target(company_id)?, "localization.timezone")
         .await?;

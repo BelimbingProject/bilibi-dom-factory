@@ -11,6 +11,8 @@ use serde_json::json;
 use std::{collections::BTreeMap, time::SystemTime};
 use tokio_postgres::GenericClient;
 
+mod correction;
+
 /// One stock entry's planned `posting` cost row inside `ledger::post`.
 #[derive(Clone, Debug)]
 pub(crate) struct PlannedCost {
@@ -45,6 +47,7 @@ pub(crate) struct PostingCostInput<'a> {
     pub stock_entries: &'a [StockEntryPlan<'a>],
     pub materials_map: &'a BTreeMap<i64, (i64, Material)>,
     pub effective_at: SystemTime,
+    pub timezone: &'a str,
     pub effective_date: &'a str,
 }
 
@@ -53,7 +56,7 @@ pub(crate) struct PostingCostWrite<'a> {
     pub company: i64,
     pub transaction_id: i64,
     pub actor: i64,
-    pub effective_date: &'a str,
+    pub timezone: &'a str,
     pub needs_revaluation: bool,
     pub evidence: &'a str,
     pub reason: Option<&'a str>,
@@ -90,6 +93,7 @@ async fn material_pool(
     material_id: i64,
     effective_date: &str,
     effective_at: SystemTime,
+    timezone: &str,
 ) -> Result<(String, String, String), Error> {
     let row = client
         .query_one(
@@ -101,9 +105,9 @@ async fn material_pool(
                    JOIN factory_inventory_transactions t ON t.company_id=e.company_id AND t.id=e.transaction_id
                    WHERE e.tenant_id=$1 AND e.company_id=$2 AND e.material_id=$3 AND e.role='stock'
                      AND (
-                       t.effective_date < $4::text::date
+                       (t.effective_at AT TIME ZONE $6)::date < $4::text::date
                        OR (
-                         t.effective_date = $4::text::date
+                         (t.effective_at AT TIME ZONE $6)::date = $4::text::date
                          AND (t.kind IN ('receipt', 'output') OR t.effective_at <= $5::timestamptz)
                        )
                      )
@@ -114,9 +118,9 @@ async fn material_pool(
                    JOIN factory_inventory_transactions t ON t.company_id=c.company_id AND t.id=c.transaction_id
                    WHERE c.tenant_id=$1 AND c.company_id=$2 AND c.material_id=$3
                      AND (
-                       t.effective_date < $4::text::date
+                       (t.effective_at AT TIME ZONE $6)::date < $4::text::date
                        OR (
-                         t.effective_date = $4::text::date
+                         (t.effective_at AT TIME ZONE $6)::date = $4::text::date
                          AND (t.kind IN ('receipt', 'output') OR t.effective_at <= $5::timestamptz)
                        )
                      )
@@ -127,20 +131,21 @@ async fn material_pool(
                    JOIN factory_inventory_transactions t ON t.company_id=c.company_id AND t.id=c.transaction_id
                    WHERE c.tenant_id=$1 AND c.company_id=$2 AND c.material_id=$3
                      AND (
-                       t.effective_date < $4::text::date
+                       (t.effective_at AT TIME ZONE $6)::date < $4::text::date
                        OR (
-                         t.effective_date = $4::text::date
+                         (t.effective_at AT TIME ZONE $6)::date = $4::text::date
                          AND (t.kind IN ('receipt', 'output') OR t.effective_at <= $5::timestamptz)
                        )
                      )
-                   ORDER BY t.effective_date DESC, c.id DESC
+                   ORDER BY (t.effective_at AT TIME ZONE $6)::date DESC, c.id DESC
                    LIMIT 1
                  ), 0) AS last_uc_date,
                  COALESCE((
                    SELECT c.unit_cost
                    FROM factory_inventory_cost_entries c
+                   JOIN factory_inventory_transactions t ON t.company_id=c.company_id AND t.id=c.transaction_id
                    WHERE c.tenant_id=$1 AND c.company_id=$2 AND c.material_id=$3
-                   ORDER BY c.effective_date DESC, c.id DESC
+                   ORDER BY (t.effective_at AT TIME ZONE $6)::date DESC, c.id DESC
                    LIMIT 1
                  ), 0) AS last_uc_all
              )
@@ -159,6 +164,7 @@ async fn material_pool(
                 &material_id,
                 &effective_date,
                 &effective_at,
+                &timezone,
             ],
         )
         .await?;
@@ -257,6 +263,7 @@ pub(crate) async fn plan_posting_costs(
             material_id,
             input.effective_date,
             input.effective_at,
+            input.timezone,
         )
         .await?;
         pools.insert(material_id, pool);
@@ -346,7 +353,7 @@ pub(crate) async fn plan_posting_costs(
             .await?;
         }
         TransactionKind::Correction => {
-            plan_correction_costs(
+            correction::plan_correction_costs(
                 tx,
                 (tenant, company),
                 input.request,
@@ -447,7 +454,13 @@ async fn plan_transform_costs(
         }
     }
 
-    if !derived_indices.is_empty() {
+    if let Some(&first) = derived_indices.first() {
+        if derived_indices
+            .iter()
+            .any(|&idx| outputs[idx].native_unit_id != outputs[first].native_unit_id)
+        {
+            return Err(Error::MixedTransformOutputUnits);
+        }
         let derived_qtys: Vec<&str> = derived_indices
             .iter()
             .map(|&idx| outputs[idx].native_quantity)
@@ -503,223 +516,6 @@ async fn plan_transform_costs(
     Ok(())
 }
 
-async fn plan_correction_costs(
-    tx: &mut MutationTransaction<'_>,
-    (tenant, company): (i64, i64),
-    request: &PostingRequest,
-    stock_entries: &[StockEntryPlan<'_>],
-    currencies: &BTreeMap<i64, String>,
-    pools: &mut BTreeMap<i64, (String, String, String)>,
-    planned: &mut Vec<PlannedCost>,
-) -> Result<(), Error> {
-    let corrects_id = request.corrects_transaction_id.unwrap_or_default();
-    let root = tx
-        .sql()
-        .query_one(
-            "WITH RECURSIVE r(id, kind, corrects_transaction_id) AS (
-               SELECT id, kind, corrects_transaction_id FROM factory_inventory_transactions
-               WHERE tenant_id=$1 AND company_id=$2 AND id=$3
-               UNION ALL
-               SELECT t.id, t.kind, t.corrects_transaction_id
-               FROM factory_inventory_transactions t JOIN r ON t.id = r.corrects_transaction_id
-               WHERE t.tenant_id=$1 AND t.company_id=$2
-             )
-             SELECT id, kind FROM r WHERE corrects_transaction_id IS NULL LIMIT 1",
-            &[&tenant, &company, &corrects_id],
-        )
-        .await?;
-    let (root_id, root_kind): (i64, String) = (root.get(0), root.get(1));
-
-    let ordered: Vec<&StockEntryPlan<'_>> = stock_entries
-        .iter()
-        .filter(|e| !e.native_quantity.starts_with('-'))
-        .chain(
-            stock_entries
-                .iter()
-                .filter(|e| e.native_quantity.starts_with('-')),
-        )
-        .collect();
-    for entry in ordered {
-        let root_entry = tx
-            .sql()
-            .query_opt(
-                "SELECT e.id, e.native_quantity > 0 AS positive,
-                        round(abs(COALESCE((SELECT sum(c.extended_cost) FROM factory_inventory_cost_entries c WHERE c.company_id=e.company_id AND c.transaction_entry_id=e.id), 0) / e.native_quantity), 12)::numeric(36,12)::text AS root_uc
-                 FROM factory_inventory_transaction_entries e
-                 WHERE e.tenant_id=$1 AND e.company_id=$2 AND e.transaction_id=$3 AND e.material_id=$4 AND e.role='stock'
-                 ORDER BY (e.identity_id IS NOT DISTINCT FROM $5) DESC, (e.location_id = $6) DESC, e.id
-                 LIMIT 1",
-                &[
-                    &tenant,
-                    &company,
-                    &root_id,
-                    &entry.material_id,
-                    &entry.identity_id,
-                    &entry.location_id,
-                ],
-            )
-            .await?;
-        let inflow_root = root_kind == "receipt"
-            || root_kind == "output"
-            || (root_kind == "transform"
-                && root_entry
-                    .as_ref()
-                    .is_some_and(|row| row.get::<_, bool>("positive")));
-        if !inflow_root && (entry.unit_cost.is_some() || entry.extended_cost.is_some()) {
-            return Err(invalid(
-                "lines",
-                "cost is derived from weighted average stock and not accepted on this correction",
-            ));
-        }
-        let cur = currencies[&entry.material_id].clone();
-        if inflow_root {
-            let pool = pools.get_mut(&entry.material_id).expect("material pool");
-            let (source, base_uc, unsigned_ec) = if entry.unit_cost.is_some()
-                || entry.extended_cost.is_some()
-            {
-                let (uc, ec) = explicit_inflow_cost(
-                    tx.sql(),
-                    entry.native_quantity,
-                    entry.unit_cost,
-                    entry.extended_cost,
-                )
-                .await?;
-                (CostSource::Explicit, uc, ec)
-            } else {
-                let uc = root_entry
-                    .as_ref()
-                    .map(|r| r.get::<_, String>("root_uc"))
-                    .unwrap_or_else(|| pool.2.clone());
-                let ec: String = tx
-                        .sql()
-                        .query_one(
-                            "SELECT round(abs($1::text::numeric) * $2::text::numeric, 12)::numeric(48,12)::text",
-                            &[&entry.native_quantity, &uc],
-                        )
-                        .await?
-                        .get(0);
-                (CostSource::CorrectionProRata, uc, ec)
-            };
-            let row = tx
-                .sql()
-                .query_one(
-                    "WITH d AS (
-                       SELECT
-                         $1::text::numeric AS cur_q,
-                         $2::text::numeric AS cur_v,
-                         $3::text::numeric AS q,
-                         (CASE WHEN $3::text::numeric < 0 THEN -1 ELSE 1 END) * $4::text::numeric AS raw_ext
-                     ), calc AS (
-                       SELECT
-                         cur_q, cur_v, q,
-                         CASE
-                           WHEN cur_q + q <= 0 THEN -cur_v
-                           WHEN cur_v + raw_ext < 0 THEN -cur_v
-                           ELSE raw_ext
-                         END AS ext
-                       FROM d
-                     ), next_pool AS (
-                       SELECT
-                         ext,
-                         cur_q + q AS next_q,
-                         CASE WHEN cur_q + q <= 0 THEN 0::numeric ELSE GREATEST(0::numeric, cur_v + ext) END AS next_v
-                       FROM calc
-                     )
-                     SELECT
-                       ext::numeric(48,12)::text,
-                       next_q::numeric(36,12)::text,
-                       next_v::numeric(48,12)::text,
-                       (CASE WHEN next_q > 0 THEN round(next_v / next_q, 12) ELSE $5::text::numeric END)::numeric(36,12)::text,
-                       (SELECT raw_ext::numeric(48,12)::text FROM d)
-                     FROM next_pool",
-                    &[
-                        &pool.0,
-                        &pool.1,
-                        &entry.native_quantity,
-                        &unsigned_ec,
-                        &pool.2,
-                    ],
-                )
-                .await?;
-            pool.0 = row.get(1);
-            pool.1 = row.get(2);
-            pool.2 = row.get(3);
-            planned.push(PlannedCost {
-                entry_position: entry.position,
-                material_id: entry.material_id,
-                location_id: entry.location_id,
-                native_unit_id: entry.native_unit_id,
-                currency_code: cur,
-                cost_source: source,
-                native_quantity: entry.native_quantity.to_owned(),
-                unit_cost: base_uc,
-                extended_cost: row.get(0),
-                explicit_extended_cost: (source == CostSource::Explicit).then(|| row.get(4)),
-            });
-        } else {
-            let pool = pools.get_mut(&entry.material_id).expect("material pool");
-            let root_uc = root_entry.as_ref().map(|r| r.get::<_, String>("root_uc"));
-            let (uc, ec) = if entry.native_quantity.starts_with('-') && root_uc.is_none() {
-                draw_from_pool(tx.sql(), pool, entry.native_quantity).await?
-            } else {
-                let uc = root_uc.unwrap_or_else(|| pool.2.clone());
-                let row = tx
-                    .sql()
-                    .query_one(
-                        "WITH d AS (
-                           SELECT
-                             $1::text::numeric AS cur_q,
-                             $2::text::numeric AS cur_v,
-                             $3::text::numeric AS q,
-                             round($3::text::numeric * $4::text::numeric, 12) AS raw_ext
-                         ), calc AS (
-                           SELECT
-                             cur_q, cur_v, q,
-                             CASE
-                               WHEN q < 0 AND cur_q + q <= 0 THEN -cur_v
-                               WHEN q < 0 AND cur_v + raw_ext < 0 THEN -cur_v
-                               ELSE raw_ext
-                             END AS ext
-                           FROM d
-                         ), next_pool AS (
-                           SELECT
-                             ext,
-                             cur_q + q AS next_q,
-                             CASE WHEN cur_q + q <= 0 THEN 0::numeric ELSE GREATEST(0::numeric, cur_v + ext) END AS next_v
-                           FROM calc
-                         )
-                         SELECT
-                           ext::numeric(48,12)::text,
-                           next_q::numeric(36,12)::text,
-                           next_v::numeric(48,12)::text,
-                           (CASE WHEN next_q > 0 THEN round(next_v / next_q, 12) ELSE $4::text::numeric END)::numeric(36,12)::text
-                         FROM next_pool",
-                        &[&pool.0, &pool.1, &entry.native_quantity, &uc],
-                    )
-                    .await?;
-                pool.0 = row.get(1);
-                pool.1 = row.get(2);
-                pool.2 = row.get(3);
-                (uc, row.get(0))
-            };
-            planned.push(PlannedCost {
-                entry_position: entry.position,
-                material_id: entry.material_id,
-                location_id: entry.location_id,
-                native_unit_id: entry.native_unit_id,
-                currency_code: cur,
-                cost_source: CostSource::WacdIssue,
-                native_quantity: entry.native_quantity.to_owned(),
-                unit_cost: uc,
-                extended_cost: ec,
-                explicit_extended_cost: None,
-            });
-        }
-    }
-    planned.sort_by_key(|c| c.entry_position);
-    Ok(())
-}
-
 /// Inserts planned `posting` cost entries inside `ledger::post`'s `tx.mutate`
 /// closure and appends their audit `Change` records.
 pub(crate) async fn insert_posting_costs(
@@ -733,7 +529,7 @@ pub(crate) async fn insert_posting_costs(
         let entry_id = entry_ids[cost.entry_position];
         let row = sql
             .query_one(
-                "INSERT INTO factory_inventory_cost_entries(tenant_id,company_id,transaction_id,transaction_entry_id,closing_id,material_id,location_id,native_unit_id,currency_code,entry_kind,cost_source,effective_date,native_quantity,unit_cost,extended_cost,explicit_extended_cost,request_id,request_fingerprint,actor_type,actor_id,evidence,reason,recorded_at) VALUES($1,$2,$3,$4,NULL,$5,$6,$7,$8,'posting',$9,$10::text::date,$11::text::numeric,$12::text::numeric,$13::text::numeric,$14::text::numeric,NULL,NULL,'user',$15,$16,$17,clock_timestamp()) RETURNING id,to_jsonb(factory_inventory_cost_entries) AS saved",
+                "INSERT INTO factory_inventory_cost_entries(tenant_id,company_id,transaction_id,transaction_entry_id,closing_id,material_id,location_id,native_unit_id,currency_code,entry_kind,cost_source,native_quantity,unit_cost,extended_cost,explicit_extended_cost,request_id,request_fingerprint,actor_type,actor_id,evidence,reason,recorded_at) VALUES($1,$2,$3,$4,NULL,$5,$6,$7,$8,'posting',$9,$10::text::numeric,$11::text::numeric,$12::text::numeric,$13::text::numeric,NULL,NULL,'user',$14,$15,$16,clock_timestamp()) RETURNING id,to_jsonb(factory_inventory_cost_entries) AS saved",
                 &[
                     &meta.tenant,
                     &meta.company,
@@ -744,7 +540,6 @@ pub(crate) async fn insert_posting_costs(
                     &cost.native_unit_id,
                     &cost.currency_code,
                     &cost.cost_source.name(),
-                    &meta.effective_date,
                     &cost.native_quantity,
                     &cost.unit_cost,
                     &cost.extended_cost,
@@ -773,6 +568,7 @@ pub(crate) async fn insert_posting_costs(
                 tenant: meta.tenant,
                 company: meta.company,
                 actor: meta.actor,
+                timezone: meta.timezone,
                 seed_materials: &seed_materials,
                 evidence: &rev_evidence,
                 reason: meta.reason,

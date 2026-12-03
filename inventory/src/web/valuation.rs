@@ -267,7 +267,7 @@ impl Valuation {
             };
             let client = db.get().await?;
             if let Some((entries, total)) = self.notice.take(
-                crate::Inventory::list_entries_on(&**client, ctx.scope, ctx.company, &filter, page)
+                inv.list_entries_on(&**client, ctx.scope, ctx.company, &filter, page)
                     .await,
             )? {
                 self.ledger_entries = entries;
@@ -277,7 +277,7 @@ impl Valuation {
             let as_of = self.as_of().map(str::to_owned);
             let result = {
                 let client = db.get().await?;
-                crate::Inventory::list_valuations_on(
+                inv.list_valuations_on(
                     &**client,
                     ctx.scope,
                     ctx.company,

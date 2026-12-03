@@ -84,6 +84,7 @@ pub(super) struct Closings {
     pub(super) list: ListState,
     pub(super) period_year: i32,
     pub(super) period_month: i32,
+    pub(super) latest_completed: (i32, i32),
     pub(super) explicit_period: bool,
     pub(super) selected_closing_id: Option<i64>,
     pub(super) preview: Option<ClosingPreview>,
@@ -161,13 +162,13 @@ fn parse_period_str(period: &str) -> Option<(i32, i32)> {
     Some((year, month))
 }
 
-pub(super) fn current_year_month(display: &DisplayContext) -> (i32, i32) {
+fn current_year_month(display: &DisplayContext) -> (i32, i32) {
     let tz = jiff::tz::TimeZone::get(&display.timezone).unwrap_or(jiff::tz::TimeZone::UTC);
     let zoned = jiff::Timestamp::now().to_zoned(tz);
     (i32::from(zoned.year()), i32::from(zoned.month()))
 }
 
-pub(super) fn latest_completed_year_month(display: &DisplayContext) -> (i32, i32) {
+fn latest_completed_year_month(display: &DisplayContext) -> (i32, i32) {
     let (year, month) = current_year_month(display);
     prev_year_month(year, month)
 }
@@ -200,6 +201,7 @@ impl Closings {
             list: parse_list(query)?,
             period_year,
             period_month,
+            latest_completed: fallback,
             explicit_period,
             selected_closing_id,
             preview: None,
@@ -326,19 +328,14 @@ impl Closings {
                 .clamp_to_last_page(total.div_ceil(self.list.page_size), true);
         }
 
-        if !self.explicit_period {
-            let display = display_context(ctx.pages, db, ctx.scope).await?;
-            let (year, month) = latest_completed_year_month(&display);
+        let periods = {
             let client = db.get().await?;
-            let result = inv
-                .default_closing_period_on(
-                    &**client,
-                    ctx.scope,
-                    ctx.company,
-                    &format!("{year:04}-{month:02}-01"),
-                )
-                .await;
-            if let Some(period) = self.notice.take(result)? {
+            inv.default_closing_period_on(&**client, ctx.scope, ctx.company)
+                .await
+        };
+        if let Some((period, latest)) = self.notice.take(periods)? {
+            self.latest_completed = parse_period_str(&latest).ok_or(Error::Internal)?;
+            if !self.explicit_period {
                 (self.period_year, self.period_month) =
                     parse_period_str(&period).ok_or(Error::Internal)?;
             }

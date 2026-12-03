@@ -1130,9 +1130,41 @@ async fn main() -> Result<(), BoxError> {
         let res = db.get().await?.execute(sql, &[]).await;
         check(
             &format!("append-only trigger refuses `{sql}`"),
-            res.is_err(),
+            matches!(res, Err(ref error) if error.code() == Some(&tokio_postgres::error::SqlState::RESTRICT_VIOLATION)),
         )?;
     }
+
+    let saved_run = inv
+        .get_period_closing(db, &viewer.scope, company, nov_run2.summary.id)
+        .await?;
+    let saved_receipt = inv
+        .list_cost_entries(
+            db,
+            &viewer.scope,
+            company,
+            &CostEntryFilter {
+                transaction_id: Some(tx_oct02.id),
+                entry_kind: Some(CostEntryKind::Posting),
+                ..CostEntryFilter::default()
+            },
+        )
+        .await?;
+    check(
+        "refused mutations preserve the receipt, closing header, lines and posted delta",
+        saved_receipt.len() == 1
+            && eq_dec(&saved_receipt[0].extended_cost, "1000")
+            && saved_run.summary.period == "2026-11"
+            && saved_run.summary.run_number == 2
+            && saved_run.summary.note.as_deref()
+                == Some("Cascade October freight recalculation into November")
+            && saved_run.lines.iter().any(|line| {
+                line.line.item_id == mat_a.item_id
+                    && eq_dec(&line.line.closing_quantity, "90")
+                    && eq_dec(&line.line.closing_value, "1192.5")
+            })
+            && saved_run.adjustments.len() == 1
+            && eq_dec(&saved_run.adjustments[0].extended_cost, "-15"),
+    )?;
 
     // Verify audited mutations exist for cost-basis, closing and closing-line rows.
     let audit_count: i64 = db
@@ -4001,6 +4033,113 @@ async fn main() -> Result<(), BoxError> {
         )?;
     }
 
+    let relocation = chrono_material!("C2-MOVE", "Relocation material");
+    let relocate_line = |location_id, quantity: &str, unit_cost: Option<&str>| StockLine {
+        item_id: relocation.item_id,
+        location_id: Some(location_id),
+        quantity: dec(quantity),
+        unit_cost: unit_cost.map(dec),
+        observation: Observation::Counted,
+        ..StockLine::default()
+    };
+    let priced_receipt = inv
+        .record_receipt(
+            db,
+            &manager.scope,
+            c2,
+            &PostingRequest {
+                request_id: "c2-priced-locations".into(),
+                evidence: "Receipt with two unit costs".into(),
+                effective_at: Some(utc_time(2026, 11, 14, 8)),
+                lines: vec![
+                    relocate_line(loc1.id, "5", Some("10")),
+                    relocate_line(loc2.id, "5", Some("30")),
+                ],
+                ..PostingRequest::default()
+            },
+        )
+        .await?;
+    let moved = inv
+        .record_correction(
+            db,
+            &manager.scope,
+            c2,
+            &PostingRequest {
+                request_id: "c2-relocate-priced-stock".into(),
+                evidence: "Location recount".into(),
+                reason: Some("Move stock to the counted location".into()),
+                corrects_transaction_id: Some(priced_receipt.id),
+                effective_at: Some(utc_time(2026, 11, 15, 8)),
+                lines: vec![
+                    relocate_line(loc1.id, "-5", None),
+                    relocate_line(loc2.id, "2", None),
+                    relocate_line(loc2.id, "3", None),
+                ],
+                ..PostingRequest::default()
+            },
+        )
+        .await?;
+    check(
+        "unpriced relocation uses one rate across unequal root prices and split legs",
+        eq_dec(
+            moved.entries[0].extended_cost.as_deref().unwrap_or(""),
+            "-100",
+        ) && eq_dec(
+            moved.entries[2].extended_cost.as_deref().unwrap_or(""),
+            "40",
+        ) && eq_dec(
+            moved.entries[4].extended_cost.as_deref().unwrap_or(""),
+            "60",
+        ),
+    )?;
+
+    let mixed_source = chrono_material!("C2-MIX-SOURCE", "Mixed allocation input");
+    let mixed_first = chrono_material!("C2-MIX-FIRST", "Mixed allocation first output");
+    let mixed_second = inv
+        .create_material(
+            db,
+            &manager.scope,
+            c2,
+            &make_item("C2-MIX-SECOND", "Mixed allocation second output", "USD"),
+            bag2.id,
+            &MaterialTyping::default(),
+        )
+        .await?;
+    chrono_receipt!("c2-mixed-source", mixed_source, "10", "10", 16, 8);
+    let mixed_line = |item_id| StockLine {
+        item_id,
+        location_id: Some(loc1.id),
+        quantity: dec("10"),
+        observation: Observation::Measured,
+        ..StockLine::default()
+    };
+    let mut mixed = PostingRequest {
+        request_id: "c2-mixed-output-units".into(),
+        evidence: "Mixed output cost sheet".into(),
+        effective_at: Some(utc_time(2026, 11, 16, 10)),
+        inputs: vec![mixed_line(mixed_source.item_id)],
+        outputs: vec![
+            mixed_line(mixed_first.item_id),
+            mixed_line(mixed_second.item_id),
+        ],
+        variance: Some(bilibi_factory_inventory::Variance::Shared {
+            evidence: "Output measurements".into(),
+            reconciliation_basis: "Separate native units".into(),
+        }),
+        ..PostingRequest::default()
+    };
+    let refused = inv
+        .record_transform(db, &manager.scope, c2, &mixed, &AUTHORITY)
+        .await;
+    check(
+        "unpriced outputs with unlike native units are refused",
+        matches!(refused, Err(InvError::MixedTransformOutputUnits)),
+    )?;
+    mixed.outputs[0].extended_cost = Some(dec("40"));
+    mixed.outputs[1].extended_cost = Some(dec("60"));
+    inv.record_transform(db, &manager.scope, c2, &mixed, &AUTHORITY)
+        .await?;
+
     let m_exact = chrono_material!("C2-EXACT", "Explicit correction material");
     let prior_receipt = chrono_receipt!("c2-exact-r1", m_exact, "10", "10", 6, 8);
     inv.record_correction(
@@ -4037,7 +4176,22 @@ async fn main() -> Result<(), BoxError> {
     let m_carry = chrono_material!("C2-CARRY", "Opening value material");
     let carry_receipt = chrono_receipt!("c2-carry-opening", m_carry, "10", "10", 26, 12);
     let m_date = chrono_material!("C2-DATE", "Effective date material");
-    chrono_receipt!("c2-date-nov", m_date, "10", "10", 30, 23);
+    let mut boundary_receipt = PostingRequest {
+        request_id: "c2-date-nov".into(),
+        evidence: "Month-end receipt".into(),
+        effective_at: Some(utc_time(2026, 11, 30, 23) + Duration::from_secs(1800)),
+        lines: vec![StockLine {
+            item_id: m_date.item_id,
+            location_id: Some(loc1.id),
+            quantity: dec("10"),
+            unit_cost: Some(dec("10")),
+            observation: Observation::Counted,
+            ..StockLine::default()
+        }],
+        ..PostingRequest::default()
+    };
+    inv.record_receipt(db, &manager.scope, c2, &boundary_receipt)
+        .await?;
 
     let c2_nov_p1 = inv
         .preview_period_closing(db, &manager.scope, c2, 2026, 11)
@@ -4064,6 +4218,14 @@ async fn main() -> Result<(), BoxError> {
             .expect("c2 line")
             .line
     };
+    check(
+        "closing preserves relocation value and accepts explicitly priced mixed-unit outputs",
+        eq_dec(&c2_line(relocation.item_id).closing_quantity, "10")
+            && eq_dec(&c2_line(relocation.item_id).closing_value, "200")
+            && eq_dec(&c2_line(relocation.item_id).adjustment_value, "0")
+            && eq_dec(&c2_line(mixed_first.item_id).closing_value, "40")
+            && eq_dec(&c2_line(mixed_second.item_id).closing_value, "60"),
+    )?;
     check(
         "transform recalculation subtracts explicit output cost before allocating derived outputs",
         eq_dec(&c2_line(m_texp.item_id).closing_value, "70")
@@ -4598,7 +4760,18 @@ async fn main() -> Result<(), BoxError> {
             .await?;
         tx.commit().await?;
     }
-    chrono_receipt!("c2-date-dec", m_date, "10", "20", 30, 23);
+    boundary_receipt.request_id = "c2-date-boundary-refused".into();
+    let same_instant = inv
+        .record_receipt(db, &manager.scope, c2, &boundary_receipt)
+        .await;
+    boundary_receipt.request_id = "c2-date-dec".into();
+    boundary_receipt.effective_at = Some(utc_time(2026, 12, 1, 0));
+    boundary_receipt.lines[0].unit_cost = Some(dec("20"));
+    inv.record_receipt(db, &manager.scope, c2, &boundary_receipt)
+        .await?;
+    let saved_nov = inv
+        .get_period_closing(db, &manager.scope, c2, c2_nov_r1.summary.id)
+        .await?;
     let date_ledger = inv
         .list_cost_entries(
             db,
@@ -4618,15 +4791,24 @@ async fn main() -> Result<(), BoxError> {
         .get_material_valuation(db, &manager.scope, c2, m_date.item_id, Some("2026-12-01"))
         .await?;
     check(
-        "timezone change preserves the closed receipt date and puts the new receipt in December",
-        date_ledger.len() == 2
+        "the first closing fixes the timezone for the saved run and new postings",
+        matches!(same_instant, Err(InvError::PeriodClosed(ref p)) if p == "2026-11")
+            && date_ledger.len() == 2
             && date_ledger[0].effective_date == "2026-12-01"
             && date_ledger[1].effective_date == "2026-11-30"
             && eq_dec(&nov_date.summary.on_hand_quantity, "10")
             && eq_dec(&nov_date.summary.total_value, "100")
             && eq_dec(&dec_date.summary.on_hand_quantity, "20")
             && eq_dec(&dec_date.summary.total_value, "300")
-            && eq_dec(&c2_line(m_date.item_id).closing_value, "100"),
+            && nov_date.timezone == "UTC"
+            && dec_date.timezone == "UTC"
+            && saved_nov.summary.period == "2026-11"
+            && saved_nov.summary.timezone == "UTC"
+            && saved_nov.lines.iter().any(|line| {
+                line.line.item_id == m_date.item_id
+                    && eq_dec(&line.line.closing_quantity, "10")
+                    && eq_dec(&line.line.closing_value, "100")
+            }),
     )?;
 
     println!("ALL VALUATION WALKTHROUGH CHECKS PASSED.");

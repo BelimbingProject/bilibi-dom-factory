@@ -81,6 +81,7 @@ pub(crate) fn refuse(error: Error) -> Refusal {
         }
         Error::ClosingPreviewChanged => bilibi_agent_api::invalid("preview_digest", text),
         Error::ClosingNotFound => bilibi_agent_api::invalid("closing_id", text),
+        Error::MixedTransformOutputUnits => bilibi_agent_api::invalid("outputs", text),
         Error::PeriodClosed(_) => bilibi_agent_api::invalid("effective_at", text),
         Error::PriorPeriodOpen(_)
         | Error::PriorPeriodNeedsRecalculation(_)

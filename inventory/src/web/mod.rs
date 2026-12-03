@@ -506,11 +506,6 @@ impl Page<Scope, Error> for Pages {
 
     fn description(&self, operation: &str) -> Option<&'static str> {
         Some(match operation {
-            "units" => "Company units used by materials and conversions. Codes stay stable after creation.",
-            "material_types" => "Define the properties that a company's materials record.",
-            "materials" => "Register an item with a native unit, material type, and typed values.",
-            "conversions" => "Each change publishes a new factor version. Earlier versions remain available for posted transactions.",
-            "item_settings" => "Set the company's item statuses and default currency.",
             "valuation" => valuation::DESCRIPTION,
             "closings" => closings::DESCRIPTION,
             _ => return None,

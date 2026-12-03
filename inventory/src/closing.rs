@@ -57,9 +57,10 @@ fn validate_request(request: &ClosePeriodRequest) -> Result<ClosePeriodRequest, 
 pub(crate) const NEEDS_RECALC_SQL: &str = "
  EXISTS(
    SELECT 1 FROM factory_inventory_cost_entries cb
+   JOIN factory_inventory_transactions t ON t.company_id=cb.company_id AND t.id=cb.transaction_id
    WHERE cb.tenant_id = c.tenant_id AND cb.company_id = c.company_id
      AND cb.entry_kind = 'cost_basis'
-     AND cb.effective_date <= c.period_end
+     AND (t.effective_at AT TIME ZONE c.timezone)::date <= c.period_end
      AND cb.recorded_at > c.recorded_at
  )
  OR EXISTS(
@@ -82,17 +83,18 @@ async fn check_period_sequence(
     year: i32,
     month: i32,
     period_start: &str,
+    timezone: &str,
 ) -> Result<(), Error> {
     if let Some(open) = client
         .query_opt(
             "WITH months AS (
                SELECT DISTINCT
-                 EXTRACT(YEAR FROM t.effective_date)::integer AS yr,
-                 EXTRACT(MONTH FROM t.effective_date)::integer AS mo
+                 EXTRACT(YEAR FROM (t.effective_at AT TIME ZONE $4)::date)::integer AS yr,
+                 EXTRACT(MONTH FROM (t.effective_at AT TIME ZONE $4)::date)::integer AS mo
                FROM factory_inventory_transactions t
                JOIN factory_inventory_transaction_entries e ON e.company_id=t.company_id AND e.transaction_id=t.id
                WHERE t.tenant_id=$1 AND t.company_id=$2 AND e.role='stock'
-                 AND t.effective_date < $3::text::date
+                 AND (t.effective_at AT TIME ZONE $4)::date < $3::text::date
              )
              SELECT m.yr, m.mo
              FROM months m
@@ -102,7 +104,7 @@ async fn check_period_sequence(
              )
              ORDER BY m.yr, m.mo
              LIMIT 1",
-            &[&tenant, &company, &period_start],
+            &[&tenant, &company, &period_start, &timezone],
         )
         .await?
     {
@@ -113,7 +115,7 @@ async fn check_period_sequence(
     let stale_sql = format!(
         "WITH latest AS (
            SELECT DISTINCT ON (period_year, period_month)
-             id, tenant_id, company_id, period_year, period_month, period_end, recorded_at
+             id, tenant_id, company_id, period_year, period_month, period_end, timezone, recorded_at
            FROM factory_inventory_closings
            WHERE tenant_id=$1 AND company_id=$2
              AND (period_year, period_month) < ($3::integer, $4::integer)
@@ -147,7 +149,7 @@ async fn calculate(
 ) -> Result<(ClosingPreview, Vec<RawPreviewLine>), Error> {
     validate_period(year, month)?;
     let tenant = scope.tenant();
-    let timezone = settings::company_timezone(client, settings, scope, company).await?;
+    let timezone = settings::valuation_timezone(client, settings, scope, company).await?;
     let bounds = client
         .query_one(
             "SELECT
@@ -163,7 +165,16 @@ async fn calculate(
     }
     let period_start: String = bounds.get("p_start");
     let period_end: String = bounds.get("p_end");
-    check_period_sequence(client, tenant, company, year, month, &period_start).await?;
+    check_period_sequence(
+        client,
+        tenant,
+        company,
+        year,
+        month,
+        &period_start,
+        &timezone,
+    )
+    .await?;
 
     let latest_sql = format!(
         "SELECT c.id, c.run_number, ({NEEDS_RECALC_SQL}) AS needs_recalc
@@ -186,8 +197,8 @@ async fn calculate(
 
     let calculated: Value = client
         .query_one(
-            "SELECT factory_inventory_calculate_period_wacd($1, $2, $3::text::date, $4::text::date)",
-            &[&tenant, &company, &period_start, &period_end],
+            "SELECT factory_inventory_calculate_period_wacd($1, $2, $3::text::date, $4::text::date, $5)",
+            &[&tenant, &company, &period_start, &period_end, &timezone],
         )
         .await?
         .get(0);
@@ -394,6 +405,22 @@ pub(crate) async fn close_on(
         .map(|r| (r.get(0), r.get(1)))
         .collect();
 
+    let mut seed_materials: Vec<i64> = adjust_materials.values().copied().collect();
+    if let Some(prior_id) = preview.supersedes_closing_id {
+        seed_materials.extend(tx.sql().query(
+            "SELECT DISTINCT cb.material_id
+             FROM factory_inventory_cost_entries cb
+             JOIN factory_inventory_transactions t ON t.company_id=cb.company_id AND t.id=cb.transaction_id
+             JOIN factory_inventory_closings prior ON prior.tenant_id=cb.tenant_id AND prior.company_id=cb.company_id AND prior.id=$3
+             WHERE cb.tenant_id=$1 AND cb.company_id=$2 AND cb.entry_kind='cost_basis'
+               AND cb.recorded_at > prior.recorded_at
+               AND (t.effective_at AT TIME ZONE prior.timezone)::date <= prior.period_end",
+            &[&tenant, &company, &prior_id],
+        ).await?.iter().map(|row| row.get::<_, i64>(0)));
+    }
+    seed_materials.sort_unstable();
+    seed_materials.dedup();
+
     let evidence = format!(
         "Period closing {} run {}",
         preview.period, preview.next_run_number
@@ -467,7 +494,7 @@ pub(crate) async fn close_on(
                     let material_id = adjust_materials[&adj.transaction_entry_id];
                     let saved = sql
                         .query_one(
-                            "INSERT INTO factory_inventory_cost_entries(tenant_id,company_id,transaction_id,transaction_entry_id,closing_id,material_id,location_id,native_unit_id,currency_code,entry_kind,cost_source,effective_date,native_quantity,unit_cost,extended_cost,request_id,request_fingerprint,actor_type,actor_id,evidence,reason,recorded_at) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,'period_adjustment','period_recalculation',$10::text::date,0,$11::text::numeric,$12::text::numeric,NULL,NULL,'user',$13,$14,$15,clock_timestamp()) RETURNING id,to_jsonb(factory_inventory_cost_entries) AS saved",
+                            "INSERT INTO factory_inventory_cost_entries(tenant_id,company_id,transaction_id,transaction_entry_id,closing_id,material_id,location_id,native_unit_id,currency_code,entry_kind,cost_source,native_quantity,unit_cost,extended_cost,request_id,request_fingerprint,actor_type,actor_id,evidence,reason,recorded_at) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,'period_adjustment','period_recalculation',0,$10::text::numeric,$11::text::numeric,NULL,NULL,'user',$12,$13,$14,clock_timestamp()) RETURNING id,to_jsonb(factory_inventory_cost_entries) AS saved",
                             &[
                                 &tenant,
                                 &company,
@@ -478,7 +505,6 @@ pub(crate) async fn close_on(
                                 &adj.location_id,
                                 &adj.native_unit_id,
                                 &adj.currency_code,
-                                &adj.effective_date,
                                 &adj.recalculated_unit_cost,
                                 &adj.adjustment_extended_cost,
                                 &actor,
@@ -494,13 +520,13 @@ pub(crate) async fn close_on(
                         new: saved.get("saved"),
                     });
                 }
-                let seed_materials: Vec<_> = raw_lines.iter().map(|line| line.material_id).collect();
                 crate::revaluation::propagate_open_wacd(
                     sql,
                     &crate::revaluation::RevaluationScope {
                         tenant,
                         company,
                         actor,
+                        timezone: &preview.timezone,
                         seed_materials: &seed_materials,
                         evidence: &evidence,
                         reason: request.note.as_deref(),
@@ -642,9 +668,10 @@ impl Inventory {
         client: &(impl GenericClient + Sync),
         scope: &Scope,
         company: i64,
-        latest_completed: &str,
-    ) -> Result<String, Error> {
-        closing_read::default_period(client, scope, company, latest_completed).await
+    ) -> Result<(String, String), Error> {
+        access::readable(client, scope, company).await?;
+        let timezone = settings::valuation_timezone(client, &self.settings, scope, company).await?;
+        closing_read::default_period(client, scope.tenant(), company, &timezone).await
     }
 
     pub async fn list_period_closings_on(
