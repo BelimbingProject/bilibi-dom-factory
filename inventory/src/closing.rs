@@ -2,8 +2,8 @@
 //! recalculation: dry-run previews, append-only `period_adjustment` cost
 //! postings, immutable closing snapshots and sequential period guards.
 use crate::{
-    access, closing_read, ledger_request::invalid, settings, ClosePeriodRequest, ClosingPreview,
-    ClosingPreviewLine, CurrencyClosingTotal, Error, Inventory, PeriodClosing,
+    access, closing_read, ledger_request::invalid, revaluation, settings, ClosePeriodRequest,
+    ClosingPreview, ClosingPreviewLine, CurrencyClosingTotal, Error, Inventory, PeriodClosing,
     PeriodClosingSummary, PlannedCostAdjustment, Unit,
 };
 use bilibi_database::{Change, Db, MutationTransaction};
@@ -146,7 +146,14 @@ async fn calculate(
     company: i64,
     year: i32,
     month: i32,
-) -> Result<(ClosingPreview, Vec<RawPreviewLine>), Error> {
+) -> Result<
+    (
+        ClosingPreview,
+        Vec<RawPreviewLine>,
+        Vec<revaluation::ReplayAdjustment>,
+    ),
+    Error,
+> {
     validate_period(year, month)?;
     let tenant = scope.tenant();
     let timezone = settings::valuation_timezone(client, settings, scope, company).await?;
@@ -243,34 +250,48 @@ async fn calculate(
         }
     }
 
-    let mut adjustments = Vec::new();
-    if let Some(items) = calculated["adjustments"].as_array() {
-        for item in items {
-            adjustments.push(PlannedCostAdjustment {
-                transaction_id: i64_of(item, "transaction_id"),
-                transaction_entry_id: i64_of(item, "transaction_entry_id"),
-                item_id: i64_of(item, "item_id"),
-                sku: str_of(item, "sku"),
-                location_id: i64_of(item, "location_id"),
-                location_code: str_of(item, "location_code"),
-                effective_date: str_of(item, "effective_date"),
-                native_quantity: str_of(item, "native_quantity"),
-                native_unit_id: i64_of(item, "native_unit_id"),
-                currency_code: str_of(item, "currency_code"),
-                booked_extended_cost: str_of(item, "booked_extended_cost"),
-                recalculated_unit_cost: str_of(item, "recalculated_unit_cost"),
-                recalculated_extended_cost: str_of(item, "recalculated_extended_cost"),
-                adjustment_extended_cost: str_of(item, "adjustment_extended_cost"),
-            });
-        }
-    }
-
+    let adjustments: Vec<PlannedCostAdjustment> =
+        serde_json::from_value(calculated["adjustments"].clone())
+            .map_err(|_| bilibi_database::Error::Invalid)?;
     let totals: Vec<CurrencyClosingTotal> = serde_json::from_value(calculated["totals"].clone())
         .map_err(|_| bilibi_database::Error::Invalid)?;
     let already_current =
         supersedes_closing_id.is_some() && !needs_recalculation && adjustments.is_empty();
     let needs_recalc_flag =
         needs_recalculation || (supersedes_closing_id.is_some() && !adjustments.is_empty());
+    let open_revaluations = if already_current {
+        Vec::new()
+    } else {
+        let rows = client.query_one(
+            "SELECT EXISTS(SELECT 1 FROM factory_inventory_closings WHERE tenant_id=$1 AND company_id=$2),
+                    ARRAY(SELECT DISTINCT cb.material_id
+                       FROM factory_inventory_cost_entries cb
+                       JOIN factory_inventory_transactions t ON t.company_id=cb.company_id AND t.id=cb.transaction_id
+                       JOIN factory_inventory_closings prior ON prior.tenant_id=cb.tenant_id AND prior.company_id=cb.company_id AND prior.id=$3
+                       WHERE cb.tenant_id=$1 AND cb.company_id=$2 AND cb.entry_kind='cost_basis'
+                         AND cb.recorded_at > prior.recorded_at
+                         AND (t.effective_at AT TIME ZONE prior.timezone)::date <= prior.period_end)",
+            &[&tenant, &company, &supersedes_closing_id],
+        ).await?;
+        let has_closing: bool = rows.get(0);
+        let mut seeds: Vec<i64> = rows.get(1);
+        seeds.extend(
+            calculated["adjustments"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter_map(|a| a["material_id"].as_i64()),
+        );
+        revaluation::plan_open_wacd(
+            client,
+            (tenant, company),
+            &timezone,
+            Some(&period_end),
+            has_closing.then_some(seeds.as_slice()),
+            &calculated["adjustments"],
+        )
+        .await?
+    };
     let preview_digest: String = client
         .query_one(
             "SELECT encode(sha256(convert_to($1::jsonb::text,'UTF8')),'hex')",
@@ -288,6 +309,7 @@ async fn calculate(
                 "totals": totals,
                 "lines": calculated["lines"],
                 "adjustments": calculated["adjustments"],
+                "open_revaluations": open_revaluations,
             })],
         )
         .await?
@@ -310,8 +332,13 @@ async fn calculate(
             totals,
             lines,
             adjustments,
+            open_revaluations: open_revaluations
+                .iter()
+                .map(|row| row.adjustment.clone())
+                .collect(),
         },
         raw_lines,
+        open_revaluations,
     ))
 }
 
@@ -335,7 +362,7 @@ pub(crate) async fn close_on(
     scope: &Scope,
     company: i64,
     request: &ClosePeriodRequest,
-) -> Result<PeriodClosing, Error> {
+) -> Result<(PeriodClosing, Vec<PlannedCostAdjustment>), Error> {
     access::writable(tx.sql(), scope, company).await?;
     let request = validate_request(request)?;
     let tenant = scope.tenant();
@@ -359,12 +386,12 @@ pub(crate) async fn close_on(
         if existing.get::<_, String>("request_fingerprint") != fingerprint {
             return Err(Error::RequestIdConflict);
         }
-        return closing_read::get_authorized(tx.sql(), tenant, company, existing.get("id")).await;
+        return Ok((closing_read::get_authorized(tx.sql(), tenant, company, existing.get("id")).await?, Vec::new()));
     }
 
     crate::revaluation::lock_all_materials(tx.sql(), tenant, company).await?;
 
-    let (preview, raw_lines) = calculate(
+    let (preview, raw_lines, open_revaluations) = calculate(
         tx.sql(),
         settings,
         scope,
@@ -405,22 +432,7 @@ pub(crate) async fn close_on(
         .map(|r| (r.get(0), r.get(1)))
         .collect();
 
-    let mut seed_materials: Vec<i64> = adjust_materials.values().copied().collect();
-    if let Some(prior_id) = preview.supersedes_closing_id {
-        seed_materials.extend(tx.sql().query(
-            "SELECT DISTINCT cb.material_id
-             FROM factory_inventory_cost_entries cb
-             JOIN factory_inventory_transactions t ON t.company_id=cb.company_id AND t.id=cb.transaction_id
-             JOIN factory_inventory_closings prior ON prior.tenant_id=cb.tenant_id AND prior.company_id=cb.company_id AND prior.id=$3
-             WHERE cb.tenant_id=$1 AND cb.company_id=$2 AND cb.entry_kind='cost_basis'
-               AND cb.recorded_at > prior.recorded_at
-               AND (t.effective_at AT TIME ZONE prior.timezone)::date <= prior.period_end",
-            &[&tenant, &company, &prior_id],
-        ).await?.iter().map(|row| row.get::<_, i64>(0)));
-    }
-    seed_materials.sort_unstable();
-    seed_materials.dedup();
-
+    let reviewed_open = preview.open_revaluations;
     let evidence = format!(
         "Period closing {} run {}",
         preview.period, preview.next_run_number
@@ -459,7 +471,7 @@ pub(crate) async fn close_on(
                     let l = &raw.line;
                     let saved = sql
                         .query_one(
-                            "INSERT INTO factory_inventory_closing_lines(tenant_id,company_id,closing_id,material_id,native_unit_id,currency_code,opening_quantity,opening_value,receipt_quantity,receipt_value,output_quantity,output_value,issue_quantity,issue_value,prior_booked_value,adjustment_value,closing_quantity,closing_value,closing_unit_cost) VALUES($1,$2,$3,$4,$5,$6,$7::text::numeric,$8::text::numeric,$9::text::numeric,$10::text::numeric,$11::text::numeric,$12::text::numeric,$13::text::numeric,$14::text::numeric,$15::text::numeric,$16::text::numeric,$17::text::numeric,$18::text::numeric,$19::text::numeric) RETURNING id,to_jsonb(factory_inventory_closing_lines) AS saved",
+                            "INSERT INTO factory_inventory_closing_lines(tenant_id,company_id,closing_id,material_id,native_unit_id,currency_code,material_title,native_unit_name,native_unit_retired,opening_quantity,opening_value,receipt_quantity,receipt_value,output_quantity,output_value,issue_quantity,issue_value,prior_booked_value,adjustment_value,closing_quantity,closing_value,closing_unit_cost) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10::text::numeric,$11::text::numeric,$12::text::numeric,$13::text::numeric,$14::text::numeric,$15::text::numeric,$16::text::numeric,$17::text::numeric,$18::text::numeric,$19::text::numeric,$20::text::numeric,$21::text::numeric,$22::text::numeric) RETURNING id,to_jsonb(factory_inventory_closing_lines) AS saved",
                             &[
                                 &tenant,
                                 &company,
@@ -467,6 +479,9 @@ pub(crate) async fn close_on(
                                 &raw.material_id,
                                 &l.native_unit.id,
                                 &l.currency_code,
+                                &l.title,
+                                &l.native_unit.name,
+                                &l.native_unit.retired,
                                 &l.opening_quantity,
                                 &l.opening_value,
                                 &l.receipt_quantity,
@@ -520,26 +535,18 @@ pub(crate) async fn close_on(
                         new: saved.get("saved"),
                     });
                 }
-                crate::revaluation::propagate_open_wacd(
-                    sql,
-                    &crate::revaluation::RevaluationScope {
-                        tenant,
-                        company,
-                        actor,
-                        timezone: &preview.timezone,
-                        seed_materials: &seed_materials,
-                        evidence: &evidence,
-                        reason: request.note.as_deref(),
-                    },
-                    &mut changes,
-                )
-                .await?;
+                revaluation::append_open_revaluations(
+                    sql, (tenant, company, actor), &evidence, request.note.as_deref(), &open_revaluations, &mut changes,
+                ).await?;
                 Ok((id, changes))
             })
         })
         .await?;
 
-    closing_read::get_authorized(tx.sql(), tenant, company, closing_id).await
+    Ok((
+        closing_read::get_authorized(tx.sql(), tenant, company, closing_id).await?,
+        reviewed_open,
+    ))
 }
 
 impl Inventory {
@@ -617,7 +624,9 @@ impl Inventory {
         company_id: i64,
         request: &ClosePeriodRequest,
     ) -> Result<PeriodClosing, Error> {
-        close_on(tx, &self.settings, scope, company_id, request).await
+        Ok(close_on(tx, &self.settings, scope, company_id, request)
+            .await?
+            .0)
     }
 
     /// Lists recorded monthly inventory closing runs, newest period and run

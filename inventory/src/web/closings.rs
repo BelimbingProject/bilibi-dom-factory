@@ -9,7 +9,7 @@ use super::{
 };
 use crate::{
     agent_valuation::CLOSING_RECORD_CONTRACT, ClosingPreview, CurrencyClosingTotal,
-    Error as InventoryError, PeriodClosing, PeriodClosingSummary,
+    Error as InventoryError, PeriodClosing, PeriodClosingSummary, PlannedCostAdjustment,
 };
 use bilibi_database::{Db, Error, Result};
 use bilibi_datetime::DisplayContext;
@@ -74,6 +74,7 @@ pub(super) struct CloseModalDraft {
     pub(super) timezone: String,
     pub(super) line_count: usize,
     pub(super) adjustment_count: usize,
+    pub(super) open_revaluations: Vec<PlannedCostAdjustment>,
     pub(super) totals: Vec<CurrencyClosingTotal>,
     pub(super) note: String,
     pub(super) errors: ModalErrors,
@@ -215,6 +216,7 @@ impl Closings {
             planned_adj_columns: ListColumns::mount(
                 "closing-planned-adjustments",
                 vec![
+                    BuiltinColumn::new("effect", "Effect"),
                     date_col("effective_date", "Effective date"),
                     BuiltinColumn::new("sku", "SKU"),
                     BuiltinColumn::new("location", "Location"),
@@ -483,6 +485,7 @@ impl Closings {
                         timezone: preview.timezone.clone(),
                         line_count: preview.lines.len(),
                         adjustment_count: preview.adjustments.len(),
+                        open_revaluations: preview.open_revaluations.clone(),
                         totals: preview.totals.clone(),
                         note: String::new(),
                         errors: ModalErrors::default(),
@@ -576,6 +579,7 @@ impl Closings {
                         draft.timezone = fresh.timezone.clone();
                         draft.line_count = fresh.lines.len();
                         draft.adjustment_count = fresh.adjustments.len();
+                        draft.open_revaluations.clone_from(&fresh.open_revaluations);
                         draft.totals = fresh.totals.clone();
                         draft.errors = ModalErrors {
                             banner: Some(

@@ -439,27 +439,16 @@ async fn plan_transform_costs(
         } else if single_input_currency && input_currency.as_deref() == Some(cur.as_str()) {
             derived_indices.push(idx);
         } else {
-            planned.push(PlannedCost {
-                entry_position: entry.position,
-                material_id: entry.material_id,
-                location_id: entry.location_id,
-                native_unit_id: entry.native_unit_id,
-                currency_code: cur.clone(),
-                cost_source: CostSource::Explicit,
-                native_quantity: entry.native_quantity.to_owned(),
-                unit_cost: "0.000000000000".into(),
-                extended_cost: "0.000000000000".into(),
-                explicit_extended_cost: None,
-            });
+            return Err(Error::TransformOutputCostRequired);
         }
     }
 
-    if let Some(&first) = derived_indices.first() {
-        if derived_indices
+    if let Some(first) = outputs.first().filter(|_| !derived_indices.is_empty()) {
+        if outputs
             .iter()
-            .any(|&idx| outputs[idx].native_unit_id != outputs[first].native_unit_id)
+            .any(|entry| entry.native_unit_id != first.native_unit_id)
         {
-            return Err(Error::MixedTransformOutputUnits);
+            return Err(Error::TransformOutputCostRequired);
         }
         let derived_qtys: Vec<&str> = derived_indices
             .iter()

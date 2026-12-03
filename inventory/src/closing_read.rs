@@ -204,8 +204,8 @@ pub(crate) async fn get_authorized(
     let line_rows = client
         .query(
             "SELECT
-               l.id, l.closing_id, m.item_id, i.sku, i.title,
-               u.id AS unit_id, u.code AS unit_code, u.name AS unit_name, u.retired_at IS NOT NULL AS unit_retired,
+               l.id, l.closing_id, m.item_id, i.sku, l.material_title AS title,
+               u.id AS unit_id, u.code AS unit_code, l.native_unit_name AS unit_name, l.native_unit_retired AS unit_retired,
                l.currency_code,
                l.opening_quantity::numeric(36,12)::text AS opening_quantity,
                l.opening_value::numeric(48,12)::text AS opening_value,

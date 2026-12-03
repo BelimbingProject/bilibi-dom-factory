@@ -14,8 +14,9 @@ use tokio_postgres::{GenericClient, Row};
 
 pub(crate) const COST_ENTRY_COLUMNS: &str = "
  c.id, c.company_id, c.transaction_id, c.transaction_entry_id, t.kind AS transaction_kind,
- c.closing_id, m.item_id, i.sku, i.title, c.location_id, l.code AS location_code,
- u.id AS unit_id, u.code AS unit_code, u.name AS unit_name, u.retired_at IS NOT NULL AS unit_retired,
+ c.closing_id, m.item_id, i.sku, COALESCE(cl.material_title, i.title) AS title, c.location_id, l.code AS location_code,
+ u.id AS unit_id, u.code AS unit_code, COALESCE(cl.native_unit_name, u.name) AS unit_name,
+ COALESCE(cl.native_unit_retired, u.retired_at IS NOT NULL) AS unit_retired,
  c.currency_code, c.entry_kind, c.cost_source,
  c.native_quantity::numeric(36,12)::text AS native_quantity,
  c.unit_cost::numeric(36,12)::text AS unit_cost,
@@ -30,6 +31,7 @@ pub(crate) const COST_ENTRY_FROM: &str = "
  JOIN commerce_inventory_items i ON i.company_id=m.company_id AND i.id=m.item_id
  JOIN factory_inventory_locations l ON l.company_id=c.company_id AND l.id=c.location_id
  JOIN factory_inventory_units u ON u.company_id=c.company_id AND u.id=c.native_unit_id
+ LEFT JOIN factory_inventory_closing_lines cl ON cl.tenant_id=c.tenant_id AND cl.company_id=c.company_id AND cl.closing_id=c.closing_id AND cl.material_id=c.material_id
 ";
 
 fn valid_iso_date(value: &str) -> Result<String, Error> {
@@ -437,7 +439,6 @@ pub(crate) async fn get_valuation_authorized(
                (CASE WHEN qty <= 0 THEN 0::numeric ELSE GREATEST(0::numeric, val) END)::numeric(48,12)::text AS total_value,
                last_effective_date
              FROM stats
-
              ), loc_qty AS (
                SELECT
                  l.id, l.code, l.name,
@@ -534,7 +535,7 @@ impl Inventory {
                        AND ($6::text IS NULL OR c.entry_kind=$6)
                        AND ($7::text IS NULL OR (t.effective_at AT TIME ZONE $10)::date >= $7::text::date)
                        AND ($8::text IS NULL OR (t.effective_at AT TIME ZONE $10)::date <= $8::text::date)
-                       AND ($9 = '' OR strpos(lower(i.sku), $9) > 0 OR strpos(lower(i.title), $9) > 0
+                       AND ($9 = '' OR strpos(lower(i.sku), $9) > 0 OR strpos(lower(COALESCE(cl.material_title, i.title)), $9) > 0
                          OR strpos(lower(l.code), $9) > 0 OR strpos(lower(c.evidence), $9) > 0)";
         let args: [&(dyn tokio_postgres::types::ToSql + Sync); 10] = [
             &tenant,
@@ -590,13 +591,17 @@ impl Inventory {
             JOIN commerce_inventory_items i ON i.company_id=m.company_id AND i.id=m.item_id
             JOIN factory_inventory_units u ON u.company_id=m.company_id AND u.id=m.native_unit_id
             WHERE m.tenant_id=$1 AND m.company_id=$2
-              AND ($3 = '' OR strpos(lower(i.sku), $3) > 0 OR strpos(lower(i.title), $3) > 0)";
+              AND ($3 = '' OR strpos(lower(i.sku), $3) > 0 OR strpos(lower(i.title), $3) > 0)
+              AND EXISTS(SELECT 1 FROM factory_inventory_transaction_entries e
+                JOIN factory_inventory_transactions t ON t.company_id=e.company_id AND t.id=e.transaction_id
+                WHERE e.tenant_id=m.tenant_id AND e.company_id=m.company_id AND e.material_id=m.id AND e.role='stock'
+                  AND ($4::text IS NULL OR (t.effective_at AT TIME ZONE $5)::date <= $4::text::date))";
         let tenant = scope.tenant();
         let total: i64 = if page.is_some() {
             client
                 .query_one(
                     &format!("SELECT count(*) {predicate}"),
-                    &[&tenant, &company, &search],
+                    &[&tenant, &company, &search, &as_of, &timezone],
                 )
                 .await?
                 .get(0)
@@ -624,33 +629,33 @@ impl Inventory {
                        FROM factory_inventory_transaction_entries e
                        JOIN factory_inventory_transactions t ON t.company_id=e.company_id AND t.id=e.transaction_id
                        WHERE e.tenant_id=$1 AND e.company_id=$2 AND e.material_id=m.id AND e.role='stock'
-                         AND ($4::text IS NULL OR (t.effective_at AT TIME ZONE $7)::date <= $4::text::date)
+                         AND ($4::text IS NULL OR (t.effective_at AT TIME ZONE $5)::date <= $4::text::date)
                      ), 0) AS qty,
                      COALESCE((
                        SELECT sum(c.extended_cost)
                        FROM factory_inventory_cost_entries c
                        JOIN factory_inventory_transactions t ON t.company_id=c.company_id AND t.id=c.transaction_id
                        WHERE c.tenant_id=$1 AND c.company_id=$2 AND c.material_id=m.id
-                         AND ($4::text IS NULL OR (t.effective_at AT TIME ZONE $7)::date <= $4::text::date)
+                         AND ($4::text IS NULL OR (t.effective_at AT TIME ZONE $5)::date <= $4::text::date)
                      ), 0) AS val,
                      COALESCE((
                        SELECT c.unit_cost
                        FROM factory_inventory_cost_entries c
                        JOIN factory_inventory_transactions t ON t.company_id=c.company_id AND t.id=c.transaction_id
                        WHERE c.tenant_id=$1 AND c.company_id=$2 AND c.material_id=m.id
-                         AND ($4::text IS NULL OR (t.effective_at AT TIME ZONE $7)::date <= $4::text::date)
-                       ORDER BY (t.effective_at AT TIME ZONE $7)::date DESC, c.id DESC LIMIT 1
+                         AND ($4::text IS NULL OR (t.effective_at AT TIME ZONE $5)::date <= $4::text::date)
+                       ORDER BY (t.effective_at AT TIME ZONE $5)::date DESC, c.id DESC LIMIT 1
                      ), 0) AS last_uc,
                      (
-                       SELECT max((t.effective_at AT TIME ZONE $7)::date)::text
+                       SELECT max((t.effective_at AT TIME ZONE $5)::date)::text
                        FROM factory_inventory_transaction_entries e
                        JOIN factory_inventory_transactions t ON t.company_id=e.company_id AND t.id=e.transaction_id
                        WHERE e.tenant_id=$1 AND e.company_id=$2 AND e.material_id=m.id AND e.role='stock'
-                         AND ($4::text IS NULL OR (t.effective_at AT TIME ZONE $7)::date <= $4::text::date)
+                         AND ($4::text IS NULL OR (t.effective_at AT TIME ZONE $5)::date <= $4::text::date)
                      ) AS last_effective_date
                    {predicate}
                    ORDER BY i.sku, m.id
-                   LIMIT $5 OFFSET $6
+                   LIMIT $6 OFFSET $7
                  )
                  SELECT
                    company_id, item_id, sku, title, currency_code, retired,
@@ -658,9 +663,8 @@ impl Inventory {
                    qty::numeric(36,12)::text AS on_hand_quantity,
                    (CASE WHEN qty > 0 THEN round(GREATEST(0::numeric, val) / qty, 12) ELSE last_uc END)::numeric(36,12)::text AS unit_cost,
                    (CASE WHEN qty <= 0 THEN 0::numeric ELSE GREATEST(0::numeric, val) END)::numeric(48,12)::text AS total_value,
-                   last_effective_date
-                 FROM stats ORDER BY sku, material_id"),
-                &[&tenant, &company, &search, &as_of, &limit, &offset, &timezone],
+                   last_effective_date FROM stats ORDER BY sku, material_id"),
+                &[&tenant, &company, &search, &as_of, &timezone, &limit, &offset],
             )
             .await?;
         Ok((
@@ -669,8 +673,7 @@ impl Inventory {
         ))
     }
 
-    /// Lists stocked materials with their WACD unit cost and on-hand valuation,
-    /// optionally as of a calendar date (`YYYY-MM-DD`) in the valuation timezone.
+    /// Lists materials with stock movement by the valuation cut-off, including depleted materials.
     pub async fn list_material_valuations(
         &self,
         db: &Db,

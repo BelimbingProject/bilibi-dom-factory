@@ -639,6 +639,79 @@ async fn main() -> Result<(), BoxError> {
     // - Oct 10: transfer 50 kg @ 12.50 = +/-625.00
     // - Oct 15: transform input -50 kg @ 12.50 = -625.00 after the backdated receipt
     //   -> closing MAT-A on Oct 31 = 110 kg, 1375.00, unit cost 12.50!
+    let timezone_material = inv
+        .create_material(
+            db,
+            &manager.scope,
+            company,
+            &make_item("TZ-CHECK", "Valuation timezone material", "USD"),
+            kg.id,
+            &MaterialTyping::default(),
+        )
+        .await?;
+    let timezone_line = |quantity: &str, rate: Option<&str>| StockLine {
+        item_id: timezone_material.item_id,
+        location_id: Some(recv.id),
+        quantity: dec(quantity),
+        observation: Observation::Measured,
+        unit_cost: rate.map(dec),
+        ..StockLine::default()
+    };
+    let timezone_request = |id: &str, day, hour, quantity: &str, rate| PostingRequest {
+        request_id: id.into(),
+        evidence: "Valuation date exercise".into(),
+        effective_at: Some(utc_time(2026, 11, day, hour)),
+        lines: vec![timezone_line(quantity, rate)],
+        ..PostingRequest::default()
+    };
+    inv.record_receipt(
+        db,
+        &manager.scope,
+        company,
+        &timezone_request("tz-opening", 3, 8, "10", Some("10")),
+    )
+    .await?;
+    let timezone_issue = inv
+        .record_consumption(
+            db,
+            &manager.scope,
+            company,
+            &timezone_request("tz-issue", 5, 15, "5", None),
+        )
+        .await?;
+    inv.record_receipt(
+        db,
+        &manager.scope,
+        company,
+        &timezone_request("tz-late-receipt", 5, 18, "10", Some("30")),
+    )
+    .await?;
+    {
+        let settings = app
+            .services
+            .get::<bilibi_settings::Settings>("base/settings.store")?;
+        let mutations = app
+            .services
+            .get::<bilibi_database::MutationBoundary>("base/database.mutations")?;
+        let mut tx = mutations
+            .begin(
+                db.get_mut().await?,
+                admin
+                    .scope
+                    .mutation_context("factory.walkthrough.first_close_timezone"),
+            )
+            .await?;
+        settings
+            .put(
+                &mut tx,
+                &admin.scope,
+                bilibi_settings::Target::Company(bilibi_party_ids::OrganisationId::new(company)?),
+                bilibi_datetime::TIMEZONE_KEY,
+                json!("Asia/Kuala_Lumpur"),
+            )
+            .await?;
+        tx.commit().await?;
+    }
     let oct_preview = inv
         .preview_period_closing(db, &manager.scope, company, 2026, 10)
         .await?;
@@ -692,6 +765,19 @@ async fn main() -> Result<(), BoxError> {
     check(
         "Oct 2026 Run 1 recorded via PageContracts::submit",
         oct_run1_id > 0 && oct_run1_val["result"]["summary"]["run_number"] == 1,
+    )?;
+
+    let timezone_live = inv
+        .get_material_valuation(db, &manager.scope, company, timezone_material.item_id, None)
+        .await?;
+    check(
+        "first closing reviews and reprices open stock outside the closing month",
+        oct_preview.timezone == "Asia/Kuala_Lumpur"
+            && oct_preview.adjustments.is_empty()
+            && oct_preview.open_revaluations.iter().any(|a| {
+                a.transaction_id == timezone_issue.id && eq_dec(&a.adjustment_extended_cost, "50")
+            })
+            && eq_dec(&timezone_live.summary.total_value, "350"),
     )?;
 
     // Idempotent replay with identical request_id returns Run 1 unchanged.
@@ -938,6 +1024,28 @@ async fn main() -> Result<(), BoxError> {
     )?;
 
     // 5. Agent read parity, viewer permissions, company isolation, DB triggers & audit trail.
+    let unused = inv
+        .create_material(
+            db,
+            &manager.scope,
+            company,
+            &make_item("AAA-UNUSED", "Unused material", "USD"),
+            kg.id,
+            &MaterialTyping::default(),
+        )
+        .await?;
+    let earliest = inv
+        .list_material_valuations(db, &viewer.scope, company, Some("2026-10-01"), Some(1))
+        .await?;
+    let first_stocked = inv
+        .list_material_valuations(db, &viewer.scope, company, Some("2026-10-31"), Some(1))
+        .await?;
+    check(
+        "stock movement qualifies balances before pagination and at the as-of cut-off",
+        earliest.is_empty()
+            && first_stocked.len() == 1
+            && first_stocked[0].item_id == mat_a.item_id,
+    )?;
     let agent_vals = registry
         .read(
             db,
@@ -948,9 +1056,13 @@ async fn main() -> Result<(), BoxError> {
         .await?;
     check(
         "viewer can read factory.inventory.valuation.list via agent Registry",
-        agent_vals["result"]
-            .as_array()
-            .is_some_and(|arr| arr.len() >= 3),
+        agent_vals["result"].as_array().is_some_and(|rows| {
+            !rows.iter().any(|row| row["item_id"] == unused.item_id)
+                && rows.iter().any(|row| {
+                    row["item_id"] == mat_fx.item_id
+                        && eq_dec(row["on_hand_quantity"].as_str().unwrap_or(""), "0")
+                })
+        }),
     )?;
     let agent_detail = registry
         .read(
@@ -1033,6 +1145,20 @@ async fn main() -> Result<(), BoxError> {
             .as_array()
             .is_some_and(|arr| arr.len() == 4),
     )?;
+    inv.rename_unit(db, &manager.scope, company, kg.id, "Updated quantity unit")
+        .await?;
+    inv.update_material(
+        db,
+        &manager.scope,
+        company,
+        mat_a.item_id,
+        &ItemUpdate {
+            title: Some("Renamed material".into()),
+            ..ItemUpdate::default()
+        },
+        &Map::new(),
+    )
+    .await?;
     let agent_closing_get = registry
         .read(
             db,
@@ -1046,6 +1172,7 @@ async fn main() -> Result<(), BoxError> {
         (mat_a.item_id, "90", "1192.5"),
         (mat_b.item_id, "50", "662.5"),
         (mat_c.item_id, "10", "250"),
+        (timezone_material.item_id, "15", "350"),
     ];
     check(
         "agent closing.get returns November opening and closing balances and the issue delta",
@@ -1071,6 +1198,23 @@ async fn main() -> Result<(), BoxError> {
                     && rows[0]["entry_kind"] == "period_adjustment"
                     && eq_dec(rows[0]["extended_cost"].as_str().unwrap_or(""), "-15")
             }),
+    )?;
+
+    let saved_labels = inv
+        .get_period_closing(db, &manager.scope, company, nov_run2.summary.id)
+        .await?;
+    check(
+        "saved closing lines and adjustments keep the reviewed names after renaming",
+        saved_labels.lines.iter().any(|line| {
+            line.line.item_id == mat_a.item_id
+                && line.line.title == "Base Polymer Granule"
+                && line.line.native_unit.name == kg.name
+        }) && saved_labels.adjustments.iter().any(|a| {
+            a.item_id == mat_a.item_id
+                && a.title == "Base Polymer Granule"
+                && a.native_unit.name == kg.name
+        }) && detail["adjustments"][0]["title"] == "Base Polymer Granule"
+            && detail["adjustments"][0]["native_unit"]["name"] == kg.name,
     )?;
 
     // Viewer is refused on writes.
@@ -4133,12 +4277,82 @@ async fn main() -> Result<(), BoxError> {
         .await;
     check(
         "unpriced outputs with unlike native units are refused",
-        matches!(refused, Err(InvError::MixedTransformOutputUnits)),
+        matches!(refused, Err(InvError::TransformOutputCostRequired)),
+    )?;
+    let foreign_output = inv
+        .create_material(
+            db,
+            &manager.scope,
+            c2,
+            &make_item("C2-FOREIGN-OUT", "Different currency output", "EUR"),
+            kg2.id,
+            &MaterialTyping::default(),
+        )
+        .await?;
+    let mut foreign = mixed.clone();
+    foreign.request_id = "c2-mixed-output-currency".into();
+    foreign.outputs = vec![mixed_line(foreign_output.item_id)];
+    foreign.variance = None;
+    check(
+        "unpriced output in a different currency is refused",
+        matches!(
+            inv.record_transform(db, &manager.scope, c2, &foreign, &AUTHORITY)
+                .await,
+            Err(InvError::TransformOutputCostRequired)
+        ),
     )?;
     mixed.outputs[0].extended_cost = Some(dec("40"));
     mixed.outputs[1].extended_cost = Some(dec("60"));
     inv.record_transform(db, &manager.scope, c2, &mixed, &AUTHORITY)
         .await?;
+
+    let past_source = chrono_material!("C2-PAST-SOURCE", "Correction input");
+    let past_output = chrono_material!("C2-PAST-OUTPUT", "Correction output");
+    chrono_receipt!("c2-past-source", past_source, "5", "30", 17, 8);
+    chrono_receipt!("c2-past-output", past_output, "10", "10", 17, 8);
+    let later = chrono_transform!(
+        "c2-past-transform",
+        past_source,
+        loc1.id,
+        past_output,
+        "5",
+        18,
+        10
+    );
+    let mut draw = PostingRequest {
+        request_id: "c2-past-correction".into(),
+        evidence: "Earlier stock correction".into(),
+        reason: Some("Correct the earlier movement".into()),
+        corrects_transaction_id: Some(later.id),
+        effective_at: Some(utc_time(2026, 11, 18, 9)),
+        lines: vec![StockLine {
+            item_id: past_output.item_id,
+            location_id: Some(loc1.id),
+            quantity: dec("-5"),
+            observation: Observation::Measured,
+            ..StockLine::default()
+        }],
+        ..PostingRequest::default()
+    };
+    inv.record_production_correction(db, &manager.scope, c2, &draw, &AUTHORITY)
+        .await?;
+    draw.request_id = "c2-past-issue".into();
+    draw.effective_at = Some(utc_time(2026, 11, 18, 9) + Duration::from_secs(1800));
+    draw.reason = None;
+    draw.corrects_transaction_id = None;
+    draw.lines[0].quantity = dec("5");
+    inv.record_consumption(db, &manager.scope, c2, &draw)
+        .await?;
+    check(
+        "backdated correction and issue spend opening stock and preserve the later output cost",
+        eq_dec(
+            &inv.get_material_valuation(db, &manager.scope, c2, past_output.item_id, None)
+                .await?
+                .summary
+                .total_value,
+            "150",
+        ),
+    )?;
 
     let m_exact = chrono_material!("C2-EXACT", "Explicit correction material");
     let prior_receipt = chrono_receipt!("c2-exact-r1", m_exact, "10", "10", 6, 8);
@@ -4193,6 +4407,23 @@ async fn main() -> Result<(), BoxError> {
     inv.record_receipt(db, &manager.scope, c2, &boundary_receipt)
         .await?;
 
+    let review_material = chrono_material!("C2-REVIEW", "Reviewed cost material");
+    let review_receipt = chrono_receipt!("c2-review-receipt", review_material, "20", "10", 20, 8);
+    let mut review_issue = PostingRequest {
+        request_id: "c2-review-nov-issue".into(),
+        evidence: "Consume reviewed stock".into(),
+        effective_at: Some(utc_time(2026, 11, 21, 8)),
+        lines: vec![StockLine {
+            item_id: review_material.item_id,
+            location_id: Some(loc1.id),
+            quantity: dec("10"),
+            observation: Observation::Measured,
+            ..StockLine::default()
+        }],
+        ..PostingRequest::default()
+    };
+    inv.record_consumption(db, &manager.scope, c2, &review_issue)
+        .await?;
     let c2_nov_p1 = inv
         .preview_period_closing(db, &manager.scope, c2, 2026, 11)
         .await?;
@@ -4224,7 +4455,8 @@ async fn main() -> Result<(), BoxError> {
             && eq_dec(&c2_line(relocation.item_id).closing_value, "200")
             && eq_dec(&c2_line(relocation.item_id).adjustment_value, "0")
             && eq_dec(&c2_line(mixed_first.item_id).closing_value, "40")
-            && eq_dec(&c2_line(mixed_second.item_id).closing_value, "60"),
+            && eq_dec(&c2_line(mixed_second.item_id).closing_value, "60")
+            && eq_dec(&c2_line(past_output.item_id).closing_value, "150"),
     )?;
     check(
         "transform recalculation subtracts explicit output cost before allocating derived outputs",
@@ -4491,9 +4723,71 @@ async fn main() -> Result<(), BoxError> {
         },
     )
     .await?;
+    inv.record_cost_basis(
+        db,
+        &manager.scope,
+        c2,
+        &CostBasisRequest {
+            request_id: "c2-review-basis".into(),
+            transaction_entry_id: entry_id(&review_receipt, 0),
+            unit_cost: None,
+            extended_cost: Some(dec("400")),
+            evidence: "Updated cost basis".into(),
+            reason: Some("Settle the final cost".into()),
+        },
+    )
+    .await?;
+    let before_open_issue = inv
+        .preview_period_closing(db, &manager.scope, c2, 2026, 11)
+        .await?;
+    review_issue.request_id = "c2-review-dec-issue".into();
+    review_issue.effective_at = Some(utc_time(2026, 12, 1, 8));
+    review_issue.lines[0].quantity = dec("5");
+    let new_issue = inv
+        .record_consumption(db, &manager.scope, c2, &review_issue)
+        .await?;
+    let stale = inv
+        .close_period(
+            db,
+            &manager.scope,
+            c2,
+            &ClosePeriodRequest {
+                request_id: "c2-stale-open-effects".into(),
+                period_year: 2026,
+                period_month: 11,
+                preview_digest: before_open_issue.preview_digest,
+                note: Some("Reviewed prior effects".into()),
+            },
+        )
+        .await;
+    check(
+        "a new open-period delta invalidates the reviewed closing",
+        matches!(stale, Err(InvError::ClosingPreviewChanged)),
+    )?;
     let c2_nov_p2 = inv
         .preview_period_closing(db, &manager.scope, c2, 2026, 11)
         .await?;
+    let open_plan = vec![PlannedOperation {
+        key: "factory.inventory.closing.record".into(),
+        input: json!({"company_id": c2, "request_id": "c2-open-effects-agent", "period_year": 2026,
+            "period_month": 11, "preview_digest": c2_nov_p2.preview_digest, "note": "Review open effects"}),
+    }];
+    let open_agent_preview = plans.preview(db, &manager.browser, &open_plan).await?;
+    check(
+        "closing and agent reviews show the same exact open-period delta",
+        c2_nov_p2
+            .open_revaluations
+            .iter()
+            .any(|a| a.transaction_id == new_issue.id && eq_dec(&a.adjustment_extended_cost, "50"))
+            && open_agent_preview["results"][0]["preview"]["result"]["open_revaluations"]
+                .as_array()
+                .is_some_and(|rows| {
+                    rows.iter().any(|a| {
+                        a["transaction_id"] == new_issue.id
+                            && eq_dec(a["adjustment_extended_cost"].as_str().unwrap_or(""), "50")
+                    })
+                }),
+    )?;
     let c2_nov_r2 = inv
         .close_period(
             db,

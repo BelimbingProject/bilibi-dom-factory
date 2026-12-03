@@ -210,6 +210,7 @@ fn closing_preview_json(p: &ClosingPreview) -> Value {
         "totals": p.totals,
         "lines": p.lines.iter().map(preview_line_json).collect::<Vec<_>>(),
         "adjustments": p.adjustments.iter().map(planned_adjustment_json).collect::<Vec<_>>(),
+        "open_revaluations": p.open_revaluations.iter().map(planned_adjustment_json).collect::<Vec<_>>(),
     })
 }
 
@@ -488,10 +489,10 @@ impl WriteHandler for ValuationWrite {
                         .await
                         .map_err(|e| refuse(e.into()))?
                         .is_some();
-                    let closed = inv
-                        .close_period_on(tx, scope, company, &request)
-                        .await
-                        .map_err(refuse)?;
+                    let (closed, open_revaluations) =
+                        crate::closing::close_on(tx, &inv.settings, scope, company, &request)
+                            .await
+                            .map_err(refuse)?;
                     json!({
                         "summary": format!(
                             "Record period closing {} run {} ({} material line(s), {} adjustment(s))",
@@ -511,6 +512,7 @@ impl WriteHandler for ValuationWrite {
                         "supersedes_closing_id": closed.summary.supersedes_closing_id,
                         "line_count": closed.summary.line_count,
                         "adjustment_count": closed.summary.adjustment_count,
+                        "open_revaluations": open_revaluations.iter().map(planned_adjustment_json).collect::<Vec<_>>(),
                         "totals": closed.summary.totals,
                         "lines": closed.lines.iter().map(|l| preview_line_json(&l.line)).collect::<Vec<_>>(),
                     })
@@ -658,7 +660,7 @@ fn closing_get_schema() -> Value {
 }
 
 fn valuations_output() -> Value {
-    json!({"type": "array", "description": "Stocked materials with WACD unit cost and total value as exact decimal strings."})
+    json!({"type": "array", "description": "Materials with stock movement by the cut-off, including depleted materials. Costs and values use exact decimal strings."})
 }
 fn valuation_detail_output() -> Value {
     one("Company-wide WACD valuation for a material and non-zero balances by location.")
@@ -692,7 +694,7 @@ macro_rules! write {
 
 inventory::submit! { Contribution::new(DEFINITIONS, "factory/inventory.valuation", Provenance { module: "factory/inventory", source: file!(), line: line!() }, &Definitions {
     operations: &[
-        read!("factory.inventory.valuation.list", "List material valuations", "List stocked materials with Weighted Average Date (WACD) unit cost, on-hand quantity and total value.", ["valuation", "cost", "wacd", "average", "stock", "value", "inventory"], valuation_list_schema, valuations_output, ValuationRead::ValuationList),
+        read!("factory.inventory.valuation.list", "List material valuations", "List materials with stock movements by the cut-off with Weighted Average Date (WACD) unit cost, on-hand quantity and total value.", ["valuation", "cost", "wacd", "average", "stock", "value", "inventory"], valuation_list_schema, valuations_output, ValuationRead::ValuationList),
         read!("factory.inventory.valuation.get", "Read material valuation", "Read Weighted Average Date (WACD) unit cost, total value and per-location valuation breakdown for one material.", ["valuation", "cost", "wacd", "location", "material"], valuation_get_schema, valuation_detail_output, ValuationRead::ValuationGet),
         read!("factory.inventory.valuation.entries", "List cost ledger entries", "List append-only cost ledger entries (operational postings, cost-basis settlements and period adjustments).", ["valuation", "cost", "ledger", "entries", "adjustment", "wacd"], cost_entries_schema, cost_entries_output, ValuationRead::CostEntries),
         read!("factory.inventory.closing.preview", "Preview a monthly inventory closing", "Calculate the deterministic WACD monthly closing and recalculation preview for a completed calendar month without writing.", ["closing", "recalculation", "preview", "month", "period", "wacd", "valuation"], closing_preview_schema, closing_preview_output, ValuationRead::ClosingPreview),

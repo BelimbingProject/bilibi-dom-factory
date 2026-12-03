@@ -1,8 +1,11 @@
 //! Open-period Weighted Average Date (WACD) propagation when a back-dated
 //! stock movement or open-period inflow cost-basis settlement shifts the pool
 //! value of subsequent open-period stock entries.
-use crate::{ledger_request::TransactionKind, Decimal, Error, PostingRequest};
+use crate::{
+    ledger_request::TransactionKind, Decimal, Error, PlannedCostAdjustment, PostingRequest,
+};
 use bilibi_database::Change;
+use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::{collections::HashSet, time::SystemTime};
 use tokio_postgres::GenericClient;
@@ -109,14 +112,49 @@ pub(crate) async fn propagate_open_wacd(
     ctx: &RevaluationScope<'_>,
     changes: &mut Vec<Change>,
 ) -> Result<(), bilibi_database::Error> {
-    if ctx.seed_materials.is_empty() {
-        return Ok(());
+    let planned = plan_open_wacd(
+        sql,
+        (ctx.tenant, ctx.company),
+        ctx.timezone,
+        None,
+        Some(ctx.seed_materials),
+        &json!([]),
+    )
+    .await?;
+    append_open_revaluations(
+        sql,
+        (ctx.tenant, ctx.company, ctx.actor),
+        ctx.evidence,
+        ctx.reason,
+        &planned,
+        changes,
+    )
+    .await
+}
+
+#[derive(Serialize, Deserialize)]
+pub(crate) struct ReplayAdjustment {
+    material_id: i64,
+    #[serde(flatten)]
+    pub adjustment: PlannedCostAdjustment,
+}
+
+pub(crate) async fn plan_open_wacd(
+    client: &(impl GenericClient + Sync),
+    (tenant, company): (i64, i64),
+    timezone: &str,
+    closing_end: Option<&str>,
+    seeds: Option<&[i64]>,
+    period_adjustments: &Value,
+) -> Result<Vec<ReplayAdjustment>, bilibi_database::Error> {
+    if seeds.is_some_and(<[i64]>::is_empty) {
+        return Ok(Vec::new());
     }
-    let bounds = sql
+    let bounds = client
         .query_one(
             "SELECT
                COALESCE(
-                 (SELECT (max(period_end) + 1)::text FROM factory_inventory_closings WHERE tenant_id=$1 AND company_id=$2),
+                 (SELECT (GREATEST(max(period_end), $4::text::date) + 1)::text FROM factory_inventory_closings WHERE tenant_id=$1 AND company_id=$2),
                  (SELECT min((t.effective_at AT TIME ZONE $3)::date)::text
                   FROM factory_inventory_transactions t
                   WHERE t.tenant_id=$1 AND t.company_id=$2
@@ -126,21 +164,23 @@ pub(crate) async fn propagate_open_wacd(
                 FROM factory_inventory_transactions t
                 WHERE t.tenant_id=$1 AND t.company_id=$2
                   AND EXISTS(SELECT 1 FROM factory_inventory_transaction_entries e WHERE e.company_id=t.company_id AND e.transaction_id=t.id AND e.role='stock')) AS p_end",
-            &[&ctx.tenant, &ctx.company, &ctx.timezone],
+            &[&tenant, &company, &timezone, &closing_end],
         )
         .await?;
     let (Some(p_start), Some(p_end)): (Option<String>, Option<String>) =
         (bounds.get("p_start"), bounds.get("p_end"))
     else {
-        return Ok(());
+        return Ok(Vec::new());
     };
     if p_start > p_end {
-        return Ok(());
+        return Ok(Vec::new());
     }
 
-    let affected: HashSet<i64> = sql
-        .query(
-            "WITH RECURSIVE affected(material_id) AS (
+    let affected: Option<HashSet<i64>> = if let Some(seeds) = seeds {
+        Some(
+            client
+                .query(
+                    "WITH RECURSIVE affected(material_id) AS (
                SELECT unnest($3::bigint[])
                UNION
                SELECT out_e.material_id
@@ -157,60 +197,61 @@ pub(crate) async fn propagate_open_wacd(
                 AND out_e.material_id IS NOT NULL
              )
              SELECT material_id FROM affected",
-            &[
-                &ctx.tenant,
-                &ctx.company,
-                &ctx.seed_materials,
-                &p_start,
-                &ctx.timezone,
-            ],
+                    &[&tenant, &company, &seeds, &p_start, &timezone],
+                )
+                .await?
+                .iter()
+                .map(|row| row.get(0))
+                .collect(),
         )
-        .await?
-        .iter()
-        .map(|row| row.get(0))
-        .collect();
+    } else {
+        None
+    };
 
-    let calculated: Value = sql
+    let calculated: Value = client
         .query_one(
-            "SELECT factory_inventory_calculate_period_wacd($1, $2, $3::text::date, $4::text::date, $5)",
-            &[&ctx.tenant, &ctx.company, &p_start, &p_end, &ctx.timezone],
+            "SELECT factory_inventory_calculate_period_wacd($1, $2, $3::text::date, $4::text::date, $5, $6)",
+            &[&tenant, &company, &p_start, &p_end, &timezone, &period_adjustments],
         )
         .await?
         .get(0);
 
-    let Some(items) = calculated["adjustments"].as_array() else {
-        return Ok(());
-    };
-    for item in items {
-        let material_id = item["material_id"].as_i64().unwrap_or_default();
-        if !affected.contains(&material_id) {
-            continue;
-        }
-        let tx_id = item["transaction_id"].as_i64().unwrap_or_default();
-        let entry_id = item["transaction_entry_id"].as_i64().unwrap_or_default();
-        let location_id = item["location_id"].as_i64().unwrap_or_default();
-        let native_unit_id = item["native_unit_id"].as_i64().unwrap_or_default();
-        let currency_code = item["currency_code"].as_str().unwrap_or_default();
-        let recalc_uc = item["recalculated_unit_cost"].as_str().unwrap_or("0");
-        let delta_ec = item["adjustment_extended_cost"].as_str().unwrap_or("0");
+    let mut adjustments: Vec<ReplayAdjustment> =
+        serde_json::from_value(calculated["adjustments"].clone())
+            .map_err(|_| bilibi_database::Error::Invalid)?;
+    if let Some(affected) = affected {
+        adjustments.retain(|row| affected.contains(&row.material_id));
+    }
+    Ok(adjustments)
+}
 
+pub(crate) async fn append_open_revaluations(
+    sql: &tokio_postgres::Transaction<'_>,
+    (tenant, company, actor): (i64, i64, i64),
+    evidence: &str,
+    reason: Option<&str>,
+    planned: &[ReplayAdjustment],
+    changes: &mut Vec<Change>,
+) -> Result<(), bilibi_database::Error> {
+    for row in planned {
+        let a = &row.adjustment;
         let saved = sql
             .query_one(
                 "INSERT INTO factory_inventory_cost_entries(tenant_id,company_id,transaction_id,transaction_entry_id,closing_id,material_id,location_id,native_unit_id,currency_code,entry_kind,cost_source,native_quantity,unit_cost,extended_cost,request_id,request_fingerprint,actor_type,actor_id,evidence,reason,recorded_at) VALUES($1,$2,$3,$4,NULL,$5,$6,$7,$8,'revaluation','period_recalculation',0,$9::text::numeric,$10::text::numeric,NULL,NULL,'user',$11,$12,$13,clock_timestamp()) RETURNING id,to_jsonb(factory_inventory_cost_entries) AS saved",
                 &[
-                    &ctx.tenant,
-                    &ctx.company,
-                    &tx_id,
-                    &entry_id,
-                    &material_id,
-                    &location_id,
-                    &native_unit_id,
-                    &currency_code,
-                    &recalc_uc,
-                    &delta_ec,
-                    &ctx.actor,
-                    &ctx.evidence,
-                    &ctx.reason,
+                    &tenant,
+                    &company,
+                    &a.transaction_id,
+                    &a.transaction_entry_id,
+                    &row.material_id,
+                    &a.location_id,
+                    &a.native_unit_id,
+                    &a.currency_code,
+                    &a.recalculated_unit_cost,
+                    &a.adjustment_extended_cost,
+                    &actor,
+                    &evidence,
+                    &reason,
                 ],
             )
             .await?;

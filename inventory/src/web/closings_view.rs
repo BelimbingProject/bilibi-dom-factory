@@ -279,15 +279,26 @@ impl Closings {
             ..Card::default()
         })?);
 
-        if !preview.adjustments.is_empty() {
+        let planned: Vec<_> = preview
+            .adjustments
+            .iter()
+            .map(|a| (a, "Period adjustment"))
+            .chain(
+                preview
+                    .open_revaluations
+                    .iter()
+                    .map(|a| (a, "Open-period revaluation")),
+            )
+            .collect();
+        if !planned.is_empty() {
             let _ = self
                 .planned_adj_columns
-                .load(&preview.adjustments, |a| a.transaction_entry_id.to_string());
-            let adj_rows = preview
-                .adjustments
+                .load(&planned, |(a, _)| a.transaction_entry_id.to_string());
+            let adj_rows = planned
                 .iter()
-                .map(|a| {
+                .map(|(a, effect)| {
                     let mut row = FlexRow::new(a.transaction_entry_id.to_string())
+                        .cell("effect", Cell::text(*effect))
                         .cell("effective_date", date_cell(display, &a.effective_date))
                         .cell("sku", Cell::text(&a.sku))
                         .cell("location", Cell::text(&a.location_code))
@@ -326,11 +337,11 @@ impl Closings {
             adj_table.zoom = self.planned_adj_columns.zoom;
             adj_table.suggestions = self.planned_adj_columns.flex_suggestions();
             adj_table.add_query = &self.planned_adj_columns.add_query;
-            adj_table.caption = "Planned WACD period adjustments";
+            adj_table.caption = "Planned period adjustments and open-period revaluations";
             adj_table.framed = false;
             out.push(&render(Card {
                 id: "closing-planned-adjustments-card",
-                title: "Planned adjustments",
+                title: "Planned cost changes",
                 inner_class: "p-0",
                 class: "mt-4",
                 body: render(adj_table)?,
@@ -655,6 +666,25 @@ impl Closings {
             "close-period-error-alert",
             CLOSING_FIELDS,
         )?;
+        if !draft.open_revaluations.is_empty() {
+            fields.push(&render(StatStrip {
+                id: "close-period-open-revaluations",
+                title: "Open-period revaluations",
+                items: draft
+                    .open_revaluations
+                    .iter()
+                    .map(|a| StatItem {
+                        label: format!(
+                            "{} · {} · Entry #{}",
+                            a.sku, a.effective_date, a.transaction_entry_id
+                        ),
+                        value: format_money(&a.adjustment_extended_cost, &a.currency_code),
+                        kind: StatKind::Number,
+                    })
+                    .collect(),
+                ..StatStrip::default()
+            })?);
+        }
         fields.push(&render(
             Field::in_form("closing", "preview_digest")
                 .kind(InputKind::Hidden)

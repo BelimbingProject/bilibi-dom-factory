@@ -69,8 +69,8 @@ pub enum Error {
     ConversionNotFound,
     #[error("Native unit")]
     NativeUnit,
-    #[error("Enter explicit costs for transform outputs with different native units")]
-    MixedTransformOutputUnits,
+    #[error("Enter explicit costs for transform outputs whose costs cannot be derived")]
+    TransformOutputCostRequired,
     #[error("Invalid item statuses")]
     InvalidItemStatuses,
     #[error("Invalid default currency")]

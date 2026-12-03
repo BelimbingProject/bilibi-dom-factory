@@ -179,12 +179,12 @@ impl Valuation {
             )?;
             EmptyState::missing(
                 "No materials match",
-                "Clear the search or cut-off date to see all valued stock.",
+                "Clear the search or cut-off date to see materials with stock movements.",
             )
             .action(clear)
         } else {
             EmptyState::missing(
-                "No valued stock yet",
+                "No stock movements yet",
                 "Create a material and post a receipt or production output to track stock value.",
             )
             .action(link("Open materials", "/factory/materials")?)

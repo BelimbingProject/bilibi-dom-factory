@@ -200,7 +200,7 @@ pub struct ClosingPreviewLine {
 }
 
 /// One stock entry's WACD recalculation delta in a monthly closing preview.
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct PlannedCostAdjustment {
     pub transaction_id: i64,
     pub transaction_entry_id: i64,
@@ -237,6 +237,7 @@ pub struct ClosingPreview {
     pub totals: Vec<CurrencyClosingTotal>,
     pub lines: Vec<ClosingPreviewLine>,
     pub adjustments: Vec<PlannedCostAdjustment>,
+    pub open_revaluations: Vec<PlannedCostAdjustment>,
 }
 
 /// Aggregate closing values in one currency across a closing run's lines.
