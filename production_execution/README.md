@@ -38,14 +38,17 @@ Product Definition and posts through Inventory).
   optional Inventory `Variance` evidence (only with both inputs and outputs)
   and an optional `hold_override`. Lines must name an item of the selected
   operation, a location and a positive quantity; lines may mix native units and
-  Inventory balances each unit on its own. An identical retry of a
+  Inventory balances each unit on its own. For optional output costs in the
+  order form, facade or agent operation, follow
+  [Inventory valuation and monthly closing](../inventory/README.md#inventory-valuation-and-monthly-closing).
+  Inventory keeps the costs on the linked posting. An identical retry of a
   `request_id` returns the original execution and posts nothing; the same ID
   with different content is `Request id conflict`.
 - `list_hold_overrides(execution)`: the immutable override evidence.
 
 ## Imports
 
-An importer needs only `factory.production-execution.import` for Factory work. This matches Bilimbi's import reach without granting configuration management or general views. The ordinary facade, pages and reviewed agent operations keep their existing gates. `Source::Import` completion rechecks the import grant before validation, inside the transaction, and on retries. Material holds still require `material-hold.override` when drawn early.
+An importer uses `factory.production-execution.import` to create order headers, post quantities and read import evidence. To submit explicit output costs, the importer also needs `factory.inventory.configuration.manage`, including on retries. Reading unit cost, total cost and currency from Inventory posting evidence or backward traces requires `factory.inventory.configuration.view`. Importers without that view grant can still read quantity and genealogy evidence. `Source::Import` completion rechecks the import grant before validation, inside the transaction and on retries. Material holds still require `material-hold.override` when drawn early.
 
 Use the explicit import facade for order headers and the immutable evidence an importer reads:
 
@@ -66,7 +69,7 @@ Extension owners adopting import-only authorization should replace Factory `crea
 
 Use the importer reads above for the remaining import lookups, passing the exact conversion version from the source record. Create the importer with `production_execution.importer(scope, company_id)?`; its methods take no extra scope or company. The import grant also covers the trace's resource enrichment. Ordinary Inventory and Production Execution reads retain their view gates.
 
-After updating and proving the complete import, read and retry flow, remove the five additional Factory grants from the principal declaration and its installed grants: `factory.production-execution.configuration.manage`, `factory.production-execution.floor.view`, `factory.inventory.configuration.view`, `factory.inventory.configuration.manage`, and `factory.product-definition.configuration.view`. Keep any grants independently needed for other work. For SBG, the remaining three keys are `sbg.ax-connector.capture.execute`, `sbg.ax-connector.connection.manage`, and `factory.production-execution.import`. SBG must adopt this API in its own change before shrinking its declaration.
+After updating and proving the complete import, read and retry flow, remove the extra Factory grants the principal no longer needs from its declaration and installed grants. Review `factory.production-execution.configuration.manage`, `factory.production-execution.floor.view`, `factory.inventory.configuration.view`, `factory.inventory.configuration.manage`, and `factory.product-definition.configuration.view`. Keep any grants still needed for the cost permissions above or for other work. For SBG's quantity-only import flow, the remaining three keys are `sbg.ax-connector.capture.execute`, `sbg.ax-connector.connection.manage`, and `factory.production-execution.import`. SBG must adopt this API in its own change before shrinking its declaration.
 
 The Platform pin includes SP1's named system-principal `Scope`. Run the `production-execution` walkthrough on a fresh database to exercise an import-only principal, all four import reads, exact old conversion versions, revocation, deleted/foreign company refusals and archived-company evidence reads, ordinary-path refusals, output lots and units, transforms, consumption, holds and rollback.
 
@@ -131,7 +134,7 @@ Capture methods take `(scope, company, target_id, &attrs)` and return JSON objec
 | Method | Target and attrs | Capability suffix |
 | --- | --- | --- |
 | `record_wastage` | Run; request/reason/item/location/quantity/observation, optional identity/note/occurred_at | `wastage.record` |
-| `correct_wastage` | Previous capture; request/reason for correction/absolute nonnegative quantity, optional reason_id/note | `wastage.correct` |
+| `correct_wastage` | Previous capture, request, correction reason, absolute nonnegative quantity, `extended_cost` when quantity changes, optional reason_id/note | `wastage.correct` |
 | `clock_in` | Order; request/role, optional worker/run/note; server time only | `labour.record` (own), `labour.manage` (others) |
 | `clock_out` | Entry; no attrs or retry key; server time and stopper | Same ownership rule |
 | `record_labour` | Order; request/role/worker/run/note plus past started_at/stopped_at, stop strictly after start | Same ownership rule |
@@ -141,7 +144,7 @@ Capture methods take `(scope, company, target_id, &attrs)` and return JSON objec
 
 Suffixes are under `factory.production-execution.`. Attr names are Bilimbi's: `request_id`, `reason_id`, `item_id`, `location_id`, `quantity`, `observation`, `identity_id`, `role_id`, `worker_user_id`, `execution_id`, `note`, `correction_reason`, `started_at`, `stopped_at`, `occurred_at`, `measured_at`. Own labour defaults to the Scope user; an agent explicitly names a worker and needs manage. Worker assignments use Core User's company-accounts read on the mutation connection. Current intervals can touch but cannot overlap across any orders. The writable-company lock serializes capture writers, preventing concurrent open clocks and branched corrections. `list_labour` and `labour_summary` target the order; the summary excludes superseded rows and totals closed seconds by worker and nullable run, with open entries separate.
 
-Wastage must name a stock item/identity in the run and uses its native unit. Its row and Inventory production consumption commit together. Capture corrections point to their immediate predecessor; Inventory corrections post `previous − replacement` against the root consumption. Zero voids wastage; unchanged quantity appends evidence without a posting. Inventory retry keys use `pe-wastage:`, distinct from XP1's unrestricted `pe:` namespace. Event times are no earlier than run start and no later than now, not bounded by completion.
+Wastage must name a stock item/identity in the run and uses its native unit. Its row and Inventory production consumption commit together. Capture corrections point to their immediate predecessor; Inventory corrections post `previous − replacement` against the root consumption at the original occurrence time. If that time falls in a closed Inventory period, the quantity correction is refused. Enter the nonnegative total cost for the quantity change in `extended_cost`, including when setting the replacement quantity to zero to void the wastage. An unchanged quantity appends evidence without a posting. Inventory retry keys use `pe-wastage:`, distinct from XP1's unrestricted `pe:` namespace. Event times are no earlier than run start and no later than now, not bounded by completion.
 
 Measurements use Inventory's property-value validator and snapshot unit/limits/target. Values below minimum or above maximum flag out of range; endpoints are valid. Nonnumeric types or no bounds give null (target alone never flags). Corrections preserve original snapshots, including after deactivation. Non-null identity must name a positive stock output of the run.
 
@@ -244,7 +247,7 @@ Extension owners can replace an existing-lot refusal such as SBG's `output_lot_e
 3. Submit only the additional production facts, including their actual inputs and any required variance evidence. Use a new company-unique completion `request_id` for each approved correction and preserve that exact request for retries.
 4. Reconcile the returned posting and stock through Inventory and keep the correction's execution link. Replaying the same request returns that execution without posting twice; changing the facts under that ID refuses.
 
-Do not resubmit an absolute replacement's full quantities as an addition. Reductions and reversals remain Factory-owner work through Inventory's existing signed `record_production_correction`/`record_production_correction_on` seam, with a private registered posting authority, the original transaction ID and a reason. An Extension cannot obtain that authority; registrations outside Factory are refused. `complete_operation` continues to require positive line quantities; this change does not introduce a replacement-completion API. SBG is unchanged here and must retain its refusal until its own correction workflow implements the appropriate adjustments.
+Do not resubmit an absolute replacement's full quantities as an addition. Reductions and reversals remain Factory-owner work through Inventory's existing signed `record_production_correction`/`record_production_correction_on` seam, with a private registered posting authority, the original transaction ID, a reason and the [cost of each correction line](../inventory/README.md#inventory-valuation-and-monthly-closing). An Extension cannot obtain that authority; registrations outside Factory are refused. `complete_operation` continues to require positive line quantities; this change does not introduce a replacement-completion API. SBG is unchanged here and must retain its refusal until its own correction workflow implements the appropriate adjustments.
 
 The `production-execution` walkthrough now exercises additions through both completion shapes, concurrent retries, trace links, immutable identities, duplicate-code and mismatched-identity refusals, live reuse refusal, hold age measured from a lot's latest addition, stock limits, import authorization, audit capture and rollback when the execution insert fails after posting.
 

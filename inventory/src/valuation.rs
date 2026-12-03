@@ -727,8 +727,7 @@ impl Inventory {
         get_valuation(client, &self.settings, scope, company_id, item_id, as_of).await
     }
 
-    /// Lists append-only cost ledger entries (`posting`, `cost_basis` and
-    /// `period_adjustment`), newest ID first.
+    /// Lists append-only cost ledger entries, newest ID first.
     pub async fn list_cost_entries(
         &self,
         db: &Db,
