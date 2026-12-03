@@ -82,27 +82,44 @@ pub(crate) async fn ensure_materials_current(
     company: i64,
     materials: &[i64],
 ) -> Result<(), Error> {
-    if let Some(period) = pending_material_closings(client, tenant, company, materials, None)
-        .await?
-        .into_iter()
-        .map(|(_, period)| period)
-        .min()
+    if let Some(period) = pending_material_closings(
+        client,
+        tenant,
+        company,
+        Some(materials),
+        PendingPeriods::All,
+    )
+    .await?
+    .into_iter()
+    .map(|(_, period)| period)
+    .min()
     {
         return Err(Error::PostingNeedsRecalculation(period));
     }
     Ok(())
 }
 
+pub(crate) enum PendingPeriods<'a> {
+    All,
+    Only(&'a str),
+    Except(&'a str),
+}
+
 pub(crate) async fn pending_material_closings(
     client: &(impl GenericClient + Sync),
     tenant: i64,
     company: i64,
-    materials: &[i64],
-    resolving_end: Option<&str>,
+    materials: Option<&[i64]>,
+    periods: PendingPeriods<'_>,
 ) -> Result<Vec<(i64, String)>, bilibi_database::Error> {
-    if materials.is_empty() {
+    if materials.is_some_and(<[i64]>::is_empty) {
         return Ok(Vec::new());
     }
+    let (period_end, include_period) = match periods {
+        PendingPeriods::All => (None, false),
+        PendingPeriods::Only(end) => (Some(end), true),
+        PendingPeriods::Except(end) => (Some(end), false),
+    };
     let downstream = revaluation::DOWNSTREAM_TRANSFORM_JOINS;
     Ok(client
         .query(
@@ -120,7 +137,7 @@ pub(crate) async fn pending_material_closings(
                   AND e.transaction_id=t.id AND e.role='stock' AND e.native_quantity > 0
                   AND (t.kind='transform' OR e.id=cb.transaction_entry_id)
                 WHERE c.tenant_id=$1 AND c.company_id=$2
-                  AND c.period_end IS DISTINCT FROM $4::text::date
+                  AND ($4::text IS NULL OR (c.period_end = $4::text::date) = $5::boolean)
                   AND (t.effective_at AT TIME ZONE c.timezone)::date <= c.period_end
                   AND NOT EXISTS (
                       SELECT 1 FROM factory_inventory_closings next
@@ -132,10 +149,10 @@ pub(crate) async fn pending_material_closings(
                 {downstream}
              )
              SELECT material_id, to_char(min(period_start), 'YYYY-MM') FROM affected
-             WHERE material_id=ANY($3)
+             WHERE $3::bigint[] IS NULL OR material_id=ANY($3)
              GROUP BY material_id"
             ),
-            &[&tenant, &company, &materials, &resolving_end],
+            &[&tenant, &company, &materials, &period_end, &include_period],
         )
         .await?
         .into_iter()
@@ -329,19 +346,29 @@ async fn calculate(
     let open_revaluations = if already_current {
         Vec::new()
     } else {
-        let rows = client.query_one(
-            "SELECT EXISTS(SELECT 1 FROM factory_inventory_closings WHERE tenant_id=$1 AND company_id=$2),
-                    ARRAY(SELECT DISTINCT cb.material_id
-                       FROM factory_inventory_cost_entries cb
-                       JOIN factory_inventory_transactions t ON t.company_id=cb.company_id AND t.id=cb.transaction_id
-                       JOIN factory_inventory_closings prior ON prior.tenant_id=cb.tenant_id AND prior.company_id=cb.company_id AND prior.id=$3
-                       WHERE cb.tenant_id=$1 AND cb.company_id=$2 AND cb.entry_kind='cost_basis'
-                         AND cb.recorded_at > prior.recorded_at
-                         AND (t.effective_at AT TIME ZONE prior.timezone)::date <= prior.period_end)",
-            &[&tenant, &company, &supersedes_closing_id],
-        ).await?;
-        let has_closing: bool = rows.get(0);
-        let mut seeds: Vec<i64> = rows.get(1);
+        let has_closing = supersedes_closing_id.is_some()
+            || client
+                .query_one(
+                    "SELECT EXISTS(SELECT 1 FROM factory_inventory_closings WHERE tenant_id=$1 AND company_id=$2)",
+                    &[&tenant, &company],
+                )
+                .await?
+                .get::<_, bool>(0);
+        let mut seeds: Vec<i64> = if supersedes_closing_id.is_some() {
+            pending_material_closings(
+                client,
+                tenant,
+                company,
+                None,
+                PendingPeriods::Only(&period_end),
+            )
+            .await?
+            .into_iter()
+            .map(|(material, _)| material)
+            .collect()
+        } else {
+            Vec::new()
+        };
         seeds.extend(
             calculated["adjustments"]
                 .as_array()

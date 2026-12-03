@@ -196,7 +196,7 @@ async fn main() -> Result<(), BoxError> {
                UNION ALL SELECT tenant_id,person_id,2 FROM u WHERE id=4
                ON CONFLICT DO NOTHING;
              INSERT INTO user_desks(tenant_id,person_id,company_id)
-               VALUES (1,1,2) ON CONFLICT DO NOTHING;",
+               VALUES (1,1,2),(1,1,4) ON CONFLICT DO NOTHING;",
         )
         .await?;
 
@@ -5403,6 +5403,177 @@ async fn main() -> Result<(), BoxError> {
                     && eq_dec(&line.line.closing_quantity, "10")
                     && eq_dec(&line.line.closing_value, "100")
             }),
+    )?;
+
+    let cascade_company = 4;
+    let cascade_unit = inv
+        .create_unit(
+            db,
+            &manager.scope,
+            cascade_company,
+            &NewUnit {
+                code: "kg".into(),
+                name: "Kilogram".into(),
+            },
+        )
+        .await?;
+    let cascade_location = inv
+        .create_location(
+            db,
+            &manager.scope,
+            cascade_company,
+            &NewLocation {
+                code: "STORE".into(),
+                name: "Store".into(),
+            },
+        )
+        .await?;
+    let mut cascade_items = Vec::new();
+    for (sku, title) in [
+        ("CASCADE-IN", "Transform input"),
+        ("CASCADE-OUT", "Transform output"),
+    ] {
+        let material = inv
+            .create_material(
+                db,
+                &manager.scope,
+                cascade_company,
+                &make_item(sku, title, "USD"),
+                cascade_unit.id,
+                &MaterialTyping::default(),
+            )
+            .await?;
+        cascade_items.push(material.item_id);
+    }
+    let stock = |item_id, quantity| StockLine {
+        item_id,
+        location_id: Some(cascade_location.id),
+        quantity: dec(quantity),
+        observation: Observation::Measured,
+        ..StockLine::default()
+    };
+    let cascade_receipt = inv
+        .record_receipt(
+            db,
+            &manager.scope,
+            cascade_company,
+            &PostingRequest {
+                request_id: "cascade-receipt".into(),
+                evidence: "September receipt".into(),
+                effective_at: Some(utc_time(2026, 9, 1, 8)),
+                lines: vec![StockLine {
+                    unit_cost: Some(dec("10")),
+                    ..stock(cascade_items[0], "10")
+                }],
+                ..PostingRequest::default()
+            },
+        )
+        .await?;
+    inv.record_transform(
+        db,
+        &manager.scope,
+        cascade_company,
+        &PostingRequest {
+            request_id: "cascade-transform".into(),
+            evidence: "September transform".into(),
+            effective_at: Some(utc_time(2026, 9, 2, 8)),
+            inputs: vec![stock(cascade_items[0], "10")],
+            outputs: vec![stock(cascade_items[1], "10")],
+            ..PostingRequest::default()
+        },
+        &AUTHORITY,
+    )
+    .await?;
+    macro_rules! close_cascade {
+        ($month:expr, $request_id:expr) => {{
+            let preview = inv
+                .preview_period_closing(db, &manager.scope, cascade_company, 2026, $month)
+                .await?;
+            inv.close_period(
+                db,
+                &manager.scope,
+                cascade_company,
+                &ClosePeriodRequest {
+                    request_id: $request_id.into(),
+                    period_year: 2026,
+                    period_month: $month,
+                    preview_digest: preview.preview_digest.clone(),
+                    note: Some("Review the closing figures".into()),
+                },
+            )
+            .await?;
+            preview
+        }};
+    }
+    close_cascade!(9, "cascade-september-first");
+    close_cascade!(10, "cascade-october-first");
+    let cascade_issue = inv
+        .record_consumption(
+            db,
+            &manager.scope,
+            cascade_company,
+            &PostingRequest {
+                request_id: "cascade-issue".into(),
+                evidence: "November issue".into(),
+                effective_at: Some(utc_time(2026, 11, 2, 8)),
+                lines: vec![stock(cascade_items[1], "5")],
+                ..PostingRequest::default()
+            },
+        )
+        .await?;
+    inv.record_cost_basis(
+        db,
+        &manager.scope,
+        cascade_company,
+        &CostBasisRequest {
+            request_id: "cascade-settlement".into(),
+            transaction_entry_id: entry_id(&cascade_receipt, 0),
+            unit_cost: None,
+            extended_cost: Some(dec("200")),
+            evidence: "September receipt invoice".into(),
+            reason: Some("Invoice received after close".into()),
+        },
+    )
+    .await?;
+    let september = close_cascade!(9, "cascade-september-recalculated");
+    let deferred = inv
+        .get_transaction(db, &manager.scope, cascade_company, cascade_issue.id)
+        .await?;
+    check(
+        "September reprices the transform and defers the November issue",
+        september
+            .lines
+            .iter()
+            .any(|line| line.item_id == cascade_items[1] && eq_dec(&line.closing_value, "200"))
+            && september
+                .open_revaluations
+                .iter()
+                .all(|row| row.transaction_id != cascade_issue.id)
+            && eq_dec(
+                deferred.entries[0].extended_cost.as_deref().unwrap_or(""),
+                "-50",
+            ),
+    )?;
+    let october = close_cascade!(10, "cascade-october-recalculated");
+    let repriced = inv
+        .get_transaction(db, &manager.scope, cascade_company, cascade_issue.id)
+        .await?;
+    let remaining = inv
+        .get_material_valuation(db, &manager.scope, cascade_company, cascade_items[1], None)
+        .await?;
+    check(
+        "October reviews and posts the deferred issue without an October movement",
+        october.adjustments.is_empty()
+            && october.open_revaluations.iter().any(|row| {
+                row.transaction_id == cascade_issue.id
+                    && eq_dec(&row.adjustment_extended_cost, "-50")
+            })
+            && eq_dec(
+                repriced.entries[0].extended_cost.as_deref().unwrap_or(""),
+                "-100",
+            )
+            && eq_dec(&remaining.summary.on_hand_quantity, "5")
+            && eq_dec(&remaining.summary.total_value, "100"),
     )?;
 
     println!("ALL VALUATION WALKTHROUGH CHECKS PASSED.");

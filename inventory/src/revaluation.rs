@@ -2,7 +2,9 @@
 //! stock movement or open-period inflow cost-basis settlement shifts the pool
 //! value of subsequent open-period stock entries.
 use crate::{
-    ledger_request::TransactionKind, Decimal, Error, PlannedCostAdjustment, PostingRequest,
+    closing::{pending_material_closings, PendingPeriods},
+    ledger_request::TransactionKind,
+    Decimal, Error, PlannedCostAdjustment, PostingRequest,
 };
 use bilibi_database::Change;
 use serde::{Deserialize, Serialize};
@@ -233,9 +235,9 @@ pub(crate) async fn plan_open_wacd(
     }
     materials.sort_unstable();
     materials.dedup();
+    let periods = closing_end.map_or(PendingPeriods::All, PendingPeriods::Except);
     let pending =
-        crate::closing::pending_material_closings(client, tenant, company, &materials, closing_end)
-            .await?;
+        pending_material_closings(client, tenant, company, Some(&materials), periods).await?;
     if closing_end.is_some() {
         let deferred: HashSet<_> = pending.into_iter().map(|(material, _)| material).collect();
         adjustments.retain(|row| !deferred.contains(&row.material_id));
