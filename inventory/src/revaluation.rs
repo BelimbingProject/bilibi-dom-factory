@@ -220,7 +220,11 @@ pub(crate) async fn plan_open_wacd(
             "SELECT factory_inventory_calculate_period_wacd($1, $2, $3::text::date, $4::text::date, $5, $6)",
             &[&tenant, &company, &p_start, &p_end, &timezone, &period_adjustments],
         )
-        .await?
+        .await
+        .map_err(|error| match Error::from(error) {
+            Error::Access(error) => error,
+            refusal => bilibi_database::Error::refused(refusal),
+        })?
         .get(0);
 
     let mut adjustments: Vec<ReplayAdjustment> =

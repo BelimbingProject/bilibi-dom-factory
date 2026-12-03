@@ -73,19 +73,19 @@ pub(super) async fn plan_correction_costs(
         let root_entry = tx
             .sql()
             .query_opt(
-                "SELECT e.id, e.native_quantity > 0 AS positive,
-                        round(abs(COALESCE((SELECT sum(c.extended_cost) FROM factory_inventory_cost_entries c WHERE c.company_id=e.company_id AND c.transaction_entry_id=e.id), 0) / e.native_quantity), 12)::numeric(36,12)::text AS root_uc
-                 FROM factory_inventory_transaction_entries e
-                 WHERE e.tenant_id=$1 AND e.company_id=$2 AND e.transaction_id=$3 AND e.material_id=$4 AND e.role='stock'
-                 ORDER BY (e.identity_id IS NOT DISTINCT FROM $5) DESC, (e.location_id = $6) DESC, e.id
-                 LIMIT 1",
+                "SELECT root_entry_qty > 0 AS positive,
+                        CASE WHEN NOT $7 THEN
+                          factory_inventory_correction_root_rate($1, root_entries)::numeric(36,12)::text
+                        END AS root_uc
+                 FROM factory_inventory_correction_roots($1, $2, $3, $4, $5, $6)",
                 &[
-                    &tenant,
                     &company,
                     &root_id,
                     &entry.material_id,
-                    &entry.identity_id,
                     &entry.location_id,
+                    &entry.identity_id,
+                    &root_kind,
+                    &priced[position],
                 ],
             )
             .await?;

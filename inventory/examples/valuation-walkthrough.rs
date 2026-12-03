@@ -4543,6 +4543,72 @@ async fn main() -> Result<(), BoxError> {
         27,
         10
     );
+    let mut partial_corrections = Vec::new();
+    for (sku, rates, partial_cost) in [
+        ("C2-RATES-LOW-FIRST", ["10", "30"], "350"),
+        ("C2-RATES-HIGH-FIRST", ["30", "10"], "350"),
+        ("C2-RATES-EQUAL", ["10", "10"], "150"),
+    ] {
+        let material = chrono_material!(sku, "Partial correction material");
+        let root = inv
+            .record_receipt(
+                db,
+                &manager.scope,
+                c2,
+                &PostingRequest {
+                    request_id: format!("{sku}-receipt"),
+                    evidence: "Two receipt lines at one location".into(),
+                    effective_at: Some(utc_time(2026, 11, 24, 8)),
+                    lines: rates
+                        .map(|rate| StockLine {
+                            item_id: material.item_id,
+                            location_id: Some(loc1.id),
+                            quantity: dec("10"),
+                            unit_cost: Some(dec(rate)),
+                            observation: Observation::Measured,
+                            ..StockLine::default()
+                        })
+                        .to_vec(),
+                    ..PostingRequest::default()
+                },
+            )
+            .await?;
+        let mut partial = PostingRequest {
+            request_id: format!("{sku}-partial"),
+            corrects_transaction_id: Some(root.id),
+            reason: Some("Correct the receipt quantity".into()),
+            evidence: "Counted quantity".into(),
+            effective_at: Some(utc_time(2026, 11, 25, 8)),
+            lines: vec![StockLine {
+                item_id: material.item_id,
+                location_id: Some(loc1.id),
+                quantity: dec("-5"),
+                observation: Observation::Counted,
+                ..StockLine::default()
+            }],
+            ..PostingRequest::default()
+        };
+        if rates[0] != rates[1] {
+            let refusal = inv
+                .record_correction(db, &manager.scope, c2, &partial)
+                .await;
+            check(
+                &format!("{sku} refuses an unpriced partial correction"),
+                matches!(refusal, Err(InvError::AmbiguousCorrectionCost)),
+            )?;
+            partial.lines[0].extended_cost = Some(dec("50"));
+        }
+        let posted = inv
+            .record_correction(db, &manager.scope, c2, &partial)
+            .await?;
+        check(
+            &format!("{sku} books the explicit or agreed correction cost"),
+            posted.entries.iter().any(|entry| {
+                entry.role == "stock" && eq_dec(entry.extended_cost.as_deref().unwrap_or(""), "-50")
+            }),
+        )?;
+        partial_corrections.push((material.item_id, partial_cost));
+    }
     let c2_nov_p1 = inv
         .preview_period_closing(db, &manager.scope, c2, 2026, 11)
         .await?;
@@ -4568,6 +4634,13 @@ async fn main() -> Result<(), BoxError> {
             .expect("c2 line")
             .line
     };
+    check(
+        "closing preserves the explicit and equally priced partial correction costs",
+        partial_corrections.iter().all(|(item, value)| {
+            eq_dec(&c2_line(*item).closing_quantity, "15")
+                && eq_dec(&c2_line(*item).closing_value, value)
+        }),
+    )?;
     check(
         "closing preserves relocation value and accepts explicitly priced mixed-unit outputs",
         eq_dec(&c2_line(relocation.item_id).closing_quantity, "10")

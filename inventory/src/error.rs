@@ -71,6 +71,10 @@ pub enum Error {
     NativeUnit,
     #[error("Enter explicit costs for transform outputs whose costs cannot be derived")]
     TransformOutputCostRequired,
+    #[error(
+        "Enter an explicit cost because the matching original lines have different unit costs"
+    )]
+    AmbiguousCorrectionCost,
     #[error("Invalid item statuses")]
     InvalidItemStatuses,
     #[error("Invalid default currency")]
@@ -105,7 +109,11 @@ pub enum Error {
 }
 impl From<tokio_postgres::Error> for Error {
     fn from(error: tokio_postgres::Error) -> Self {
-        Self::Access(error.into())
+        if error.code().is_some_and(|code| code.code() == "PIV01") {
+            Self::AmbiguousCorrectionCost
+        } else {
+            Self::Access(error.into())
+        }
     }
 }
 fn fields(errors: &[FieldError]) -> String {
