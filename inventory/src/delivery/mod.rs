@@ -128,56 +128,10 @@ struct Accepted {
 }
 
 impl Inventory {
-    /// Records that `product_id` is finished as `item_id`. The caller must
-    /// already hold `factory.inventory.configuration.manage`.
-    pub async fn record_finished_yield(
-        &self,
-        db: &mut Db,
-        scope: &Scope,
-        company_id: i64,
-        product_id: i64,
-        item_id: i64,
-    ) -> Result<(), Error> {
-        let client = db.get_mut().await.map_err(bilibi_database::Error::from)?;
-        let mut tx = self
-            .mutations
-            .begin(
-                client,
-                scope.mutation_context("factory.inventory.record_finished_yield"),
-            )
-            .await?;
-        match self
-            .record_finished_yield_on(&mut tx, scope, company_id, product_id, item_id)
-            .await
-        {
-            Ok(()) => {
-                tx.commit().await?;
-                Ok(())
-            }
-            Err(error) => {
-                tx.rollback().await?;
-                Err(error)
-            }
-        }
-    }
-
-    pub async fn record_finished_yield_on(
-        &self,
-        tx: &mut MutationTransaction<'_>,
-        scope: &Scope,
-        company_id: i64,
-        product_id: i64,
-        item_id: i64,
-    ) -> Result<(), Error> {
-        access::writable(tx.sql(), scope, company_id).await?;
-        self.insert_yield(tx, scope, company_id, product_id, item_id)
-            .await
-    }
-
-    /// Same insert as [`Inventory::record_finished_yield_on`], authorized with
-    /// Product Definition's manage capability. Creating a definition is the
-    /// only caller: that path has already chosen this capability, and checking
-    /// Inventory's key as well would deny a role that can define products.
+    /// Records the product-to-item link, authorized with Product Definition's
+    /// manage capability. Creating a definition is the only caller: that path
+    /// has already chosen this capability, and checking Inventory's key as
+    /// well would deny a role that can define products.
     pub async fn finished_yield_on(
         &self,
         tx: &mut MutationTransaction<'_>,

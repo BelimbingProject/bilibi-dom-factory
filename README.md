@@ -76,8 +76,10 @@ balance refusals. Receipts, transfers, issues, counts and lot status also have
 pages at Production → Stock and Production → Lots; run
 `BILIBI_FACTORY_FIXTURE=disposable cargo run --bin stock-pages` on a freshly
 migrated disposable database to drive those pages through the same contracts.
-`BILIBI_FACTORY_FIXTURE=disposable cargo run --bin delivery-issues` checks
-finished-goods delivery deductions and exits nonzero when a check fails.
+`BILIBI_FACTORY_FIXTURE=disposable cargo run --bin delivery-issues` publishes
+`commerce/sales.delivery_delivered`, runs the subscriber and its handoff, and
+opens the finished-goods issue location setting and the stock page. It exits
+nonzero when a check fails.
 
 For XI3, use a separate freshly migrated disposable database and run
 `BILIBI_FACTORY_FIXTURE=disposable cargo run --bin genealogy`. It registers a

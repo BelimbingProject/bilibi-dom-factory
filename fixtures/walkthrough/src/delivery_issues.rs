@@ -1,18 +1,45 @@
 //! Finished-goods delivery deduction. Exits nonzero when a check fails.
-//! Run on a freshly migrated disposable database, with Commerce unmounted:
-//! the subscriber is registered, and this binary calls the same accept and
-//! post path the subscriber and its worker use.
+//! Run on a freshly migrated disposable database. Commerce is not mounted:
+//! this binary publishes `commerce/sales.delivery_delivered` version 1, and
+//! the events worker runs the subscriber and its handoff. It also opens the
+//! finished-goods issue location setting and the stock page.
 use bilibi_authz::{
     grants::Grants, CapabilityDefinition, RoleDefinition, VocabularyContribution, VOCABULARY,
 };
+use bilibi_database_pool::Pool;
+use bilibi_events::Recorded;
 use bilibi_factory_inventory::{
     Decimal, Inventory, MaterialTyping, NewItem, NewLocation, NewUnit, PostingRequest, StockLine,
     DELIVERY_SUBSCRIBER, DELIVERY_WORKER,
 };
 use bilibi_factory_product_definition::{NewDefinition, ProductDefinition};
 use bilibi_tenancy::Scope;
+use bilibi_ui::page::{LiveInput, LiveRequest, PageRequest, PageService};
 use serde_json::{json, Value};
+use std::collections::HashMap;
 use std::time::Duration;
+
+bilibi_walkthrough_fixture::inventory::submit! {
+    bilibi_walkthrough_fixture::registry::Module {
+        id: "commerce/sales",
+        layer: bilibi_walkthrough_fixture::registry::Layer::Domains,
+        dependencies: &["base/events"],
+        migrations: &[],
+        services: &[],
+    }
+}
+bilibi_walkthrough_fixture::inventory::submit! {
+    bilibi_walkthrough_fixture::registry::Contribution::new(
+        bilibi_events::EVENTS,
+        "commerce/sales.delivery_delivered",
+        bilibi_walkthrough_fixture::registry::Provenance {
+            module: "commerce/sales",
+            source: file!(),
+            line: line!(),
+        },
+        &bilibi_events::EventType { version: 1 },
+    )
+}
 
 #[path = "core_products.rs"]
 mod core_products;
@@ -93,34 +120,179 @@ fn delivered(
     })
 }
 
-async fn accept(
+async fn publish(
     boundary: &bilibi_database::MutationBoundary,
     db: &mut bilibi_database::Db,
-    inventory: &Inventory,
+    events: &bilibi_events::Events,
     scope: &Scope,
-    payload: &Value,
+    subject: &str,
     key: &str,
-) -> Result<Option<i64>, bilibi_factory_inventory::Error> {
-    let client = db.get_mut().await.map_err(bilibi_database::Error::from)?;
+    payload: &Value,
+) -> Result<Recorded, Error> {
+    let client = db.get_mut().await?;
     let mut tx = boundary
         .begin(
             client,
-            scope.mutation_context("factory.inventory.accept_delivered_line"),
+            scope.mutation_context("commerce.sales.record_delivery_delivered"),
         )
         .await?;
-    match inventory
-        .accept_delivered_line(&mut tx, scope, payload, key)
+    match events
+        .record(
+            &mut tx,
+            bilibi_events::NewEvent {
+                name: "commerce/sales.delivery_delivered",
+                subject,
+                key,
+                payload: payload.clone(),
+            },
+        )
         .await
     {
-        Ok(saved) => {
+        Ok(recorded) => {
             tx.commit().await?;
-            Ok(saved)
+            Ok(recorded)
         }
         Err(error) => {
             tx.rollback().await?;
-            Err(error)
+            Err(error.into())
         }
     }
+}
+
+fn spawn_jobs(
+    app: &bilibi_web::App,
+    pool: &Pool,
+) -> (
+    tokio::sync::watch::Sender<bool>,
+    tokio::task::JoinHandle<bilibi_database::Result<()>>,
+) {
+    let (shutdown, receiver) = tokio::sync::watch::channel(false);
+    let executor = bilibi_queue::Executor::from_services(
+        &app.services,
+        pool,
+        bilibi_queue::Config {
+            concurrency: 2,
+            poll_interval: Duration::from_millis(50),
+            lease_seconds: 30,
+            max_runtime: Duration::from_secs(60),
+        },
+    )
+    .expect("queue executor");
+    let running = tokio::spawn(async move { executor.run(receiver).await });
+    (shutdown, running)
+}
+
+async fn stop_jobs(
+    shutdown: tokio::sync::watch::Sender<bool>,
+    running: tokio::task::JoinHandle<bilibi_database::Result<()>>,
+) -> Result<(), Error> {
+    let _ = shutdown.send(true);
+    running.await??;
+    Ok(())
+}
+
+async fn delivery_row(
+    db: &mut bilibi_database::Db,
+    key: &str,
+) -> Result<Option<(Option<String>, bool)>, Error> {
+    let found = {
+        let client = db.get().await?;
+        client
+            .query_opt(
+                "SELECT d.last_error, d.delivered_at IS NOT NULL FROM base_events_deliveries d JOIN base_events e ON e.id=d.event_id WHERE e.event_key=$1 AND d.subscriber=$2",
+                &[&key, &DELIVERY_SUBSCRIBER],
+            )
+            .await?
+            .map(|row| (row.get(0), row.get(1)))
+    };
+    db.release();
+    Ok(found)
+}
+
+async fn posted_transaction(db: &mut bilibi_database::Db, key: &str) -> Result<Option<i64>, Error> {
+    let id = {
+        let client = db.get().await?;
+        client
+            .query_opt(
+                "SELECT transaction_id FROM factory_inventory_delivery_deductions WHERE event_key=$1",
+                &[&key],
+            )
+            .await?
+            .and_then(|row| row.get(0))
+    };
+    db.release();
+    Ok(id)
+}
+
+async fn wait_error(db: &mut bilibi_database::Db, key: &str) -> Result<(), Error> {
+    for _ in 0..80 {
+        if delivery_row(db, key)
+            .await?
+            .as_ref()
+            .and_then(|row| row.0.as_deref())
+            == Some("subscriber_conflict")
+        {
+            return Ok(());
+        }
+        tokio::time::sleep(Duration::from_millis(250)).await;
+    }
+    Err(format!("delivery {key} was not refused").into())
+}
+
+async fn wait_ack(db: &mut bilibi_database::Db, key: &str) -> Result<(), Error> {
+    for _ in 0..80 {
+        let Some((error, delivered)) = delivery_row(db, key).await? else {
+            tokio::time::sleep(Duration::from_millis(250)).await;
+            continue;
+        };
+        if delivered && error.is_none() {
+            return Ok(());
+        }
+        tokio::time::sleep(Duration::from_millis(250)).await;
+    }
+    Err(format!("delivery {key} was not acknowledged").into())
+}
+
+async fn wait_posted(db: &mut bilibi_database::Db, key: &str) -> Result<i64, Error> {
+    for _ in 0..80 {
+        if let Some(id) = posted_transaction(db, key).await? {
+            return Ok(id);
+        }
+        tokio::time::sleep(Duration::from_millis(250)).await;
+    }
+    Err(format!("delivery {key} was not posted").into())
+}
+
+async fn open_page(
+    db: &mut bilibi_database::Db,
+    page: &PageService<Scope, bilibi_database::Error>,
+    scope: &Scope,
+    operation: &'static str,
+    query: &HashMap<String, String>,
+) -> Result<String, Error> {
+    let path = HashMap::new();
+    let mut state = page
+        .0
+        .mount(PageRequest {
+            db,
+            operation,
+            scope: Some(scope),
+            path: &path,
+            query,
+            body: &[],
+            framed: true,
+        })
+        .await?
+        .ok_or("page not live")?;
+    let body = state
+        .update(LiveRequest {
+            db,
+            scope,
+            credential: "",
+            input: LiveInput::Refresh,
+        })
+        .await?;
+    Ok(body.html)
 }
 
 #[tokio::main]
@@ -246,37 +418,56 @@ async fn main() -> Result<(), Error> {
     db.release();
     check("yield row recorded with the definition", yields == 1)?;
 
-    let missing = accept(
-        &boundary,
-        db,
-        &inventory,
-        &manager,
-        &delivered(1, "DO-1", 1, Some(product), "4", "each"),
-        "delivery:1:revision:1:delivered:line:1",
-    )
-    .await;
+    let grants = app.services.get::<Grants>("base/authz.grants")?;
+    grants
+        .set_system(
+            db,
+            &admin,
+            "domain-events",
+            "events.delivery.deliver",
+            Some(true),
+        )
+        .await?;
+    grants
+        .set_system(
+            db,
+            &admin,
+            "factory-inventory",
+            "factory.inventory.configuration.manage",
+            Some(true),
+        )
+        .await?;
+    let first = "delivery:1:revision:1:delivered:line:1";
+    check(
+        "delivery event recorded",
+        matches!(
+            publish(
+                &boundary,
+                db,
+                &events,
+                &manager,
+                "delivery:1",
+                first,
+                &delivered(1, "DO-1", 1, Some(product), "4", "each"),
+            )
+            .await?,
+            Recorded::New(_)
+        ),
+    )?;
+    let (shutdown, running) = spawn_jobs(&app, &pool);
+    wait_error(db, first).await?;
+    stop_jobs(shutdown, running).await?;
     check(
         "missing location waits",
-        missing
-            .as_ref()
-            .is_err_and(|error| error.to_string().contains("Delivery location")),
+        posted_transaction(db, first).await?.is_none(),
     )?;
-
     inventory
         .configure_delivery_location(db, &manager, 1, Some("MAIN"))
         .await?;
-    let deduction = accept(
-        &boundary,
-        db,
-        &inventory,
-        &manager,
-        &delivered(1, "DO-1", 1, Some(product), "4", "each"),
-        "delivery:1:revision:1:delivered:line:1",
-    )
-    .await?
-    .ok_or("expected a deduction")?;
+    let (shutdown, running) = spawn_jobs(&app, &pool);
+    let transaction = wait_posted(db, first).await?;
     let posted = inventory
-        .post_delivery_deduction(db, &manager, deduction)
+        .get_transaction(db, &manager, 1, transaction)
         .await?;
     check("consumption", posted.kind == "consumption")?;
     check(
@@ -312,38 +503,41 @@ async fn main() -> Result<(), Error> {
             .same_quantity(db, &manager, 1, &on_hand.quantity, "6")
             .await?,
     )?;
-    let again = inventory
-        .post_delivery_deduction(db, &manager, deduction)
-        .await?;
+    check(
+        "same event is the one already recorded",
+        matches!(
+            publish(
+                &boundary,
+                db,
+                &events,
+                &manager,
+                "delivery:1",
+                first,
+                &delivered(1, "DO-1", 1, Some(product), "4", "each"),
+            )
+            .await?,
+            Recorded::Existing(_)
+        ),
+    )?;
     check(
         "posting again keeps the same transaction",
-        again.id == posted.id,
+        posted_transaction(db, first).await? == Some(posted.id),
     )?;
-    check(
-        "same event does not deduct again",
-        accept(
-            &boundary,
-            db,
-            &inventory,
-            &manager,
-            &delivered(1, "DO-1", 1, Some(product), "4", "each"),
-            "delivery:1:revision:1:delivered:line:1",
-        )
-        .await?
-        .is_none(),
-    )?;
+    let later = "delivery:1:revision:2:delivered:line:1";
+    publish(
+        &boundary,
+        db,
+        &events,
+        &manager,
+        "delivery:1",
+        later,
+        &delivered(1, "DO-1", 1, Some(product), "4", "each"),
+    )
+    .await?;
+    wait_ack(db, later).await?;
     check(
         "a later event for the same line does not deduct again",
-        accept(
-            &boundary,
-            db,
-            &inventory,
-            &manager,
-            &delivered(1, "DO-1", 1, Some(product), "4", "each"),
-            "delivery:1:revision:2:delivered:line:1",
-        )
-        .await?
-        .is_none(),
+        posted_transaction(db, later).await?.is_none(),
     )?;
     let still = inventory
         .get_stock_position(db, &manager, 1, item, location)
@@ -354,31 +548,37 @@ async fn main() -> Result<(), Error> {
             .same_quantity(db, &manager, 1, &still.quantity, "6")
             .await?,
     )?;
+    let unknown = "delivery:2:revision:1:delivered:line:1";
+    publish(
+        &boundary,
+        db,
+        &events,
+        &manager,
+        "delivery:2",
+        unknown,
+        &delivered(2, "DO-2", 1, Some(product + 1000), "1", "each"),
+    )
+    .await?;
+    wait_ack(db, unknown).await?;
     check(
         "a product this company does not make is left unchanged",
-        accept(
-            &boundary,
-            db,
-            &inventory,
-            &manager,
-            &delivered(2, "DO-2", 1, Some(product + 1000), "1", "each"),
-            "delivery:2:revision:1:delivered:line:1",
-        )
-        .await?
-        .is_none(),
+        posted_transaction(db, unknown).await?.is_none(),
     )?;
+    let untracked = "delivery:3:revision:1:delivered:line:1";
+    publish(
+        &boundary,
+        db,
+        &events,
+        &manager,
+        "delivery:3",
+        untracked,
+        &delivered(3, "DO-3", 1, None, "1", "hour"),
+    )
+    .await?;
+    wait_ack(db, untracked).await?;
     check(
         "a line with no product is left unchanged",
-        accept(
-            &boundary,
-            db,
-            &inventory,
-            &manager,
-            &delivered(3, "DO-3", 1, None, "1", "hour"),
-            "delivery:3:revision:1:delivered:line:1",
-        )
-        .await?
-        .is_none(),
+        posted_transaction(db, untracked).await?.is_none(),
     )?;
     let spare = inventory
         .create_material(
@@ -397,138 +597,99 @@ async fn main() -> Result<(), Error> {
         )
         .await?
         .item_id;
-    inventory
-        .record_finished_yield(db, &manager, 1, product + 1, spare)
-        .await?;
-    inventory.retire_material(db, &manager, 1, spare).await?;
-    check(
-        "a retired material is left unchanged",
-        accept(
-            &boundary,
-            db,
-            &inventory,
-            &manager,
-            &delivered(4, "DO-4", 1, Some(product + 1), "1", "each"),
-            "delivery:4:revision:1:delivered:line:1",
+    let retired_product = {
+        let client = db.get().await?;
+        core_products::goods(
+            &**client,
+            manager.tenant(),
+            "FG-RETIRED",
+            "Retired finished good",
         )
         .await?
-        .is_none(),
-    )?;
-    let bad_unit = accept(
+    };
+    db.release();
+    definitions
+        .create_definition(
+            db,
+            &manager,
+            1,
+            &NewDefinition {
+                product_id: retired_product,
+                item_id: spare,
+            },
+        )
+        .await?;
+    inventory.retire_material(db, &manager, 1, spare).await?;
+    let retired = "delivery:4:revision:1:delivered:line:1";
+    publish(
         &boundary,
         db,
-        &inventory,
+        &events,
         &manager,
-        &delivered(5, "DO-5", 1, Some(product), "1", "pallet"),
-        "delivery:5:revision:1:delivered:line:1",
+        "delivery:4",
+        retired,
+        &delivered(4, "DO-4", 1, Some(retired_product), "1", "each"),
     )
-    .await;
+    .await?;
+    wait_ack(db, retired).await?;
+    check(
+        "a retired material is left unchanged",
+        posted_transaction(db, retired).await?.is_none(),
+    )?;
+    let bad_unit = "delivery:5:revision:1:delivered:line:1";
+    publish(
+        &boundary,
+        db,
+        &events,
+        &manager,
+        "delivery:5",
+        bad_unit,
+        &delivered(5, "DO-5", 1, Some(product), "1", "pallet"),
+    )
+    .await?;
+    wait_error(db, bad_unit).await?;
     check(
         "an unknown unit waits",
-        bad_unit
-            .as_ref()
-            .is_err_and(|error| error.to_string().contains("Unit")),
+        posted_transaction(db, bad_unit).await?.is_none(),
     )?;
-
-    let queued = accept(
+    let second = "delivery:6:revision:1:delivered:line:1";
+    publish(
         &boundary,
         db,
-        &inventory,
+        &events,
         &manager,
+        "delivery:6",
+        second,
         &delivered(6, "DO-6", 1, Some(product), "1", "each"),
-        "delivery:6:revision:1:delivered:line:1",
     )
-    .await?
-    .ok_or("expected a queued deduction")?;
-    app.services
-        .get::<Grants>("base/authz.grants")?
-        .set_system(
-            db,
-            &admin,
-            "factory-inventory",
-            "factory.inventory.configuration.manage",
-            Some(true),
-        )
-        .await?;
-    let client = db.get_mut().await?;
-    let mut tx = boundary
-        .begin(
-            client,
-            manager.mutation_context("factory.inventory.enqueue_delivery_deduction"),
-        )
-        .await?;
-    let principal =
-        bilibi_authz::SystemScope::rehydrate(tx.sql(), manager.tenant(), Some("factory-inventory"))
-            .await?;
-    queue
-        .enqueue_system_within(
-            &mut tx,
-            &principal,
-            DELIVERY_WORKER,
-            json!({ "deduction_id": queued }),
-        )
-        .await?;
-    tx.commit().await?;
-    let (shutdown, receiver) = tokio::sync::watch::channel(false);
-    let executor = bilibi_queue::Executor::from_services(
-        &app.services,
-        &pool,
-        bilibi_queue::Config {
-            concurrency: 2,
-            poll_interval: Duration::from_millis(50),
-            lease_seconds: 30,
-            max_runtime: Duration::from_secs(60),
-        },
-    )?;
-    let running = tokio::spawn(async move { executor.run(receiver).await });
-    let mut settled = false;
-    for _ in 0..80 {
-        let transaction_id: Option<i64> = {
-            let client = db.get().await?;
-            client
-                .query_one(
-                    "SELECT transaction_id FROM factory_inventory_delivery_deductions WHERE id=$1",
-                    &[&queued],
-                )
-                .await?
-                .get(0)
-        };
-        db.release();
-        if transaction_id.is_some() {
-            settled = true;
-            break;
-        }
-        tokio::time::sleep(Duration::from_millis(250)).await;
-    }
-    let _ = shutdown.send(true);
-    running.await??;
-    if !settled {
-        let client = db.get().await?;
-        let rows = client
-            .query(
-                "SELECT id, state, failure_code FROM base_queue_jobs WHERE worker_id=$1 ORDER BY id DESC LIMIT 5",
-                &[&DELIVERY_WORKER],
-            )
-            .await?;
-        for row in &rows {
-            println!(
-                "job {} {} {}",
-                row.get::<_, i64>(0),
-                row.get::<_, String>(1),
-                row.get::<_, Option<String>>(2).unwrap_or_default()
-            );
-        }
-        return Err("queued deduction was not posted".into());
-    }
+    .await?;
+    wait_posted(db, second).await?;
     let after = inventory
         .get_stock_position(db, &manager, 1, item, location)
         .await?;
     check(
-        "worker posted the queued delivery",
+        "worker posted the handed-off delivery",
         inventory
             .same_quantity(db, &manager, 1, &after.quantity, "5")
             .await?,
     )?;
+    stop_jobs(shutdown, running).await?;
+    let operator = login(db, &app, "ai@agent.my").await?;
+    let settings = app
+        .services
+        .get::<PageService<Scope, bilibi_database::Error>>("base/settings_editor.pages")?;
+    let mut query = HashMap::new();
+    query.insert("company".into(), "tenant".into());
+    let settings_html = open_page(db, &settings, &operator, "global", &query).await?;
+    check(
+        "finished-goods issue location setting is open",
+        settings_html.contains("Finished goods issue location"),
+    )?;
+    let stock = app
+        .services
+        .get::<PageService<Scope, bilibi_database::Error>>("factory/inventory.pages")?;
+    let stock_html = open_page(db, &stock, &manager, "stock", &HashMap::new()).await?;
+    check("stock page is open", stock_html.contains("stock-index"))?;
     println!("delivery issues: ok");
     Ok(())
 }
