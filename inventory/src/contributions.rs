@@ -2,7 +2,10 @@
 //! `Bilimbi.Factory.Inventory.Contributions`): Belimbing's item master
 //! capabilities under their durable keys, the Factory menu, and the company
 //! settings the item master reads.
-use bilibi_authz::{CapabilityDefinition as C, RoleDefinition, VocabularyContribution, VOCABULARY};
+use bilibi_authz::{
+    CapabilityDefinition as C, RoleDefinition, SystemPrincipalDefinition, VocabularyContribution,
+    VOCABULARY,
+};
 use bilibi_menu::{MenuItem, Requirement};
 use bilibi_module_registry::{
     contributions::{Access, Method, Route, ROUTES},
@@ -33,6 +36,10 @@ const CAPABILITIES: [&str; 7] = [
 /// currency are a company's configuration, never Inventory's.
 pub(crate) const ITEM_STATUSES_KEY: &str = "factory.inventory.item_statuses";
 pub(crate) const DEFAULT_CURRENCY_KEY: &str = "factory.inventory.default_currency_code";
+/// Location code stock leaves when a tracked finished good is delivered.
+pub(crate) const DELIVERY_LOCATION_KEY: &str = "factory.inventory.delivery_location_code";
+/// Posts that delivery deduction. The declaration grants nothing by itself.
+pub(crate) const DELIVERY_PRINCIPAL: &str = "factory-inventory";
 
 macro_rules! provenance {
     () => {
@@ -50,7 +57,7 @@ inventory::submit! { Contribution::new(VOCABULARY, "factory/inventory", provenan
     verbs: &[],
     capabilities: &[C::tenant(ITEM_CREATE), C::tenant(ITEM_LIST), C::tenant(ITEM_UPDATE), C::tenant(ITEM_VIEW), C::tenant(MANAGE_ALL), C::tenant(CONFIGURATION_VIEW), C::tenant(CONFIGURATION_MANAGE)],
     roles: &[RoleDefinition { code: "tenant_owner", name: "Tenant Owner", description: "Contributed system role; reconciled explicitly", grant_all: false, capabilities: &CAPABILITIES }, RoleDefinition::staff(&CAPABILITIES)],
-    system_principals: &[],
+    system_principals: &[SystemPrincipalDefinition { name: DELIVERY_PRINCIPAL, capabilities: &[CONFIGURATION_MANAGE] }],
 }) }
 
 bilibi_menu::contribute!(
@@ -118,6 +125,18 @@ pub(crate) fn statuses_valid(value: &Value) -> bool {
         })
 }
 
+/// A location code as stored: already upper case, unpadded, 1–64 characters.
+pub(crate) fn delivery_location_valid(value: &Value) -> bool {
+    value.is_null()
+        || value.as_str().is_some_and(|code| {
+            let length = code.chars().count();
+            (1..=64).contains(&length)
+                && code == code.trim()
+                && code == code.to_uppercase()
+                && code.chars().all(|character| !character.is_control())
+        })
+}
+
 /// An ISO 4217 shaped code: three upper-case ASCII letters.
 pub(crate) fn currency_valid(value: &Value) -> bool {
     value.is_null()
@@ -135,6 +154,11 @@ inventory::submit! { Contribution::new(DEFINITIONS, DEFAULT_CURRENCY_KEY, proven
     value_type: ValueType::String, scopes: TENANT_OR_COMPANY, default: || json!(null), nullable: true, encrypted: false, minimum: None, maximum: None,
     validator: Some(Validator { accepts: currency_valid, message: "Give a three-letter currency code, or none" }),
     editor: Some(Editor { group: "Factory", label: "Default item currency", help: "ISO 4217 code an item takes when none is given. Unset, each item names its own.", capability: Some(CONFIGURATION_MANAGE), reveal_duration_ms: 5_000 }),
+})) }
+inventory::submit! { Contribution::new(DEFINITIONS, DELIVERY_LOCATION_KEY, provenance!(), &Setting::Definition(Definition {
+    value_type: ValueType::String, scopes: TENANT_OR_COMPANY, default: || json!(null), nullable: true, encrypted: false, minimum: None, maximum: None,
+    validator: Some(Validator { accepts: delivery_location_valid, message: "Enter a location code in uppercase, or leave this empty" }),
+    editor: Some(Editor { group: "Factory", label: "Finished goods issue location", help: "Enter the location code stock should leave when a tracked finished good is delivered. Example: MAIN. Leave this empty and deliveries of those goods wait until you set it.", capability: Some(CONFIGURATION_MANAGE), reveal_duration_ms: 5_000 }),
 })) }
 
 // Bilimbi `priv/web_routes.exs`: five pages behind the configuration view

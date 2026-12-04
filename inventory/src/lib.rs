@@ -20,7 +20,7 @@
 use bilibi_database::{Db, MutationBoundary, MutationTransaction};
 use bilibi_module_registry::{Layer, Module, Service};
 use bilibi_settings::Settings;
-use bilibi_tenancy::Scope;
+use bilibi_tenancy::{Authentication, Scope};
 use std::sync::Arc;
 
 mod access;
@@ -34,6 +34,7 @@ mod closing;
 mod closing_read;
 mod contributions;
 mod conversions;
+mod delivery;
 mod error;
 mod genealogy;
 mod import;
@@ -56,6 +57,7 @@ mod web;
 pub use authority::{PostingAuthority, ProductionImport, POSTING_AUTHORITIES};
 pub use balance::{Balance, BalanceConversion, CrossUnitBalance, UnitBalance};
 pub use conversions::Conversion;
+pub use delivery::{SUBSCRIBER as DELIVERY_SUBSCRIBER, WORKER_ID as DELIVERY_WORKER};
 pub use error::{Error, FieldError};
 pub use genealogy::{Identity, IdentityPosition, ListedIdentity, Trace, TraceLink};
 pub use items::{Item, ItemUpdate, NewItem};
@@ -94,6 +96,7 @@ fn limit(requested: Option<i64>) -> Result<i64> {
 pub struct Inventory {
     mutations: Arc<MutationBoundary>,
     pub(crate) settings: Arc<Settings>,
+    authentication: Arc<Authentication>,
     /// The production posting authorities contributed at link time.
     authorities: Vec<&'static PostingAuthority>,
 }
@@ -1314,9 +1317,9 @@ inventory::submit! {
         id: "factory/inventory",
         layer: Layer::Domains,
         dependencies: &[
-            "base/agent_api", "base/authz", "base/database", "base/datetime", "base/locale",
-            "base/menu", "base/module_registry", "base/party_ids", "base/settings",
-            "base/tenancy", "base/ui", "core/company",
+            "base/agent_api", "base/authz", "base/database", "base/datetime", "base/events",
+            "base/locale", "base/menu", "base/module_registry", "base/party_ids", "base/queue",
+            "base/settings", "base/tenancy", "base/ui", "core/company",
         ],
         migrations: &[
             (
@@ -1339,6 +1342,10 @@ inventory::submit! {
                 "factory-inventory-005-valuation",
                 include_str!("../migrations/005-valuation.sql"),
             ),
+            (
+                "factory-inventory-006-delivery-deductions",
+                include_str!("../migrations/006-delivery-deductions.sql"),
+            ),
         ],
         services: &[Service {
             id: SERVICE,
@@ -1346,6 +1353,7 @@ inventory::submit! {
                 let inventory = Arc::new(Inventory {
                     mutations: services.get("base/database.mutations")?,
                     settings: services.get("base/settings.store")?,
+                    authentication: services.get("base/tenancy.authentication")?,
                     // Services.catalog is published after factories, as Settings notes.
                     authorities: authority::registered(
                         bilibi_module_registry::Catalog::discover(&bilibi_module_registry::discover()?)?
@@ -1367,6 +1375,9 @@ inventory::submit! {
                     }),
                 )))
             },
+        }, Service {
+            id: delivery::WORKER_SERVICE,
+            factory: |services| Ok(delivery::worker_service(services.get(SERVICE)?)),
         }],
     }
 }

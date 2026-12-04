@@ -96,6 +96,8 @@ publications. Bilimbi deliberately accepts `MaterialNotFound` (an item need not
 be stocked); it does not check conversions or unit compatibility. Selection
 does not revalidate retirement: historical revisions remain selectable.
 
+Creating a definition also records the finished yield Inventory uses when that product is delivered (`inventory/README.md`, Delivery issues). The yield is written in the same transaction as the definition, so a failure keeps both unwritten.
+
 Inventory reads retain their own capability checks: creating a definition also
 needs Core's `products.view` and `commerce.inventory.item.view`; publication needs
 `factory.inventory.configuration.view`. The company write lock serializes
