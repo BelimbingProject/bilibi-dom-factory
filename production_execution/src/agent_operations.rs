@@ -613,6 +613,8 @@ fn stock_line(output: bool) -> Value {
         "observation":{"type":"string","enum":["measured","declared","counted","derived"]},"evidence":string(),"identity_id":ident()});
     if output {
         fields["output_role"] = json!({"type":"string","maxLength":255});
+        fields["unit_cost"] = json!({"type":"string","maxLength":40,"description":"Cost per native unit as an exact decimal string. Provide either unit_cost or extended_cost."});
+        fields["extended_cost"] = json!({"type":"string","maxLength":40,"description":"Total output cost as an exact decimal string. Provide either extended_cost or unit_cost."});
         fields["identity"] = object(
             &["kind", "code"],
             json!({"kind":{"type":"string","enum":["lot","unit"]},"code":{"type":"string","maxLength":255},

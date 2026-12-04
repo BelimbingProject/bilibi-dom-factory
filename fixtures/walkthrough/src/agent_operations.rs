@@ -589,7 +589,7 @@ async fn main() -> Result<(), Error> {
     let correction = [op(
         "factory.inventory.correction.record",
         json!({"company_id":1,"request_id":"h5-correction","evidence":"cycle count","reason":"short by 5 on recount","corrects_transaction_id":receipt_id,
-            "lines":[{"item_id":alpha,"location_id":store_id,"quantity":"-5","observation":"counted","identity_id":lot_id}]}),
+            "lines":[{"item_id":alpha,"location_id":store_id,"quantity":"-5","extended_cost":"0","observation":"counted","identity_id":lot_id}]}),
     )];
     let review = preview(db, &plans, &manager, &correction).await?;
     commit(db, &plans, &manager, &review, &correction).await?;

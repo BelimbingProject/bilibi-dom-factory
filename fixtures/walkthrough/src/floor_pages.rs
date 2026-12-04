@@ -366,6 +366,7 @@ async fn main() -> Result<(), Error> {
             "correction",
             &[
                 ("quantity", json!("0.5")),
+                ("extended_cost", json!("0")),
                 ("correction_reason", json!("Recounted on page")),
             ],
         ),

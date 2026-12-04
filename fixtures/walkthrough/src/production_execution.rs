@@ -1469,12 +1469,51 @@ async fn main() -> Result<(), Error> {
     let posted = importer
         .get_transaction(db, imported.inventory_transaction_id)
         .await?;
+    let receipt_id = importer
+        .get_identity(db, free_lot)
+        .await?
+        .source_transaction_id;
+    let receipt = importer.get_transaction(db, receipt_id).await?;
+    verify(
+        "import-only history hides costs and preserves receipt and transform entries",
+        receipt.kind == "receipt"
+            && !receipt.entries.is_empty()
+            && !posted.entries.is_empty()
+            && receipt.entries.iter().chain(&posted.entries).all(|entry| {
+                entry.unit_cost.is_none()
+                    && entry.extended_cost.is_none()
+                    && entry.currency_code.is_none()
+            }),
+    )?;
     let output_identity = posted
         .entries
         .iter()
         .find(|entry| entry.native_quantity.starts_with('2') && entry.role == "stock")
         .and_then(|entry| entry.identity_id)
         .ok_or("missing imported lot")?;
+    let trace = importer.trace_backward(db, output_identity).await?;
+    let receipts = &trace.material.receipts;
+    verify(
+        "import-only genealogy preserves both source receipts and hides their costs",
+        trace.material.root.id == output_identity
+            && receipts.len() == 2
+            && [aged, free_lot].iter().all(|identity| {
+                receipts.iter().any(|receipt| {
+                    receipt.kind == "receipt"
+                        && receipt.entries.iter().any(|entry| {
+                            entry.role == "stock" && entry.identity_id == Some(*identity)
+                        })
+                })
+            })
+            && receipts
+                .iter()
+                .flat_map(|receipt| &receipt.entries)
+                .all(|entry| {
+                    entry.unit_cost.is_none()
+                        && entry.extended_cost.is_none()
+                        && entry.currency_code.is_none()
+                }),
+    )?;
     verify(
         "import-only transforms mature held inputs and creates a lot",
         posted.kind == "transform"
@@ -1542,6 +1581,20 @@ async fn main() -> Result<(), Error> {
         }],
         ..imported_run.clone()
     };
+    let mut priced = unit_run.clone();
+    priced.outputs[0].unit_cost = Some(decimal("7.25"));
+    refusal(
+        "import-only completion cannot set a unit cost",
+        importer.complete_operation(db, header.id, &priced).await,
+        "Access denied",
+    )?;
+    priced.outputs[0].unit_cost = None;
+    priced.outputs[0].extended_cost = Some(decimal("7.25"));
+    refusal(
+        "import-only completion cannot set a total cost",
+        importer.complete_operation(db, header.id, &priced).await,
+        "Access denied",
+    )?;
     let unit_execution = importer
         .complete_operation(db, header.id, &unit_run)
         .await?;
@@ -1557,6 +1610,75 @@ async fn main() -> Result<(), Error> {
                 .kind
                 == IdentityKind::Unit,
     )?;
+    let priced_output = Completion {
+        request_id: "import-priced-output".into(),
+        outputs: vec![StockLine {
+            identity: lot("IMPORT-PRICED-OUTPUT"),
+            extended_cost: Some(decimal("7.25")),
+            ..line(product_item, floor, "1")
+        }],
+        ..unit_run.clone()
+    };
+    grants
+        .set_direct(
+            db,
+            &admin,
+            manager.user(),
+            "factory.production-execution.import",
+            Some(bilibi_authz::grants::Direct::Allow(
+                bilibi_authz::Reach::All,
+            )),
+        )
+        .await?;
+    let valuation_importer = pe.importer(&manager, 1)?;
+    let priced_execution = valuation_importer
+        .complete_operation(db, header.id, &priced_output)
+        .await?;
+    let priced_history = importer
+        .get_transaction(db, priced_execution.inventory_transaction_id)
+        .await?;
+    verify(
+        "import-only history hides the price of an explicitly costed output",
+        priced_execution.outputs[0].extended_cost.is_none()
+            && priced_history
+                .entries
+                .iter()
+                .all(|entry| entry.extended_cost.is_none()),
+    )?;
+    let priced_history = valuation_importer
+        .get_transaction(db, priced_execution.inventory_transaction_id)
+        .await?;
+    verify(
+        "Inventory view reveals the exact posted import cost",
+        priced_history
+            .entries
+            .iter()
+            .any(|entry| entry.extended_cost.as_deref() == Some("7.250000000000")),
+    )?;
+    grants
+        .set_direct(
+            db,
+            &admin,
+            manager.user(),
+            "factory.inventory.configuration.manage",
+            Some(bilibi_authz::grants::Direct::Deny),
+        )
+        .await?;
+    refusal(
+        "priced import retry rechecks Inventory manage",
+        valuation_importer
+            .complete_operation(db, header.id, &priced_output)
+            .await,
+        "Access denied",
+    )?;
+    for capability in [
+        "factory.inventory.configuration.manage",
+        "factory.production-execution.import",
+    ] {
+        grants
+            .set_direct(db, &admin, manager.user(), capability, None)
+            .await?;
+    }
     let consumed = importer
         .complete_operation(
             db,

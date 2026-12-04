@@ -77,6 +77,17 @@ pub struct StockLine {
     pub identity_id: Option<i64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub identity: Option<NewIdentity>,
+    /// Optional non-negative cost per native unit on receipts, production
+    /// outputs and transform outputs. Corrections require either this field
+    /// or `extended_cost`, never both. Consumption, transform inputs and transfers
+    /// derive their cost from Weighted Average Date (WACD) stock.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub unit_cost: Option<Decimal>,
+    /// Non-negative total cost of the line's quantity in the
+    /// item's currency on receipts, production outputs, transform outputs and
+    /// corrections (mutually exclusive with `unit_cost`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub extended_cost: Option<Decimal>,
 }
 impl Default for StockLine {
     fn default() -> Self {
@@ -93,6 +104,8 @@ impl Default for StockLine {
             output_role: None,
             identity_id: None,
             identity: None,
+            unit_cost: None,
+            extended_cost: None,
         }
     }
 }
@@ -406,6 +419,41 @@ fn validate_lines(
         }
         if let Some(evidence) = &line.evidence {
             text(field, evidence, 10_000)?;
+        }
+        let accepts_cost = matches!(
+            kind,
+            TransactionKind::Receipt | TransactionKind::Output | TransactionKind::Correction
+        ) || (kind == TransactionKind::Transform && outputs);
+        if (line.unit_cost.is_some() || line.extended_cost.is_some()) && !accepts_cost {
+            return Err(fail(
+                "cost is derived from weighted average stock and not accepted on this line",
+            ));
+        }
+        if line.unit_cost.is_some() && line.extended_cost.is_some() {
+            return Err(fail("unit_cost and extended_cost cannot both be provided"));
+        }
+        if kind == TransactionKind::Correction
+            && line.unit_cost.is_none()
+            && line.extended_cost.is_none()
+        {
+            return Err(Error::CorrectionCostRequired);
+        }
+        for (name, slot) in [
+            ("unit_cost", &mut line.unit_cost),
+            ("extended_cost", &mut line.extended_cost),
+        ] {
+            if let Some(cost) = slot {
+                *cost = cost.normalize();
+                if *cost < Decimal::ZERO {
+                    return Err(fail(&format!("{name} must be greater than or equal to 0")));
+                }
+                if cost.scale() > 12 {
+                    return Err(fail(&format!("{name} has more than 12 decimal places")));
+                }
+                if *cost >= Decimal::from(1_000_000_000_000_000_i64) {
+                    return Err(fail(&format!("{name} is too large")));
+                }
+            }
         }
     }
     Ok(())

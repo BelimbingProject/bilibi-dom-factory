@@ -5,8 +5,9 @@ use crate::{
     access::{readable, writable},
     contributions::{currency_valid, statuses_valid, DEFAULT_CURRENCY_KEY, ITEM_STATUSES_KEY},
     error::Error,
+    Inventory,
 };
-use bilibi_database::{Error as DatabaseError, MutationTransaction};
+use bilibi_database::{Db, Error as DatabaseError, MutationTransaction};
 use bilibi_party_ids::OrganisationId;
 use bilibi_settings::{Resolved, Settings, Target};
 use bilibi_tenancy::Scope;
@@ -83,7 +84,7 @@ pub(crate) async fn effective(
     })
 }
 
-pub(crate) async fn read(
+async fn read(
     client: &(impl GenericClient + Sync),
     settings: &Settings,
     scope: &Scope,
@@ -95,7 +96,7 @@ pub(crate) async fn read(
 
 /// The company's own overrides: each field is the company's value, or `None`
 /// where the company inherits its tenant's setting.
-pub(crate) async fn overrides(
+async fn overrides(
     client: &(impl GenericClient + Sync),
     settings: &Settings,
     scope: &Scope,
@@ -119,7 +120,7 @@ pub(crate) async fn overrides(
 
 /// Configures the company's item statuses and default currency as one write.
 /// `None` removes the company's override.
-pub(crate) async fn configure(
+async fn configure(
     tx: &mut MutationTransaction<'_>,
     settings: &Settings,
     scope: &Scope,
@@ -153,4 +154,80 @@ pub(crate) async fn configure(
         }
     }
     effective(tx.sql(), settings, scope, company_id).await
+}
+
+pub(crate) async fn valuation_timezone(
+    client: &(impl GenericClient + Sync),
+    settings: &Settings,
+    scope: &Scope,
+    company_id: i64,
+) -> Result<String, Error> {
+    if let Some(row) = client.query_opt(
+        "SELECT timezone FROM factory_inventory_closings WHERE tenant_id=$1 AND company_id=$2 ORDER BY id LIMIT 1",
+        &[&scope.tenant(), &company_id],
+    ).await? {
+        return Ok(row.get(0));
+    }
+    let resolved = settings
+        .get(client, scope, target(company_id)?, "localization.timezone")
+        .await?;
+    Ok(resolved
+        .value
+        .as_str()
+        .filter(|zone| bilibi_datetime::valid_timezone(zone))
+        .unwrap_or("UTC")
+        .to_owned())
+}
+
+impl Inventory {
+    /// The company's item settings: its own overrides, else its tenant's.
+    pub async fn item_settings(
+        &self,
+        db: &Db,
+        scope: &Scope,
+        company_id: i64,
+    ) -> Result<ItemSettings, Error> {
+        let client = db.get().await.map_err(DatabaseError::from)?;
+        read(&**client, &self.settings, scope, company_id).await
+    }
+
+    /// The company's own overrides; a field the company inherits is `None`.
+    pub async fn item_setting_overrides(
+        &self,
+        db: &Db,
+        scope: &Scope,
+        company_id: i64,
+    ) -> Result<ItemSettings, Error> {
+        let client = db.get().await.map_err(DatabaseError::from)?;
+        overrides(&**client, &self.settings, scope, company_id).await
+    }
+
+    /// Configures the company's item statuses and default currency as one
+    /// write. `None` removes an override.
+    pub async fn configure_item_settings(
+        &self,
+        db: &mut Db,
+        scope: &Scope,
+        company_id: i64,
+        new: &ItemSettings,
+    ) -> Result<ItemSettings, Error> {
+        let client = db.get_mut().await.map_err(DatabaseError::from)?;
+        let mut tx = self
+            .mutations
+            .begin(
+                client,
+                scope.mutation_context("factory.inventory.configure_item_settings"),
+            )
+            .await?;
+        match configure(&mut tx, &self.settings, scope, company_id, new).await {
+            Ok(saved) => {
+                tx.commit().await?;
+                Ok(saved)
+            }
+            Err(error) => {
+                tx.rollback().await?;
+                Err(error)
+            }
+        }
+    }
 }

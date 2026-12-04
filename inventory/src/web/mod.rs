@@ -27,11 +27,16 @@ use bilibi_ui::{
 use serde_json::Value;
 use std::sync::Arc;
 
+mod closings;
+mod closings_view;
 mod conversions;
 mod item_settings;
 mod material_types;
 mod materials;
 mod units;
+mod valuation;
+mod valuation_shared;
+mod valuation_view;
 
 /// The service ID of the page adapter.
 pub(crate) const SERVICE: &str = "factory/inventory.pages";
@@ -43,6 +48,9 @@ const ROWS: Option<i64> = Some(500);
 #[derive(Clone)]
 pub(crate) struct Pages {
     pub(crate) inventory: Arc<Inventory>,
+    pub(crate) contracts: Arc<bilibi_agent_api::page::PageContracts>,
+    pub(crate) display: Arc<bilibi_datetime::DisplayPolicy>,
+    pub(crate) locales: Arc<bilibi_locale::Locales>,
 }
 
 /// What one update works with: the adapter, the freshly guarded scope and the
@@ -361,10 +369,17 @@ enum Screen {
     Materials(materials::Materials),
     Conversions(conversions::Conversions),
     ItemSettings(item_settings::ItemSettings),
+    Valuation(Box<valuation::Valuation>),
+    Closings(Box<closings::Closings>),
 }
 
 impl Screen {
-    async fn open(db: &bilibi_database::Db, operation: &str, ctx: &Ctx<'_>) -> Result<Self> {
+    async fn open(
+        db: &bilibi_database::Db,
+        operation: &str,
+        ctx: &Ctx<'_>,
+        query: &std::collections::HashMap<String, String>,
+    ) -> Result<Self> {
         Ok(match operation {
             "units" => Self::Units(units::Units::open(db, ctx).await?),
             "material_types" => {
@@ -375,6 +390,10 @@ impl Screen {
             "item_settings" => {
                 Self::ItemSettings(item_settings::ItemSettings::open(db, ctx).await?)
             }
+            "valuation" => {
+                Self::Valuation(Box::new(valuation::Valuation::open(db, ctx, query).await?))
+            }
+            "closings" => Self::Closings(Box::new(closings::Closings::open(db, ctx, query).await?)),
             _ => return Err(Error::NotFound),
         })
     }
@@ -386,6 +405,21 @@ impl Screen {
             Self::Materials(page) => page.load(db, ctx).await,
             Self::Conversions(page) => page.refresh(db, ctx).await,
             Self::ItemSettings(page) => page.load(db, ctx).await,
+            Self::Valuation(page) => page.load(db, ctx).await,
+            Self::Closings(page) => page.load(db, ctx).await,
+        }
+    }
+
+    async fn params(
+        &mut self,
+        db: &bilibi_database::Db,
+        ctx: &Ctx<'_>,
+        query: &std::collections::HashMap<String, String>,
+    ) -> Result<()> {
+        match self {
+            Self::Valuation(page) => page.apply_params(db, ctx, query).await,
+            Self::Closings(page) => page.apply_params(db, ctx, query).await,
+            _ => Ok(()),
         }
     }
 
@@ -393,6 +427,7 @@ impl Screen {
         &mut self,
         db: &mut bilibi_database::Db,
         ctx: &Ctx<'_>,
+        credential: &str,
         value: &Value,
     ) -> Result<()> {
         match self {
@@ -401,16 +436,28 @@ impl Screen {
             Self::Materials(page) => page.event(db, ctx, value).await,
             Self::Conversions(page) => page.event(db, ctx, value).await,
             Self::ItemSettings(page) => page.event(db, ctx, value).await,
+            Self::Valuation(page) => page.event(db, ctx, credential, value).await,
+            Self::Closings(page) => page.event(db, ctx, credential, value).await,
         }
     }
 
-    async fn render(&self, db: &bilibi_database::Db, ctx: &Ctx<'_>) -> Result<String> {
+    async fn render(&mut self, db: &bilibi_database::Db, ctx: &Ctx<'_>) -> Result<String> {
         match self {
             Self::Units(page) => page.render(db, ctx).await,
             Self::MaterialTypes(page) => page.render(db, ctx).await,
             Self::Materials(page) => page.render(db, ctx).await,
             Self::Conversions(page) => page.render(db, ctx).await,
             Self::ItemSettings(page) => page.render(db, ctx).await,
+            Self::Valuation(page) => page.render(db, ctx).await,
+            Self::Closings(page) => page.render(db, ctx).await,
+        }
+    }
+
+    fn query(&self) -> std::collections::HashMap<String, String> {
+        match self {
+            Self::Valuation(page) => page.query(),
+            Self::Closings(page) => page.query(),
+            _ => std::collections::HashMap::new(),
         }
     }
 }
@@ -426,11 +473,17 @@ impl LiveState<Scope, Error> for Mounted {
             let ctx = Ctx::new(&self.pages, request.scope);
             match request.input {
                 LiveInput::Refresh => self.screen.refresh(request.db, &ctx).await?,
-                LiveInput::Params(_) => {}
-                LiveInput::Event(value) => self.screen.event(request.db, &ctx, value).await?,
+                LiveInput::Params(query) => self.screen.params(request.db, &ctx, query).await?,
+                LiveInput::Event(value) => {
+                    self.screen
+                        .event(request.db, &ctx, request.credential, value)
+                        .await?
+                }
             }
+            let html = self.screen.render(request.db, &ctx).await?;
             Ok(LiveBody {
-                html: self.screen.render(request.db, &ctx).await?,
+                html,
+                query: self.screen.query(),
                 ..LiveBody::default()
             })
         })
@@ -445,6 +498,16 @@ impl Page<Scope, Error> for Pages {
             "materials" => "Materials",
             "conversions" => "Conversions",
             "item_settings" => "Item settings",
+            "valuation" => "Inventory valuation",
+            "closings" => "Period closings",
+            _ => return None,
+        })
+    }
+
+    fn description(&self, operation: &str) -> Option<&'static str> {
+        Some(match operation {
+            "valuation" => valuation::DESCRIPTION,
+            "closings" => closings::DESCRIPTION,
             _ => return None,
         })
     }
@@ -453,7 +516,8 @@ impl Page<Scope, Error> for Pages {
         Box::pin(async move {
             let scope = request.scope.ok_or(Error::Unauthorized)?;
             let ctx = Ctx::new(self, scope);
-            let screen = Screen::open(request.db, request.operation, &ctx).await?;
+            let mut screen =
+                Screen::open(request.db, request.operation, &ctx, request.query).await?;
             Ok(PageBody {
                 html: screen.render(request.db, &ctx).await?,
                 live: true,
@@ -466,7 +530,7 @@ impl Page<Scope, Error> for Pages {
         Box::pin(async move {
             let scope = request.scope.ok_or(Error::Unauthorized)?;
             let ctx = Ctx::new(self, scope);
-            let screen = Screen::open(request.db, request.operation, &ctx).await?;
+            let screen = Screen::open(request.db, request.operation, &ctx, request.query).await?;
             let state: Box<dyn LiveState<Scope, Error>> = Box::new(Mounted {
                 pages: self.clone(),
                 screen,

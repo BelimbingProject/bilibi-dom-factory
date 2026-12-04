@@ -36,6 +36,9 @@ pub struct Entry {
     pub evidence: Option<String>,
     pub output_role: Option<String>,
     pub reconciliation_basis: Option<String>,
+    pub unit_cost: Option<String>,
+    pub extended_cost: Option<String>,
+    pub currency_code: Option<String>,
 }
 
 #[derive(Clone, Debug)]
@@ -92,7 +95,7 @@ pub(crate) async fn read(
     id: i64,
 ) -> Result<MaterialTransaction, Error> {
     let row = client.query_opt("SELECT * FROM factory_inventory_transactions WHERE tenant_id=$1 AND company_id=$2 AND id=$3", &[&tenant,&company,&id]).await?.ok_or(Error::TransactionNotFound)?;
-    let entries = client.query("SELECT to_jsonb(e) || jsonb_build_object('native_quantity',e.native_quantity::text,'recorded_quantity',e.recorded_quantity::text,'item_id',m.item_id,'conversion_version',c.version) AS entry FROM factory_inventory_transaction_entries e LEFT JOIN factory_inventory_materials m ON m.company_id=e.company_id AND m.id=e.material_id LEFT JOIN factory_inventory_unit_conversions c ON c.company_id=e.company_id AND c.id=e.conversion_id WHERE e.tenant_id=$1 AND e.company_id=$2 AND e.transaction_id=$3 ORDER BY e.id", &[&tenant,&company,&id]).await?.iter().map(|r| serde_json::from_value(r.get("entry")).map_err(|_| bilibi_database::Error::Invalid.into())).collect::<Result<Vec<Entry>,Error>>()?;
+    let entries = client.query("SELECT to_jsonb(e) || jsonb_build_object('native_quantity',e.native_quantity::text,'recorded_quantity',e.recorded_quantity::text,'item_id',m.item_id,'conversion_version',c.version,'unit_cost',CASE WHEN e.role='stock' THEN (SELECT (CASE WHEN e.native_quantity<>0 THEN round(abs(COALESCE(sum(ce.extended_cost),0)/e.native_quantity),12) ELSE COALESCE(max(ce.unit_cost),0) END)::numeric(36,12)::text FROM factory_inventory_cost_entries ce WHERE ce.company_id=e.company_id AND ce.transaction_entry_id=e.id) END,'extended_cost',CASE WHEN e.role='stock' THEN (SELECT COALESCE(sum(ce.extended_cost),0)::numeric(48,12)::text FROM factory_inventory_cost_entries ce WHERE ce.company_id=e.company_id AND ce.transaction_entry_id=e.id) END,'currency_code',CASE WHEN e.role='stock' THEN (SELECT max(ce.currency_code) FROM factory_inventory_cost_entries ce WHERE ce.company_id=e.company_id AND ce.transaction_entry_id=e.id) END) AS entry FROM factory_inventory_transaction_entries e LEFT JOIN factory_inventory_materials m ON m.company_id=e.company_id AND m.id=e.material_id LEFT JOIN factory_inventory_unit_conversions c ON c.company_id=e.company_id AND c.id=e.conversion_id WHERE e.tenant_id=$1 AND e.company_id=$2 AND e.transaction_id=$3 ORDER BY e.id", &[&tenant,&company,&id]).await?.iter().map(|r| serde_json::from_value(r.get("entry")).map_err(|_| bilibi_database::Error::Invalid.into())).collect::<Result<Vec<Entry>,Error>>()?;
     let mut context = BTreeMap::new();
     for (key, column) in [
         ("operation_execution", "operation_execution_ref"),
@@ -255,6 +258,10 @@ struct Planned {
     identity_id: Option<i64>,
     #[serde(skip)]
     new_identity: Option<NewIdentity>,
+    #[serde(skip)]
+    unit_cost: Option<Decimal>,
+    #[serde(skip)]
+    extended_cost: Option<Decimal>,
     output_role: Option<String>,
     evidence: Option<String>,
     reconciliation_basis: Option<String>,
@@ -287,6 +294,8 @@ impl Planned {
             observation: None,
             identity_id: None,
             new_identity: None,
+            unit_cost: None,
+            extended_cost: None,
             output_role: None,
             evidence: None,
             reconciliation_basis: None,
@@ -301,6 +310,7 @@ fn negate(quantity: &str) -> String {
 
 pub(crate) async fn post(
     tx: &mut MutationTransaction<'_>,
+    settings: &bilibi_settings::Settings,
     scope: &Scope,
     company: i64,
     kind: TransactionKind,
@@ -310,6 +320,12 @@ pub(crate) async fn post(
 ) -> Result<MaterialTransaction, Error> {
     if let Some(import) = import {
         import.authorize_on(tx.sql()).await?;
+        if request
+            .all_lines()
+            .any(|line| line.unit_cost.is_some() || line.extended_cost.is_some())
+        {
+            import.authorize_cost_input_on(tx.sql()).await?;
+        }
         bilibi_company::require_writable(tx.sql(), scope, company, true).await?;
     } else {
         access::writable(tx.sql(), scope, company).await?;
@@ -349,9 +365,23 @@ pub(crate) async fn post(
         if row.get::<_,String>(1) != fingerprint { return Err(Error::RequestIdConflict); }
         return read(tx.sql(),tenant,company,row.get(0)).await;
     }
+    let timezone = crate::settings::valuation_timezone(tx.sql(), settings, scope, company).await?;
+    let eff_row = tx.sql().query_one("WITH eff AS (SELECT LEAST(COALESCE($1::timestamptz, clock_timestamp()), clock_timestamp()) AS ts) SELECT ts, (ts AT TIME ZONE $2)::date::text FROM eff", &[&request.effective_at, &timezone]).await?;
+    let (effective, effective_date): (SystemTime, String) = (eff_row.get(0), eff_row.get(1));
+    crate::posting_cost::ensure_period_open(tx.sql(), tenant, company, &effective_date).await?;
     let mut items: Vec<_> = request.all_lines().map(|l| l.item_id).collect();
     items.sort_unstable();
     items.dedup();
+    let needs_revaluation = crate::revaluation::prepare_posting_locks(
+        tx.sql(),
+        tenant,
+        company,
+        &items,
+        (effective, &timezone),
+        kind,
+        &request,
+    )
+    .await?;
     let mut materials = BTreeMap::new();
     for item in items {
         let material = materials::fetch(tx.sql(), scope, company, item, "FOR UPDATE").await?;
@@ -360,6 +390,8 @@ pub(crate) async fn post(
         }
         materials.insert(item, material);
     }
+    let material_ids: Vec<i64> = materials.values().map(|(id, _)| *id).collect();
+    crate::closing::ensure_materials_current(tx.sql(), tenant, company, &material_ids).await?;
     for line in request.all_lines() {
         for location in [line.location_id, line.from_location_id, line.to_location_id]
             .into_iter()
@@ -373,13 +405,39 @@ pub(crate) async fn post(
         entry.position = position;
     }
     validate_identities(tx, tenant, company, kind, &entries).await?;
-    stock_suffices(tx, tenant, company, &entries).await?;
-    let effective = request.effective_at;
+    stock_suffices(tx, tenant, company, &entries, effective).await?;
+    let stock_plans: Vec<crate::posting_cost::StockEntryPlan<'_>> = entries
+        .iter()
+        .filter(|e| e.stock())
+        .map(|e| crate::posting_cost::StockEntryPlan {
+            position: e.position,
+            material_id: e.material_id.expect("stock material"),
+            location_id: e.location_id.expect("stock location"),
+            native_unit_id: e.native_unit_id,
+            native_quantity: &e.native_quantity,
+            unit_cost: e.unit_cost,
+            extended_cost: e.extended_cost,
+        })
+        .collect();
+    let planned_costs = crate::posting_cost::plan_posting_costs(
+        tx,
+        scope,
+        &crate::posting_cost::PostingCostInput {
+            company,
+            kind,
+            stock_entries: &stock_plans,
+            materials_map: &materials,
+            effective_at: effective,
+            timezone: &timezone,
+            effective_date: &effective_date,
+        },
+    )
+    .await?;
     let module = authority.map(PostingAuthority::module);
     let id = tx.mutate(move |sql| Box::pin(async move {
         let measurement = request.receipt_measurement.as_ref().map(|m| json!(m));
         let context = |key: &str| request.context.get(key);
-        let row = sql.query_one("INSERT INTO factory_inventory_transactions(tenant_id,company_id,kind,request_id,request_fingerprint,actor_type,actor_id,evidence,receipt_measurement,reason,corrects_transaction_id,posting_authority,operation_execution_ref,order_or_batch_ref,work_centre_ref,shipment_ref,destination_ref,effective_at,recorded_at) VALUES($1,$2,$3,$4,$5,'user',$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,COALESCE($17,clock_timestamp()),clock_timestamp()) RETURNING id,to_jsonb(factory_inventory_transactions) AS saved", &[&tenant,&company,&kind.name(),&request.request_id,&fingerprint,&actor,&request.evidence,&measurement,&request.reason,&request.corrects_transaction_id,&module,&context("operation_execution"),&context("order_or_batch"),&context("work_centre"),&context("shipment"),&context("destination"),&effective]).await?;
+        let row = sql.query_one("INSERT INTO factory_inventory_transactions(tenant_id,company_id,kind,request_id,request_fingerprint,actor_type,actor_id,evidence,receipt_measurement,reason,corrects_transaction_id,posting_authority,operation_execution_ref,order_or_batch_ref,work_centre_ref,shipment_ref,destination_ref,effective_at,recorded_at) VALUES($1,$2,$3,$4,$5,'user',$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,clock_timestamp()) RETURNING id,to_jsonb(factory_inventory_transactions) AS saved", &[&tenant,&company,&kind.name(),&request.request_id,&fingerprint,&actor,&request.evidence,&measurement,&request.reason,&request.corrects_transaction_id,&module,&context("operation_execution"),&context("order_or_batch"),&context("work_centre"),&context("shipment"),&context("destination"),&effective]).await?;
         let id: i64 = row.get("id");
         let mut changes = vec![Change { kind:"factory_inventory_transactions".into(),id,old:json!({}),new:row.get("saved") }];
         let mut entry_ids = Vec::with_capacity(entries.len());
@@ -394,6 +452,11 @@ pub(crate) async fn post(
             entry_ids.push(row.get::<_, i64>("id"));
             changes.push(Change {kind:"factory_inventory_transaction_entries".into(),id:row.get("id"),old:json!({}),new:row.get("saved")});
         }
+        let meta = crate::posting_cost::PostingCostWrite {
+            tenant, company, transaction_id: id, actor, timezone: &timezone,
+            needs_revaluation, evidence: &request.evidence, reason: request.reason.as_deref(),
+        };
+        crate::posting_cost::insert_posting_costs(sql, &meta, &entry_ids, &planned_costs, &mut changes).await?;
         for (input, output) in links {
             let row = sql.query_one("INSERT INTO factory_inventory_genealogy_links(tenant_id,company_id,transaction_id,input_entry_id,output_entry_id) VALUES($1,$2,$3,$4,$5) RETURNING id,to_jsonb(factory_inventory_genealogy_links) AS saved", &[&tenant,&company,&id,&entry_ids[input],&entry_ids[output]]).await?;
             changes.push(Change {kind:"factory_inventory_genealogy_links".into(),id:row.get("id"),old:json!({}),new:row.get("saved")});
@@ -508,6 +571,8 @@ async fn stock(
         observation: Some(line.observation),
         identity_id: line.identity_id,
         new_identity: line.identity.clone(),
+        unit_cost: line.unit_cost,
+        extended_cost: line.extended_cost,
         output_role: line.output_role.clone(),
         evidence: line.evidence.clone(),
         reconciliation_basis: None,
@@ -578,6 +643,8 @@ async fn variance(
                 output_role: None,
                 evidence: Some(evidence.to_owned()),
                 reconciliation_basis: Some(basis.to_owned()),
+                unit_cost: None,
+                extended_cost: None,
             }
         })
         .collect())
@@ -634,22 +701,37 @@ async fn validate_identities(
     Ok(())
 }
 
-/// Every position a posting draws down must hold, before the posting, all it
-/// draws there: the location's whole stock, then the cited identity's stock
-/// there, then the unidentified pool for an unidentified draw. The posting's
-/// own additions never cover its draws; the material locks make these reads
-/// current.
+/// Every position a posting draws down must hold, at `effective` and at every
+/// subsequent timestamp, all it draws there: the location's whole stock, then
+/// the cited identity's stock there, then the unidentified pool for an
+/// unidentified draw. The posting's own additions never cover its draws; the
+/// material locks make these reads current.
 async fn stock_suffices(
     tx: &mut MutationTransaction<'_>,
     tenant: i64,
     company: i64,
     entries: &[Planned],
+    effective: SystemTime,
 ) -> Result<(), Error> {
-    let draws = Value::Array(
+    if !entries
+        .iter()
+        .any(|entry| entry.stock() && entry.negative())
+    {
+        return Ok(());
+    }
+    let stock_rows = Value::Array(
         entries
             .iter()
-            .filter(|entry| entry.stock() && entry.negative())
-            .map(|entry| json!(entry))
+            .filter(|entry| entry.stock())
+            .map(|entry| {
+                json!({
+                    "material_id": entry.material_id,
+                    "location_id": entry.location_id,
+                    "identity_id": entry.identity_id,
+                    "native_quantity": entry.native_quantity,
+                    "creates_identity": entry.new_identity.is_some(),
+                })
+            })
             .collect(),
     );
     let checks = [
@@ -668,17 +750,44 @@ async fn stock_suffices(
         (
             "p.material_id,p.location_id",
             "e.material_id=p.material_id AND e.location_id=p.location_id AND e.identity_id IS NULL",
-            "AND p.identity_id IS NULL",
+            "AND p.identity_id IS NULL AND NOT p.creates_identity",
             Error::InsufficientUnidentifiedStock,
         ),
     ];
     for (group, matched, filter, error) in checks {
         let sql = format!(
-            "SELECT NOT EXISTS(SELECT 1 FROM jsonb_to_recordset($3) AS p(material_id bigint,location_id bigint,identity_id bigint,native_quantity numeric) WHERE true {filter} GROUP BY {group} HAVING -sum(p.native_quantity) > (SELECT COALESCE(sum(e.native_quantity),0) FROM factory_inventory_transaction_entries e WHERE e.tenant_id=$1 AND e.company_id=$2 AND e.role='stock' AND {matched}))"
+            "WITH pos AS (
+               SELECT {group}, sum(CASE WHEN p.native_quantity<0 THEN p.native_quantity ELSE 0 END) AS draw_delta, sum(p.native_quantity) AS net_delta
+               FROM jsonb_to_recordset($3) AS p(material_id bigint,location_id bigint,identity_id bigint,native_quantity numeric,creates_identity boolean)
+               WHERE true {filter} GROUP BY {group}
+               HAVING sum(CASE WHEN p.native_quantity<0 THEN p.native_quantity ELSE 0 END)<0
+             )
+             SELECT NOT EXISTS (
+               SELECT 1 FROM pos p CROSS JOIN LATERAL (
+                 WITH base AS (
+                   SELECT COALESCE(sum(e.native_quantity),0) AS qty
+                   FROM factory_inventory_transaction_entries e JOIN factory_inventory_transactions t ON t.company_id=e.company_id AND t.id=e.transaction_id
+                   WHERE e.tenant_id=$1 AND e.company_id=$2 AND e.role='stock' AND {matched} AND t.effective_at<=$4
+                 ), later_tx AS (
+                   SELECT t.effective_at, t.id AS tx_id,
+                          sum(CASE WHEN e.native_quantity<0 THEN e.native_quantity ELSE 0 END) AS tx_draw,
+                          sum(e.native_quantity) AS tx_net
+                   FROM factory_inventory_transaction_entries e JOIN factory_inventory_transactions t ON t.company_id=e.company_id AND t.id=e.transaction_id
+                   WHERE e.tenant_id=$1 AND e.company_id=$2 AND e.role='stock' AND {matched} AND t.effective_at>$4
+                   GROUP BY t.effective_at, t.id
+                 ), running AS (
+                   SELECT (SELECT qty FROM base)+p.draw_delta AS bal
+                   UNION ALL
+                   SELECT (SELECT qty FROM base)+p.net_delta+COALESCE(sum(tx_net) OVER (ORDER BY effective_at,tx_id ROWS BETWEEN UNBOUNDED PRECEDING AND 1 PRECEDING),0)+tx_draw AS bal
+                   FROM later_tx
+                 )
+                 SELECT 1 FROM running WHERE bal<0 LIMIT 1
+               ) bad
+             )"
         );
         let sufficient: bool = tx
             .sql()
-            .query_one(&sql, &[&tenant, &company, &draws])
+            .query_one(&sql, &[&tenant, &company, &stock_rows, &effective])
             .await?
             .get(0);
         if !sufficient {

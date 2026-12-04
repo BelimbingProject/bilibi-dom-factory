@@ -96,9 +96,20 @@ impl ProductionExecution {
             if reason["active"]!=true && previous_reason!=row["reason_id"].as_i64(){return Err(Error::Capture("Wastage reason inactive"));}
             if correction.is_none() || attrs.get("note").is_some(){row["note"]=capture::text(attrs,"note",false,"Invalid note")?;}
             let delta=if correction.is_some(){decimal(&row["quantity"],"Invalid quantity")?-quantity}else{quantity};
+            let extended_cost = if correction.is_some() && !delta.is_zero() {
+                attrs.get("extended_cost").filter(|v| !v.is_null() && v.as_str() != Some(""))
+                    .map(|v| serde_json::from_value::<Decimal>(v.clone())
+                        .map(|cost| cost.normalize()).map_err(|_| Error::Capture("Invalid correction cost")))
+                    .transpose()?
+            } else {
+                None
+            };
             row["quantity"]=json!(quantity.to_string());row["request_id"]=json!(request);
             row["correction_reason"]=if correction.is_some(){capture::text(attrs,"correction_reason",true,"Correction reason required")?}else{Value::Null};
             let mut command=capture::intent(&row,&["request_id","order_id","execution_id","reason_id","item_id","location_id","identity_id","quantity","unit_id","observation","note","correction_reason"])?;
+            if let Some(cost) = extended_cost {
+                command["extended_cost"] = json!(cost.to_string());
+            }
             command["corrects_id"]=json!(correction);
             command["occurred_at"]=if correction.is_none() && attrs["occurred_at"].is_null(){Value::Null}else{row["occurred_at"].clone()};
             let fp=capture::fingerprint(tx.sql(),if correction.is_some(){"wastage_correction"}else{"wastage"},target,&command).await?;
@@ -114,7 +125,7 @@ impl ProductionExecution {
                 let evidence=format!("Wastage {}: {}{}",reason["code"].as_str().unwrap(),reason["label"].as_str().unwrap(),row["note"].as_str().map(|n|format!(" — {n}")).unwrap_or_default());
                 let at=row["occurred_at"].as_str().unwrap();
                 let effective_at=tx.sql().query_one("SELECT $1::text::timestamptz",&[&at]).await?.get(0);
-                let posting=PostingRequest{request_id:format!("pe-wastage:{request}"),evidence,effective_at:Some(effective_at),context,lines:vec![StockLine{item_id:capture::id(&row,"item_id")?,location_id:Some(capture::id(&row,"location_id")?),quantity:delta,unit_id:Some(capture::id(&row,"unit_id")?),identity_id:row["identity_id"].as_i64(),observation,..Default::default()}],reason:row["correction_reason"].as_str().map(str::to_owned),corrects_transaction_id:if correction.is_some(){Some(capture::id(&root,"inventory_transaction_id")?)}else{None},..Default::default()};
+                let posting=PostingRequest{request_id:format!("pe-wastage:{request}"),evidence,effective_at:Some(effective_at),context,lines:vec![StockLine{item_id:capture::id(&row,"item_id")?,location_id:Some(capture::id(&row,"location_id")?),quantity:delta,unit_id:Some(capture::id(&row,"unit_id")?),identity_id:row["identity_id"].as_i64(),observation,extended_cost,..Default::default()}],reason:row["correction_reason"].as_str().map(str::to_owned),corrects_transaction_id:if correction.is_some(){Some(capture::id(&root,"inventory_transaction_id")?)}else{None},..Default::default()};
                 let saved=if correction.is_some(){self.completer.inventory.record_production_correction_on(&mut tx,scope,company,&posting,&AUTHORITY).await?}else{self.completer.inventory.record_production_consumption_on(&mut tx,scope,company,&posting,&AUTHORITY).await?};
                 Some(saved.id)
             };

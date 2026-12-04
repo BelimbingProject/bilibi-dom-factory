@@ -307,6 +307,18 @@ impl ExecutionDraft {
                 "Output role (optional)",
                 &line.output_role,
             );
+            let unit_cost = grid_field(
+                format!("{dom}-unit-cost"),
+                "eout[unit_cost]".into(),
+                "Cost per native unit (optional)",
+                &line.unit_cost,
+            );
+            let extended_cost = grid_field(
+                format!("{dom}-extended-cost"),
+                "eout[extended_cost]".into(),
+                "Total cost (optional)",
+                &line.extended_cost,
+            );
             let ident_kind = grid_field(
                 format!("{dom}-ident-kind"),
                 "eout[new_identity_kind]".into(),
@@ -334,6 +346,9 @@ impl ExecutionDraft {
             })?);
             body.push(&s::render(Grid2 {
                 parts: vec![s::render(ident_kind)?, s::render(ident_code)?],
+            })?);
+            body.push(&s::render(Grid2 {
+                parts: vec![s::render(unit_cost)?, s::render(extended_cost)?],
             })?);
             let form_html = s::render(Form {
                 id: &format!("{dom}-form"),

@@ -749,6 +749,7 @@ async fn main() -> Result<(), Error> {
                         "correct-run",
                         vec![StockLine {
                             identity_id: Some(offcut_1),
+                            extended_cost: Some(Decimal::ZERO),
                             ..line(offcut, floor, "1")
                         }],
                     )
@@ -769,6 +770,7 @@ async fn main() -> Result<(), Error> {
                     "correct-run",
                     vec![StockLine {
                         identity_id: Some(offcut_1),
+                        extended_cost: Some(Decimal::ZERO),
                         ..line(offcut, floor, "1")
                     }],
                 )
@@ -788,6 +790,7 @@ async fn main() -> Result<(), Error> {
                     "correct-correction",
                     vec![StockLine {
                         identity_id: Some(offcut_1),
+                        extended_cost: Some(Decimal::ZERO),
                         ..line(offcut, floor, "-0.5")
                     }],
                 )

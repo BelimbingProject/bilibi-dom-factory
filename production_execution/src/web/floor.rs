@@ -520,7 +520,7 @@ impl Floor {
                     self.error = Some("Wastage record not found.".into());
                     return Ok(());
                 };
-                let attrs = json!({"request_id":s::get(d,"request_id"),"quantity":s::get(d,"quantity"),"reason_id":bilibi_ui::params::positive_id(Some(s::get(d,"reason_id"))),"note":s::get(d,"note"),"correction_reason":s::get(d,"correction_reason")});
+                let attrs = json!({"request_id":s::get(d,"request_id"),"quantity":s::get(d,"quantity"),"extended_cost":s::get(d,"extended_cost"),"reason_id":bilibi_ui::params::positive_id(Some(s::get(d,"reason_id"))),"note":s::get(d,"note"),"correction_reason":s::get(d,"correction_reason")});
                 (
                     pe.correct_wastage(db, scope, company, id, &attrs).await,
                     "Wastage corrected.",

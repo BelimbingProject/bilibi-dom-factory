@@ -326,6 +326,15 @@ impl Floor {
                     ),
                     "decimal",
                 ),
+                numeric(
+                    s::field(
+                        "correction",
+                        "extended_cost",
+                        "Total cost if quantity changes",
+                        d,
+                    ),
+                    "decimal",
+                ),
                 s::select(
                     "correction",
                     "reason_id",

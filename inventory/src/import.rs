@@ -1,12 +1,47 @@
 //! Import validation and postings through a module's private registered
 //! authority; ordinary Inventory APIs retain their own capabilities.
 use crate::{
-    balance, conversions, genealogy, ledger, materials, units, Balance, Conversion, Error,
+    access, balance, conversions, genealogy, ledger, materials, units, Balance, Conversion, Error,
     Identity, Inventory, Material, MaterialTransaction, PostingAuthority, PostingRequest,
     ProductionImport, Trace, TransactionKind, Unit,
 };
 use bilibi_database::MutationTransaction;
 use bilibi_tenancy::Scope;
+
+impl ProductionImport<'_> {
+    /// Check Inventory permission to supply explicit costs on an import.
+    pub async fn authorize_cost_input_on(
+        &self,
+        client: &(impl tokio_postgres::GenericClient + Sync),
+    ) -> Result<(), Error> {
+        access::readable_for(
+            client,
+            self.scope(),
+            self.company(),
+            crate::contributions::CONFIGURATION_MANAGE,
+        )
+        .await
+    }
+
+    async fn apply_cost_visibility_on(
+        &self,
+        client: &(impl tokio_postgres::GenericClient + Sync),
+        transactions: &mut [MaterialTransaction],
+    ) -> Result<(), Error> {
+        match access::readable(client, self.scope(), self.company()).await {
+            Ok(()) => Ok(()),
+            Err(Error::Access(bilibi_database::Error::Forbidden)) => {
+                for entry in transactions.iter_mut().flat_map(|tx| &mut tx.entries) {
+                    entry.unit_cost = None;
+                    entry.extended_cost = None;
+                    entry.currency_code = None;
+                }
+                Ok(())
+            }
+            Err(error) => Err(error),
+        }
+    }
+}
 
 impl Inventory {
     /// Bind an import path to its scope, company and registered authority.
@@ -53,7 +88,12 @@ impl Inventory {
         id: i64,
     ) -> Result<MaterialTransaction, Error> {
         import.authorize_on(client).await?;
-        ledger::read(client, import.scope().tenant(), import.company(), id).await
+        let mut transaction =
+            ledger::read(client, import.scope().tenant(), import.company(), id).await?;
+        import
+            .apply_cost_visibility_on(client, std::slice::from_mut(&mut transaction))
+            .await?;
+        Ok(transaction)
     }
 
     /// Material lookup needed to prepare an import, without configuration view.
@@ -100,14 +140,18 @@ impl Inventory {
         identity: i64,
     ) -> Result<Trace, Error> {
         import.authorize_on(client).await?;
-        genealogy::trace_authorized(
+        let mut trace = genealogy::trace_authorized(
             client,
             import.scope(),
             import.company(),
             identity,
             genealogy::Direction::Backward,
         )
-        .await
+        .await?;
+        import
+            .apply_cost_visibility_on(client, &mut trace.receipts)
+            .await?;
+        Ok(trace)
     }
 
     /// Correction evidence used by imported run yield, including corrections
@@ -119,7 +163,13 @@ impl Inventory {
         transaction: i64,
     ) -> Result<Vec<MaterialTransaction>, Error> {
         import.authorize_on(client).await?;
-        ledger::corrections_authorized(client, import.scope(), import.company(), transaction).await
+        let mut corrections =
+            ledger::corrections_authorized(client, import.scope(), import.company(), transaction)
+                .await?;
+        import
+            .apply_cost_visibility_on(client, &mut corrections)
+            .await?;
+        Ok(corrections)
     }
 
     /// Recorded balance and conversion evidence used by imported run yield.
@@ -173,8 +223,9 @@ impl Inventory {
             }
             (true, true) => return Err(bilibi_database::Error::Invalid.into()),
         };
-        ledger::post(
+        let mut transaction = ledger::post(
             tx,
+            &self.settings,
             import.scope(),
             import.company(),
             kind,
@@ -182,6 +233,10 @@ impl Inventory {
             Some(import.authority),
             Some(import),
         )
-        .await
+        .await?;
+        import
+            .apply_cost_visibility_on(tx.sql(), std::slice::from_mut(&mut transaction))
+            .await?;
+        Ok(transaction)
     }
 }

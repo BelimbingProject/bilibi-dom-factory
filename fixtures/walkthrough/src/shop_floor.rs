@@ -319,7 +319,7 @@ async fn main() -> Result<(), Error> {
                 &manager,
                 1,
                 id(&previous),
-                &json!({"request_id":request,"quantity":quantity,"correction_reason":"reweighed"}),
+                &json!({"request_id":request,"quantity":quantity,"extended_cost":posted.then_some("0"),"correction_reason":"reweighed"}),
             )
             .await?;
         verify(

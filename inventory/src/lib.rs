@@ -25,8 +25,11 @@ use std::sync::Arc;
 
 mod access;
 mod agent_operations;
+mod agent_valuation;
 mod authority;
 mod balance;
+mod closing;
+mod closing_read;
 mod contributions;
 mod conversions;
 mod error;
@@ -38,9 +41,13 @@ mod ledger_request;
 mod locations;
 mod material_types;
 mod materials;
+mod posting_cost;
 mod property;
+mod revaluation;
 mod settings;
 mod units;
+mod valuation;
+mod valuation_model;
 mod web;
 
 pub use authority::{PostingAuthority, ProductionImport, POSTING_AUTHORITIES};
@@ -63,6 +70,7 @@ pub use rust_decimal::Decimal;
 pub use serde_json::{Map, Value};
 pub use settings::ItemSettings;
 pub use units::{NewUnit, Unit};
+pub use valuation_model::*;
 
 /// The service ID of [`Inventory`].
 pub const SERVICE: &str = "factory/inventory.inventory";
@@ -146,7 +154,18 @@ impl Inventory {
             .mutations
             .begin(client, scope.mutation_context(action))
             .await?;
-        match ledger::post(&mut tx, scope, company_id, kind, request, authority, None).await {
+        match ledger::post(
+            &mut tx,
+            &self.settings,
+            scope,
+            company_id,
+            kind,
+            request,
+            authority,
+            None,
+        )
+        .await
+        {
             Ok(saved) => {
                 tx.commit().await?;
                 Ok(saved)
@@ -173,7 +192,17 @@ impl Inventory {
         authority: &'static PostingAuthority,
     ) -> Result<MaterialTransaction> {
         let authority = self.registered(authority)?;
-        ledger::post(tx, scope, company_id, kind, request, authority, None).await
+        ledger::post(
+            tx,
+            &self.settings,
+            scope,
+            company_id,
+            kind,
+            request,
+            authority,
+            None,
+        )
+        .await
     }
 
     /// [`Inventory::record_production_consumption`] on the caller's transaction.
@@ -771,46 +800,6 @@ impl Inventory {
         units::get(client, scope, company_id, id).await
     }
 
-    /// The company's item settings: its own overrides, else its tenant's.
-    pub async fn item_settings(
-        &self,
-        db: &Db,
-        scope: &Scope,
-        company_id: i64,
-    ) -> Result<ItemSettings> {
-        connection!(db, client);
-        settings::read(client, &self.settings, scope, company_id).await
-    }
-
-    /// The company's own overrides; a field the company inherits is `None`.
-    pub async fn item_setting_overrides(
-        &self,
-        db: &Db,
-        scope: &Scope,
-        company_id: i64,
-    ) -> Result<ItemSettings> {
-        connection!(db, client);
-        settings::overrides(client, &self.settings, scope, company_id).await
-    }
-
-    /// Configures the company's item statuses and default currency as one
-    /// write. `None` removes an override.
-    pub async fn configure_item_settings(
-        &self,
-        db: &mut Db,
-        scope: &Scope,
-        company_id: i64,
-        new: &ItemSettings,
-    ) -> Result<ItemSettings> {
-        audited!(
-            self,
-            db,
-            scope,
-            "factory.inventory.configure_item_settings",
-            |tx| { settings::configure(&mut tx, &self.settings, scope, company_id, new).await }
-        )
-    }
-
     /// The company's units ordered by code, at most `limit` (default 100,
     /// maximum 500).
     pub async fn list_units(
@@ -1247,8 +1236,9 @@ inventory::submit! {
         id: "factory/inventory",
         layer: Layer::Domains,
         dependencies: &[
-            "base/agent_api", "base/authz", "base/database", "base/menu", "base/module_registry", "base/party_ids",
-            "base/settings", "base/tenancy", "base/ui", "core/company",
+            "base/agent_api", "base/authz", "base/database", "base/datetime", "base/locale",
+            "base/menu", "base/module_registry", "base/party_ids", "base/settings",
+            "base/tenancy", "base/ui", "core/company",
         ],
         migrations: &[
             (
@@ -1266,6 +1256,10 @@ inventory::submit! {
             (
                 "factory-inventory-004-genealogy",
                 include_str!("../migrations/004-genealogy.sql"),
+            ),
+            (
+                "factory-inventory-005-valuation",
+                include_str!("../migrations/005-valuation.sql"),
             ),
         ],
         services: &[Service {
@@ -1289,6 +1283,9 @@ inventory::submit! {
                 Ok(Arc::new(bilibi_ui::page::PageService::<Scope, bilibi_database::Error>(
                     Arc::new(web::Pages {
                         inventory: services.get(SERVICE)?,
+                        contracts: services.get(bilibi_agent_api::page::SERVICE)?,
+                        display: services.get("base/datetime.display")?,
+                        locales: services.get("base/locale.locales")?,
                     }),
                 )))
             },

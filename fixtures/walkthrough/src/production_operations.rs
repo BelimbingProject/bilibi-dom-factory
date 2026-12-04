@@ -780,6 +780,7 @@ async fn main() -> Result<(), Error> {
                     item_id: items[0],
                     location_id: Some(location),
                     quantity: "30".parse()?,
+                    extended_cost: Some("0".parse()?),
                     identity_id: Some(identity),
                     ..Default::default()
                 }],
