@@ -621,7 +621,7 @@ async fn main() -> Result<(), Error> {
         retried.id == first.id
             && count("factory_operation_executions").await? == 1
             && inventory
-                .list_transactions(db, &manager, 1, Some(product_item), None)
+                .list_transactions(db, &manager, 1, Some(product_item), None, None)
                 .await?
                 .len()
                 == 1,

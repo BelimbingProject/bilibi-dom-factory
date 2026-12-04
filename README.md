@@ -72,8 +72,10 @@ nothing for Factory).
 XI2's walkthrough includes concurrent withdrawals and retries, conversion
 version preservation, weighed receipts, signed corrections, stock retirement,
 permission and company isolation, and PostgreSQL's append-only and deferred
-balance refusals. These facade-only operations have no pages in the reference;
-run the walkthrough to exercise them rather than following the XI4 menu links.
+balance refusals. Receipts, transfers, issues, counts and lot status also have
+pages at Production → Stock and Production → Lots; run
+`BILIBI_FACTORY_FIXTURE=disposable cargo run --bin stock-pages` on a freshly
+migrated disposable database to drive those pages through the same contracts.
 
 For XI3, use a separate freshly migrated disposable database and run
 `BILIBI_FACTORY_FIXTURE=disposable cargo run --bin genealogy`. It registers a

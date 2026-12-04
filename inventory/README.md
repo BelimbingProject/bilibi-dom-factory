@@ -39,9 +39,9 @@ and a company ID; the company must be live and inside the scope's tenant.
 | `list_conversions`, `get_conversion` | `…configuration.view` | every version by unit code then version; the current one, or a named version |
 | `record_receipt`, `record_transfer`, `record_consumption`, `record_correction` | `…configuration.manage` | append-only, audited, idempotent postings; actors come from `Scope` |
 | `record_output`, `record_transform`, `record_production_consumption`, `record_production_correction` | `…configuration.manage` and a registered `PostingAuthority` | the four production postings (see "Posting authority") |
-| `get_transaction`, `list_transactions`, `get_stock_position` | `…configuration.view` | transaction entries and current stock; lists newest ID first, optionally by item, default 100 / maximum 500 |
+| `get_transaction`, `list_transactions`, `get_stock_position` | `…configuration.view` | transaction entries and current stock; lists newest ID first, optionally by item and movement kind (`count` is a counted correction), default 100 / maximum 500 |
 | `list_corrections`, `get_transaction_balance` | `…configuration.view` | corrections of a transaction (and of those), and its balance net of them |
-| `get_identity`, `get_identity_positions`, `trace_backward`, `trace_forward`, `list_identity_draws` | `…configuration.view` | lot and unit genealogy |
+| `get_identity`, `get_identity_positions`, `trace_backward`, `trace_forward`, `list_identity_draws`, `list_identities` | `…configuration.view` | lot and unit genealogy; the list carries on-hand quantity and `available` or `depleted` from stock positions |
 | `list_material_valuations`, `get_material_valuation`, `list_cost_entries` | `…configuration.view` | company-wide Weighted Average Date (WACD) stock valuation, per-location breakdown and append-only cost ledger entries (also `_on` connection variants) |
 | `record_cost_basis` | `…configuration.manage` | append-only inflow cost-basis settlement or revision on a receipt, production output or transform output stock entry (requires `reason` when the month is closed; also `_on` transaction variant) |
 | `preview_period_closing`, `list_period_closings`, `get_period_closing` | `…configuration.view` | deterministic dry-run monthly WACD closing preview and immutable closing runs with material summary lines and posted period adjustments (also `_on` connection variants) |
@@ -57,10 +57,14 @@ taken", "Invalid item statuses", "Material type in use").
 
 ## Agent operations
 
-Locations, receipts, transfers, consumption and corrections have no page in
-the reference, so a fresh install reaches them through Bilibi's agent API
-(`/api/v1`, `/mcp`), contributed from `src/agent_operations.rs` and
-`src/agent_valuation.rs` as `factory.inventory.*` operations. Every input names a `company_id`; quantities
+Stock (`/factory/stock`, one movement list) and Lots (`/factory/lots`) are the
+browser doors for receipts, transfers, issues, counts and lot status. Each
+button calls the same agent contract an agent calls. Production output and
+transforms stay on the shop floor and appear in the stock list. A fresh
+install also reaches the contracts through Bilibi's agent API
+(`/api/v1`, `/mcp`), contributed from `src/agent_operations.rs`,
+`src/agent_identity.rs` and `src/agent_valuation.rs` as `factory.inventory.*`
+operations. Every input names a `company_id`; quantities
 and conversion factors are decimal strings and results carry exact decimal
 strings, never floats. Reads need `factory.inventory.configuration.view`,
 writes `factory.inventory.configuration.manage`; each calls the facade's own
@@ -73,8 +77,8 @@ none.
 | --- | --- | --- |
 | `location.list`, `location.get` | read | the facade's `list_locations`, `get_location` |
 | `stock.position` | read | `get_stock_position`: exact stock of an item at a location |
-| `transaction.list`, `.get`, `.corrections`, `.balance` | read | `list_transactions` (newest first, `item_id`, `limit`), `get_transaction`, `list_corrections`, `get_transaction_balance` |
-| `identity.get`, `.positions`, `.draws`, `.trace` | read | `get_identity`, `get_identity_positions`, `list_identity_draws`, and `trace_backward`/`trace_forward` by `direction` |
+| `transaction.list`, `.get`, `.corrections`, `.balance` | read | `list_transactions` (newest first, `item_id`, optional `kind` including `count`, `limit`), `get_transaction`, `list_corrections`, `get_transaction_balance` |
+| `identity.get`, `.positions`, `.draws`, `.trace`, `.list` | read | `get_identity`, `get_identity_positions`, `list_identity_draws`, `trace_backward`/`trace_forward` by `direction`, and `list_identities` (kind and available or depleted status) |
 | `location.create` | safe write | `create_location` |
 | `receipt.record`, `transfer.record`, `consumption.record`, `correction.record` | safe write | the facade's four ordinary postings, with weighed receipts, lot or unit identities (receipt lines), identity citations, [receipt and correction pricing](#inventory-valuation-and-monthly-closing) |
 | `valuation.list`, `valuation.get`, `valuation.entries` | read | `list_material_valuations`, `get_material_valuation` and `list_cost_entries` |
@@ -216,10 +220,14 @@ individual postings, settlements and adjustments.
   so a later conversion version never restates it. Every sum is computed in
   PostgreSQL and returned as exact decimal text.
 
-These operations have no pages in Bilimbi, and XI2 and XI3 add neither pages
-nor agent operations. The disposable walkthrough drives the facade, concurrent
-posts, retries, permissions, retirement and PostgreSQL refusals, and its
-`genealogy` binary the XI3 behaviour below.
+Bilimbi has no pages for these postings. Stock and Lots are the Bilibi doors:
+`/factory/stock` and `/factory/stock/{id}` for movements, `/factory/lots` and
+`/factory/lots/{id}` for identities. A count is a correction whose observation
+is counted; lot status is available while any position is positive and
+depleted otherwise, with no status column. The disposable walkthrough drives
+the facade, concurrent posts, retries, permissions, retirement and PostgreSQL
+refusals, and its `genealogy` and `stock-pages` binaries the identity and page
+behaviour.
 
 ## Lot and unit identities
 

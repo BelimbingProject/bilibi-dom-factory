@@ -32,8 +32,19 @@ mod closings;
 mod closings_view;
 mod conversions;
 mod item_settings;
+mod lot;
+mod lot_view;
+mod lots;
+mod lots_view;
 mod material_types;
 mod materials;
+mod movement;
+mod movement_view;
+mod posting;
+mod posting_catalog;
+mod posting_view;
+mod stock;
+mod stock_view;
 mod units;
 mod valuation;
 mod valuation_shared;
@@ -417,15 +428,26 @@ enum Screen {
     ItemSettings(item_settings::ItemSettings),
     Valuation(Box<valuation::Valuation>),
     Closings(Box<closings::Closings>),
+    Stock(Box<stock::Stock>),
+    Movement(Box<movement::Movement>),
+    Lots(Box<lots::Lots>),
+    Lot(Box<lot::Lot>),
 }
 
 impl Screen {
     async fn open(
+        pages: &Pages,
         db: &bilibi_database::Db,
         operation: &str,
         ctx: &Ctx<'_>,
+        path: &std::collections::HashMap<String, String>,
         query: &std::collections::HashMap<String, String>,
+        framed: bool,
     ) -> Result<Self> {
+        let record = |name: &str| {
+            bilibi_ui::params::positive_id(path.get(name).map(String::as_str))
+                .ok_or(Error::NotFound)
+        };
         Ok(match operation {
             "units" => Self::Units(units::Units::open(db, ctx).await?),
             "material_types" => {
@@ -440,8 +462,31 @@ impl Screen {
                 Self::Valuation(Box::new(valuation::Valuation::open(db, ctx, query).await?))
             }
             "closings" => Self::Closings(Box::new(closings::Closings::open(db, ctx, query).await?)),
+            "stock" => Self::Stock(Box::new(
+                stock::Stock::open(pages, db, ctx, query, framed).await?,
+            )),
+            "movement" => Self::Movement(Box::new(
+                movement::Movement::open(pages, db, ctx, record("id")?, framed).await?,
+            )),
+            "lots" => Self::Lots(Box::new(lots::Lots::open(db, ctx, query, framed).await?)),
+            "lot" => Self::Lot(Box::new(
+                lot::Lot::open(db, ctx, record("id")?, framed).await?,
+            )),
             _ => return Err(Error::NotFound),
         })
+    }
+
+    fn document_title(&self) -> Option<String> {
+        match self {
+            Self::Movement(page) => Some(
+                page.transaction
+                    .as_ref()
+                    .map(|transaction| format!("Movement #{}", transaction.id))
+                    .unwrap_or_else(|| "Stock movement".into()),
+            ),
+            Self::Lot(page) => Some(page.document_title()),
+            _ => None,
+        }
     }
 
     async fn refresh(&mut self, db: &bilibi_database::Db, ctx: &Ctx<'_>) -> Result<()> {
@@ -453,6 +498,10 @@ impl Screen {
             Self::ItemSettings(page) => page.load(db, ctx).await,
             Self::Valuation(page) => page.load(db, ctx).await,
             Self::Closings(page) => page.load(db, ctx).await,
+            Self::Stock(page) => page.load(db, ctx).await,
+            Self::Movement(page) => page.load(db, ctx).await,
+            Self::Lots(page) => page.load(db, ctx).await,
+            Self::Lot(page) => page.load(db, ctx).await,
         }
     }
 
@@ -465,6 +514,9 @@ impl Screen {
         match self {
             Self::Valuation(page) => page.apply_params(db, ctx, query).await,
             Self::Closings(page) => page.apply_params(db, ctx, query).await,
+            Self::Stock(page) => page.apply_params(db, ctx, query).await,
+            Self::Lots(page) => page.apply_params(db, ctx, query).await,
+            Self::Movement(_) | Self::Lot(_) => Ok(()),
             _ => Ok(()),
         }
     }
@@ -484,6 +536,10 @@ impl Screen {
             Self::ItemSettings(page) => page.event(db, ctx, credential, value).await,
             Self::Valuation(page) => page.event(db, ctx, credential, value).await,
             Self::Closings(page) => page.event(db, ctx, credential, value).await,
+            Self::Stock(page) => page.event(db, ctx, credential, value).await,
+            Self::Movement(page) => page.event(db, ctx, credential, value).await,
+            Self::Lots(page) => page.event(db, ctx, credential, value).await,
+            Self::Lot(page) => page.event(db, ctx, credential, value).await,
         }
     }
 
@@ -496,6 +552,10 @@ impl Screen {
             Self::ItemSettings(page) => page.render(db, ctx).await,
             Self::Valuation(page) => page.render(db, ctx).await,
             Self::Closings(page) => page.render(db, ctx).await,
+            Self::Stock(page) => page.render(db, ctx).await,
+            Self::Movement(page) => page.render(db, ctx).await,
+            Self::Lots(page) => page.render(db, ctx).await,
+            Self::Lot(page) => page.render(db, ctx).await,
         }
     }
 
@@ -503,6 +563,8 @@ impl Screen {
         match self {
             Self::Valuation(page) => page.query(),
             Self::Closings(page) => page.query(),
+            Self::Stock(page) => page.query(),
+            Self::Lots(page) => page.query(),
             _ => std::collections::HashMap::new(),
         }
     }
@@ -546,6 +608,10 @@ impl Page<Scope, Error> for Pages {
             "item_settings" => "Item settings",
             "valuation" => "Inventory valuation",
             "closings" => "Period closings",
+            "stock" => "Stock",
+            "movement" => "Stock movement",
+            "lots" => "Lots",
+            "lot" => "Lot or unit",
             _ => return None,
         })
     }
@@ -554,6 +620,10 @@ impl Page<Scope, Error> for Pages {
         Some(match operation {
             "valuation" => valuation::DESCRIPTION,
             "closings" => closings::DESCRIPTION,
+            "stock" => stock::DESCRIPTION,
+            "movement" => movement::DESCRIPTION,
+            "lots" => lots::DESCRIPTION,
+            "lot" => lot::DESCRIPTION,
             _ => return None,
         })
     }
@@ -562,12 +632,21 @@ impl Page<Scope, Error> for Pages {
         Box::pin(async move {
             let scope = request.scope.ok_or(Error::Unauthorized)?;
             let ctx = Ctx::new(self, scope);
-            let mut screen =
-                Screen::open(request.db, request.operation, &ctx, request.query).await?;
+            let mut screen = Screen::open(
+                self,
+                request.db,
+                request.operation,
+                &ctx,
+                request.path,
+                request.query,
+                request.framed,
+            )
+            .await?;
+            let html = screen.render(request.db, &ctx).await?;
             Ok(PageBody {
-                html: screen.render(request.db, &ctx).await?,
+                html,
                 live: true,
-                title: None,
+                title: screen.document_title(),
             })
         })
     }
@@ -576,7 +655,16 @@ impl Page<Scope, Error> for Pages {
         Box::pin(async move {
             let scope = request.scope.ok_or(Error::Unauthorized)?;
             let ctx = Ctx::new(self, scope);
-            let screen = Screen::open(request.db, request.operation, &ctx, request.query).await?;
+            let screen = Screen::open(
+                self,
+                request.db,
+                request.operation,
+                &ctx,
+                request.path,
+                request.query,
+                request.framed,
+            )
+            .await?;
             let state: Box<dyn LiveState<Scope, Error>> = Box::new(Mounted {
                 pages: self.clone(),
                 screen,

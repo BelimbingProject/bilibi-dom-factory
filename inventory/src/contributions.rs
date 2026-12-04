@@ -78,6 +78,22 @@ bilibi_menu::contribute!(
 );
 bilibi_menu::contribute!(
     "factory/inventory",
+    MenuItem::page("production.stock", "Stock", "/factory/stock")
+        .company_scoped()
+        .under("production")
+        .requires(Requirement::Capability(CONFIGURATION_VIEW))
+        .order(12)
+);
+bilibi_menu::contribute!(
+    "factory/inventory",
+    MenuItem::page("production.lots", "Lots", "/factory/lots")
+        .company_scoped()
+        .under("production")
+        .requires(Requirement::Capability(CONFIGURATION_VIEW))
+        .order(14)
+);
+bilibi_menu::contribute!(
+    "factory/inventory",
     MenuItem::page("production.valuation", "Valuation", "/factory/valuation")
         .company_scoped()
         .under("production")
@@ -162,6 +178,14 @@ page!(
     "/factory/closings",
     "closings"
 );
+page!("factory/inventory.stock", "/factory/stock", "stock");
+page!(
+    "factory/inventory.movement",
+    "/factory/stock/{id}",
+    "movement"
+);
+page!("factory/inventory.lots", "/factory/lots", "lots");
+page!("factory/inventory.lot", "/factory/lots/{id}", "lot");
 
 // Every Inventory page write goes through its shared operation. One event
 // may name create and update: the page picks from the editor it has open.
@@ -181,6 +205,11 @@ inventory::submit! { Contribution::new(bilibi_module_registry::contributions::PA
         ("save_settings", "factory.inventory.item_settings.configure"),
         ("save_cost_basis", crate::agent_valuation::COST_BASIS_CONTRACT),
         ("commit_closing", crate::agent_valuation::CLOSING_RECORD_CONTRACT),
+        ("record_receipt", "factory.inventory.receipt.record"),
+        ("record_transfer", "factory.inventory.transfer.record"),
+        ("record_consumption", "factory.inventory.consumption.record"),
+        ("record_count", "factory.inventory.correction.record"),
+        ("create_location", "factory.inventory.location.create"),
     ],
     pending: bilibi_module_registry::contributions::Pending::None,
 }) }

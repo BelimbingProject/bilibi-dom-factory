@@ -1,0 +1,595 @@
+//! Drives Stock and Lots through the page service: a location, a receipt that
+//! creates a lot, a transfer, an issue, a count, then the issue that depletes
+//! the lot. The same contracts serve the buttons and the agent door.
+use bilibi_agent_api::{page::PageContracts, Registry};
+use bilibi_authz::{
+    grants::Grants, CapabilityDefinition, RoleDefinition, VocabularyContribution, VOCABULARY,
+};
+use bilibi_database::page_write::{self, Event};
+use bilibi_factory_inventory::{Inventory, MaterialTyping, NewItem, NewUnit};
+use bilibi_tenancy::Scope;
+use bilibi_ui::page::{LiveInput, LiveRequest, LiveState, PageRequest, PageService};
+use serde_json::{json, Value};
+use std::collections::HashMap;
+
+bilibi_walkthrough_fixture::walkthrough_vocabulary!();
+bilibi_walkthrough_fixture::walkthrough_module_roles!();
+bilibi_walkthrough_fixture::inventory::submit! { bilibi_walkthrough_fixture::registry::Contribution::new(VOCABULARY,"factory.stock.roles",bilibi_walkthrough_fixture::registry::Provenance {module:"base/authz",source:file!(),line:line!()}, &VocabularyContribution {
+    domains:&[],verbs:&[],capabilities:&[] as &[CapabilityDefinition],system_principals:&[],
+    roles:&[
+        RoleDefinition {code:"manager",name:"manager",description:"Walkthrough fixture role",grant_all:false,capabilities:&["factory.inventory.configuration.view","factory.inventory.configuration.manage","commerce.inventory.item.create","commerce.inventory.item.list","commerce.inventory.item.view"]},
+        RoleDefinition {code:"viewer",name:"viewer",description:"Walkthrough fixture role",grant_all:false,capabilities:&["factory.inventory.configuration.view","commerce.inventory.item.list","commerce.inventory.item.view"]},
+    ],
+}) }
+
+const PAGES: &str = "factory/inventory.pages";
+type Error = Box<dyn std::error::Error>;
+type State = Box<dyn LiveState<Scope, bilibi_database::Error>>;
+
+struct Actor {
+    scope: Scope,
+    token: String,
+}
+
+fn verify(label: &str, yes: bool) -> Result<(), Error> {
+    if !yes {
+        return Err(format!("{label}: unexpected result").into());
+    }
+    println!("{label}: verified");
+    Ok(())
+}
+
+fn has(label: &str, html: &str, needle: &str) -> Result<(), Error> {
+    if !html.contains(needle) {
+        let start = html.find("posting-error-alert").unwrap_or(0);
+        let end = (start + 700).min(html.len());
+        return Err(format!("{label}: missing {needle}\n{}", &html[start..end]).into());
+    }
+    println!("{label}: verified");
+    Ok(())
+}
+
+async fn actor(
+    db: &mut bilibi_database::Db,
+    app: &bilibi_web::App,
+    email: &str,
+) -> Result<Actor, Error> {
+    let login = app
+        .user
+        .login(db, email, bilibi_walkthrough_fixture::PASSWORD)
+        .await?;
+    let token = login.token.clone();
+    Ok(Actor {
+        scope: app.security.guard(db, &token).await?,
+        token,
+    })
+}
+
+async fn mount(
+    db: &mut bilibi_database::Db,
+    page: &PageService<Scope, bilibi_database::Error>,
+    who: &Actor,
+    operation: &'static str,
+    path: HashMap<String, String>,
+) -> Result<State, Error> {
+    Ok(page
+        .0
+        .mount(PageRequest {
+            db,
+            operation,
+            scope: Some(&who.scope),
+            path: &path,
+            query: &HashMap::new(),
+            body: &[],
+            framed: false,
+        })
+        .await?
+        .ok_or("page not live")?)
+}
+
+async fn fire(
+    db: &mut bilibi_database::Db,
+    app: &bilibi_web::App,
+    state: &mut State,
+    who: &Actor,
+    payload: Value,
+) -> Result<String, Error> {
+    let name = payload["type"].as_str().unwrap_or("").to_owned();
+    let contracts = app
+        .services
+        .get::<PageContracts>(bilibi_agent_api::page::SERVICE)?;
+    let event = Event {
+        service: PAGES,
+        permit: contracts.permit(PAGES, &name),
+        name,
+    };
+    let body = page_write::during(event, async {
+        state
+            .update(LiveRequest {
+                db,
+                scope: &who.scope,
+                credential: &who.token,
+                input: LiveInput::Event(&payload),
+            })
+            .await
+    })
+    .await?;
+    Ok(body.html)
+}
+
+fn form(event: &str, name: &str, fields: &[(&str, &str)]) -> Value {
+    let mut payload = json!({"type": event});
+    for (key, value) in fields {
+        payload[format!("{name}[{key}]")] = json!(value);
+    }
+    payload
+}
+
+#[tokio::main]
+async fn main() -> Result<(), Error> {
+    if std::env::var("BILIBI_FACTORY_FIXTURE").as_deref() != Ok("disposable") {
+        return Err("set BILIBI_FACTORY_FIXTURE=disposable".into());
+    }
+    let origin = std::env::var("APP_ORIGIN").unwrap_or_else(|_| "http://localhost:35596".into());
+    let pool = bilibi_database_pool::pool(&std::env::var("DATABASE_URL")?)?;
+    let mut unit = pool.open();
+    let db = &mut unit;
+    bilibi_walkthrough_fixture::install(db).await?;
+    db.get().await?.batch_execute(
+        "INSERT INTO persons(id,tenant_id,name,code,kind,email) VALUES(4,1,'Lee Viewer','factory_viewer','human','lee@example.test') ON CONFLICT DO NOTHING;
+         UPDATE users SET person_id=4 WHERE tenant_id=1 AND id=2 AND person_id IS NULL;
+         INSERT INTO user_desks(tenant_id,person_id,company_id) SELECT 1,person_id,1 FROM users WHERE tenant_id=1 AND id=2 ON CONFLICT DO NOTHING;",
+    ).await?;
+    let app = bilibi_web::App::new(&pool, &origin)?;
+    app.step_up.set_enforced(false);
+    app.services
+        .get::<Grants>("base/authz.grants")?
+        .reconcile(db)
+        .await?;
+    let inventory = app
+        .services
+        .get::<Inventory>(bilibi_factory_inventory::SERVICE)?;
+    let pages = app
+        .services
+        .get::<PageService<Scope, bilibi_database::Error>>(PAGES)?;
+    let registry = app.services.get::<Registry>("base/agent_api.registry")?;
+    let manager = actor(db, &app, "manager@example.test").await?;
+    let viewer = actor(db, &app, "viewer@example.test").await?;
+    let company = manager
+        .scope
+        .current_company()
+        .ok_or("manager company")?
+        .get();
+    let unit_row = inventory
+        .create_unit(
+            db,
+            &manager.scope,
+            company,
+            &NewUnit {
+                code: "kg".into(),
+                name: "Kilogram".into(),
+            },
+        )
+        .await?;
+    let item = inventory
+        .create_item(
+            db,
+            &manager.scope,
+            company,
+            &NewItem {
+                sku: "RM-STOCK".into(),
+                title: "Stocked material".into(),
+                status: Some("active".into()),
+                currency_code: Some("MYR".into()),
+                ..Default::default()
+            },
+        )
+        .await?;
+    inventory
+        .register_material(
+            db,
+            &manager.scope,
+            company,
+            item.id,
+            unit_row.id,
+            &MaterialTyping::default(),
+        )
+        .await?;
+
+    let mut stock = mount(db, &pages, &manager, "stock", HashMap::new()).await?;
+    fire(
+        db,
+        &app,
+        &mut stock,
+        &manager,
+        json!({"type": "open_location"}),
+    )
+    .await?;
+    let created = fire(
+        db,
+        &app,
+        &mut stock,
+        &manager,
+        form(
+            "create_location",
+            "location",
+            &[("code", "BIN-A"), ("name", "Bin A")],
+        ),
+    )
+    .await?;
+    has(
+        "location created from the stock page",
+        &created,
+        "Location added.",
+    )?;
+    fire(
+        db,
+        &app,
+        &mut stock,
+        &manager,
+        json!({"type": "open_location"}),
+    )
+    .await?;
+    fire(
+        db,
+        &app,
+        &mut stock,
+        &manager,
+        form(
+            "create_location",
+            "location",
+            &[("code", "BIN-B"), ("name", "Bin B")],
+        ),
+    )
+    .await?;
+    let locations = inventory
+        .list_locations(db, &manager.scope, company, None)
+        .await?;
+    let bin_a = locations
+        .iter()
+        .find(|row| row.code == "BIN-A")
+        .ok_or("bin A")?
+        .id
+        .to_string();
+    let bin_b = locations
+        .iter()
+        .find(|row| row.code == "BIN-B")
+        .ok_or("bin B")?
+        .id
+        .to_string();
+    let item_id = item.id.to_string();
+
+    fire(
+        db,
+        &app,
+        &mut stock,
+        &manager,
+        json!({"type": "open_receipt"}),
+    )
+    .await?;
+    let received = fire(
+        db,
+        &app,
+        &mut stock,
+        &manager,
+        form(
+            "record_receipt",
+            "posting",
+            &[
+                ("item_id", item_id.as_str()),
+                ("location_id", bin_a.as_str()),
+                ("quantity", "10"),
+                ("evidence", "PO-1"),
+                ("identity_kind", "lot"),
+                ("identity_code", "LOT-A"),
+                ("observation", "measured"),
+                ("unit_cost", "2"),
+            ],
+        ),
+    )
+    .await?;
+    has(
+        "receipt recorded from the stock page",
+        &received,
+        "Receipt recorded.",
+    )?;
+    has("receipt appears on the stock list", &received, "Receipt")?;
+    let identities = inventory
+        .list_identities(
+            db,
+            &manager.scope,
+            company,
+            Some(item.id),
+            Some("lot"),
+            None,
+            None,
+        )
+        .await?;
+    let lot = identities
+        .iter()
+        .find(|row| row.identity.code == "LOT-A")
+        .ok_or("lot")?;
+    verify(
+        "receipt leaves the lot available",
+        lot.status == "available",
+    )?;
+    let lot_id = lot.identity.id;
+    let receipt = inventory
+        .list_transactions(
+            db,
+            &manager.scope,
+            company,
+            Some(item.id),
+            Some("receipt"),
+            None,
+        )
+        .await?
+        .into_iter()
+        .next()
+        .ok_or("receipt transaction")?;
+
+    fire(
+        db,
+        &app,
+        &mut stock,
+        &manager,
+        json!({"type": "open_transfer"}),
+    )
+    .await?;
+    let moved = fire(
+        db,
+        &app,
+        &mut stock,
+        &manager,
+        form(
+            "record_transfer",
+            "posting",
+            &[
+                ("item_id", item_id.as_str()),
+                ("from_location_id", bin_a.as_str()),
+                ("to_location_id", bin_b.as_str()),
+                ("identity_id", &lot_id.to_string()),
+                ("quantity", "10"),
+                ("evidence", "MOVE-1"),
+                ("observation", "declared"),
+            ],
+        ),
+    )
+    .await?;
+    has(
+        "transfer recorded from the stock page",
+        &moved,
+        "Transfer recorded.",
+    )?;
+
+    fire(
+        db,
+        &app,
+        &mut stock,
+        &manager,
+        json!({"type": "open_issue"}),
+    )
+    .await?;
+    let issued = fire(
+        db,
+        &app,
+        &mut stock,
+        &manager,
+        form(
+            "record_consumption",
+            "posting",
+            &[
+                ("item_id", item_id.as_str()),
+                ("location_id", bin_b.as_str()),
+                ("identity_id", &lot_id.to_string()),
+                ("quantity", "4"),
+                ("evidence", "ISSUE-1"),
+                ("observation", "declared"),
+            ],
+        ),
+    )
+    .await?;
+    has(
+        "issue recorded from the stock page",
+        &issued,
+        "Issue recorded.",
+    )?;
+
+    let mut movement = mount(
+        db,
+        &pages,
+        &manager,
+        "movement",
+        HashMap::from([("id".into(), receipt.id.to_string())]),
+    )
+    .await?;
+    fire(
+        db,
+        &app,
+        &mut movement,
+        &manager,
+        json!({"type": "open_count"}),
+    )
+    .await?;
+    let same = fire(
+        db,
+        &app,
+        &mut movement,
+        &manager,
+        form(
+            "record_count",
+            "posting",
+            &[
+                ("item_id", item_id.as_str()),
+                ("location_id", bin_b.as_str()),
+                ("identity_id", &lot_id.to_string()),
+                ("counted_quantity", "6"),
+                ("corrects_transaction_id", &receipt.id.to_string()),
+                ("reason", "Matches the book"),
+                ("evidence", "COUNT-0"),
+            ],
+        ),
+    )
+    .await?;
+    has(
+        "a count that matches the book records nothing",
+        &same,
+        "Nothing to record",
+    )?;
+
+    let counted = fire(
+        db,
+        &app,
+        &mut movement,
+        &manager,
+        form(
+            "record_count",
+            "posting",
+            &[
+                ("item_id", item_id.as_str()),
+                ("location_id", bin_b.as_str()),
+                ("identity_id", &lot_id.to_string()),
+                ("counted_quantity", "5"),
+                ("corrects_transaction_id", &receipt.id.to_string()),
+                ("reason", "One kilogram short"),
+                ("evidence", "COUNT-1"),
+            ],
+        ),
+    )
+    .await?;
+    has(
+        "count recorded from the movement page",
+        &counted,
+        "Count recorded.",
+    )?;
+
+    let mut lots = mount(db, &pages, &manager, "lots", HashMap::new()).await?;
+    let listed = lots
+        .update(LiveRequest {
+            db,
+            scope: &manager.scope,
+            credential: &manager.token,
+            input: LiveInput::Refresh,
+        })
+        .await?;
+    has("lots list shows the available lot", &listed.html, "LOT-A")?;
+    has("lots list shows available", &listed.html, "Available")?;
+
+    let mut lot_page = mount(
+        db,
+        &pages,
+        &manager,
+        "lot",
+        HashMap::from([("id".into(), lot_id.to_string())]),
+    )
+    .await?;
+    let open_lot = lot_page
+        .update(LiveRequest {
+            db,
+            scope: &manager.scope,
+            credential: &manager.token,
+            input: LiveInput::Refresh,
+        })
+        .await?;
+    has("lot page shows available", &open_lot.html, "Available")?;
+    fire(
+        db,
+        &app,
+        &mut lot_page,
+        &manager,
+        json!({"type": "open_issue"}),
+    )
+    .await?;
+    let depleted = fire(
+        db,
+        &app,
+        &mut lot_page,
+        &manager,
+        form(
+            "record_consumption",
+            "posting",
+            &[
+                ("item_id", item_id.as_str()),
+                ("location_id", bin_b.as_str()),
+                ("identity_id", &lot_id.to_string()),
+                ("quantity", "5"),
+                ("evidence", "ISSUE-2"),
+                ("observation", "declared"),
+            ],
+        ),
+    )
+    .await?;
+    has(
+        "issuing the remainder depletes the lot",
+        &depleted,
+        "Depleted",
+    )?;
+    let after = inventory
+        .list_identities(
+            db,
+            &manager.scope,
+            company,
+            Some(item.id),
+            Some("lot"),
+            Some("depleted"),
+            None,
+        )
+        .await?;
+    verify(
+        "identity list status is depleted",
+        after
+            .iter()
+            .any(|row| row.identity.id == lot_id && row.status == "depleted"),
+    )?;
+    let agent = registry
+        .read(
+            db,
+            &manager.scope,
+            "factory.inventory.identity.list",
+            &json!({"company_id": company, "status": "depleted"}),
+        )
+        .await?;
+    verify(
+        "agent identity.list sees the depleted lot",
+        agent["result"].as_array().is_some_and(|rows| {
+            rows.iter()
+                .any(|row| row["code"] == "LOT-A" && row["status"] == "depleted")
+        }),
+    )?;
+
+    let mut viewer_stock = mount(db, &pages, &viewer, "stock", HashMap::new()).await?;
+    let viewer_html = viewer_stock
+        .update(LiveRequest {
+            db,
+            scope: &viewer.scope,
+            credential: &viewer.token,
+            input: LiveInput::Refresh,
+        })
+        .await?
+        .html;
+    verify(
+        "a viewer has no receive button",
+        !viewer_html.contains("open_receipt"),
+    )?;
+    let denied = fire(
+        db,
+        &app,
+        &mut viewer_stock,
+        &viewer,
+        json!({"type": "open_receipt"}),
+    )
+    .await?;
+    has(
+        "a viewer cannot open a receipt",
+        &denied,
+        "do not have permission",
+    )?;
+
+    println!("stock and lot pages: verified");
+    if let Ok(bind) = std::env::var("BIND_ADDR") {
+        let listener = tokio::net::TcpListener::bind(bind).await?;
+        println!("Stock and Lots pages at {origin}");
+        axum::serve(listener, bilibi_web::staff_router(app)).await?;
+    }
+    Ok(())
+}

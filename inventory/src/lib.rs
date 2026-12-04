@@ -24,6 +24,7 @@ use bilibi_tenancy::Scope;
 use std::sync::Arc;
 
 mod access;
+mod agent_identity;
 mod agent_operations;
 mod agent_valuation;
 mod authority;
@@ -38,6 +39,7 @@ mod genealogy;
 mod import;
 mod items;
 mod ledger;
+mod ledger_math;
 mod ledger_request;
 mod locations;
 mod material_types;
@@ -55,7 +57,7 @@ pub use authority::{PostingAuthority, ProductionImport, POSTING_AUTHORITIES};
 pub use balance::{Balance, BalanceConversion, CrossUnitBalance, UnitBalance};
 pub use conversions::Conversion;
 pub use error::{Error, FieldError};
-pub use genealogy::{Identity, IdentityPosition, Trace, TraceLink};
+pub use genealogy::{Identity, IdentityPosition, ListedIdentity, Trace, TraceLink};
 pub use items::{Item, ItemUpdate, NewItem};
 pub use ledger::{Entry, GenealogyLink, MaterialTransaction, StockPosition};
 use ledger_request::TransactionKind;
@@ -705,17 +707,20 @@ impl Inventory {
         ledger::get(client, scope, company_id, transaction_id).await
     }
 
-    /// Most recent IDs first, optionally containing one item (100, at most 500).
+    /// Most recent IDs first, optionally containing one item and one movement
+    /// kind (`count` is a correction posted from a counted quantity). 100 by
+    /// default, 500 at most.
     pub async fn list_transactions(
         &self,
         db: &Db,
         scope: &Scope,
         company_id: i64,
         item_id: Option<i64>,
+        kind: Option<&str>,
         limit: Option<i64>,
     ) -> Result<Vec<MaterialTransaction>> {
         connection!(db, client);
-        self.list_transactions_on(client, scope, company_id, item_id, limit)
+        self.list_transactions_on(client, scope, company_id, item_id, kind, limit)
             .await
     }
 
@@ -725,9 +730,66 @@ impl Inventory {
         scope: &Scope,
         company_id: i64,
         item_id: Option<i64>,
+        kind: Option<&str>,
         limit: Option<i64>,
     ) -> Result<Vec<MaterialTransaction>> {
-        ledger::list(client, scope, company_id, item_id, limit).await
+        ledger::list(client, scope, company_id, item_id, kind, limit).await
+    }
+
+    /// Lots and units ordered by code. Status is available or depleted from
+    /// stock positions, never a stored flag.
+    pub async fn list_identities(
+        &self,
+        db: &Db,
+        scope: &Scope,
+        company_id: i64,
+        item_id: Option<i64>,
+        kind: Option<&str>,
+        status: Option<&str>,
+        limit: Option<i64>,
+    ) -> Result<Vec<ListedIdentity>> {
+        connection!(db, client);
+        self.list_identities_on(client, scope, company_id, item_id, kind, status, limit)
+            .await
+    }
+
+    async fn list_identities_on(
+        &self,
+        client: &tokio_postgres::Client,
+        scope: &Scope,
+        company_id: i64,
+        item_id: Option<i64>,
+        kind: Option<&str>,
+        status: Option<&str>,
+        limit: Option<i64>,
+    ) -> Result<Vec<ListedIdentity>> {
+        genealogy::list_identities(client, scope, company_id, item_id, kind, status, limit).await
+    }
+
+    /// `counted` minus `book` in PostgreSQL. Both are non-negative decimal strings.
+    pub async fn quantity_delta(
+        &self,
+        db: &Db,
+        scope: &Scope,
+        company_id: i64,
+        counted: &str,
+        book: &str,
+    ) -> Result<String> {
+        connection!(db, client);
+        ledger_math::quantity_delta(client, scope, company_id, counted, book).await
+    }
+
+    /// Whether two quantity strings are the same number.
+    pub async fn same_quantity(
+        &self,
+        db: &Db,
+        scope: &Scope,
+        company_id: i64,
+        left: &str,
+        right: &str,
+    ) -> Result<bool> {
+        connection!(db, client);
+        ledger_math::same_quantity(client, scope, company_id, left, right).await
     }
 
     pub async fn get_stock_position(

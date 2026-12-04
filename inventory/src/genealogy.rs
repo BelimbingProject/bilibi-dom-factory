@@ -232,3 +232,71 @@ pub(crate) async fn draws(
     let identity = get(client, scope, company, id).await?;
     ledger::read_selected(client, scope.tenant(), company, "SELECT t.id FROM factory_inventory_transactions t WHERE t.tenant_id=$1 AND t.company_id=$2 AND t.kind IN ('consumption','transform') AND EXISTS(SELECT 1 FROM factory_inventory_transaction_entries e WHERE e.company_id=t.company_id AND e.transaction_id=t.id AND e.role='stock' AND e.identity_id=$3 AND e.native_quantity<0) ORDER BY t.id", &[&identity.id]).await
 }
+
+/// One lot or unit on the lots list. `status` is `available` while any stock
+/// position is positive and `depleted` when the positions sum to zero. A
+/// posting changes it; the identity row does not store a status.
+#[derive(Clone, Debug)]
+pub struct ListedIdentity {
+    pub identity: Identity,
+    pub sku: String,
+    pub on_hand: String,
+    pub unit_code: String,
+    pub status: String,
+}
+
+fn filter<'a>(
+    value: Option<&'a str>,
+    allowed: &[&str],
+    field: &'static str,
+) -> Result<Option<&'a str>, Error> {
+    match value.map(str::trim).filter(|value| !value.is_empty()) {
+        None => Ok(None),
+        Some(value) if allowed.contains(&value) => Ok(Some(value)),
+        Some(_) => Err(Error::Invalid(vec![crate::error::FieldError {
+            field,
+            message: "is not an allowed value".into(),
+        }])),
+    }
+}
+
+/// Lots and units ordered by code. `kind` is `lot` or `unit`. `status` is
+/// `available` or `depleted`.
+pub(crate) async fn list_identities(
+    client: &(impl GenericClient + Sync),
+    scope: &Scope,
+    company: i64,
+    item: Option<i64>,
+    kind: Option<&str>,
+    status: Option<&str>,
+    limit: Option<i64>,
+) -> Result<Vec<ListedIdentity>, Error> {
+    access::readable(client, scope, company).await?;
+    let kind = filter(kind, &["lot", "unit"], "kind")?;
+    let status = filter(status, &["available", "depleted"], "status")?;
+    let limit = crate::limit(limit)?;
+    let rows = client.query("SELECT id, item_id, kind, code, source_transaction_id, dimensions, sku, on_hand, unit_code, status FROM (SELECT i.id, m.item_id, i.kind, i.code, i.source_transaction_id, i.dimensions, it.sku, COALESCE(sum(e.native_quantity) FILTER (WHERE e.role='stock'), 0)::text AS on_hand, u.code AS unit_code, CASE WHEN COALESCE(sum(e.native_quantity) FILTER (WHERE e.role='stock'), 0) > 0 THEN 'available' ELSE 'depleted' END AS status FROM factory_inventory_identities i JOIN factory_inventory_materials m ON m.company_id=i.company_id AND m.id=i.material_id JOIN commerce_inventory_items it ON it.company_id=m.company_id AND it.id=m.item_id JOIN factory_inventory_units u ON u.company_id=m.company_id AND u.id=m.native_unit_id LEFT JOIN factory_inventory_transaction_entries e ON e.tenant_id=i.tenant_id AND e.company_id=i.company_id AND e.identity_id=i.id WHERE i.tenant_id=$1 AND i.company_id=$2 AND ($3::bigint IS NULL OR m.item_id=$3) AND ($4::text IS NULL OR i.kind=$4) GROUP BY i.id, m.item_id, i.kind, i.code, i.source_transaction_id, i.dimensions, it.sku, u.code) listed WHERE ($5::text IS NULL OR status=$5) ORDER BY code, id LIMIT $6", &[&scope.tenant(), &company, &item, &kind, &status, &limit]).await?;
+    rows.iter()
+        .map(|row| {
+            Ok(ListedIdentity {
+                identity: Identity {
+                    id: row.get("id"),
+                    item_id: row.get("item_id"),
+                    kind: if row.get::<_, &str>("kind") == "lot" {
+                        IdentityKind::Lot
+                    } else {
+                        IdentityKind::Unit
+                    },
+                    code: row.get("code"),
+                    source_transaction_id: row.get("source_transaction_id"),
+                    dimensions: serde_json::from_value(row.get("dimensions"))
+                        .map_err(|_| bilibi_database::Error::Invalid)?,
+                },
+                sku: row.get("sku"),
+                on_hand: row.get("on_hand"),
+                unit_code: row.get("unit_code"),
+                status: row.get("status"),
+            })
+        })
+        .collect()
+}
