@@ -232,9 +232,9 @@ behaviour.
 
 Commerce records `commerce/sales.delivery_delivered` (version 1) when a delivery becomes delivered, one event per line. Inventory subscribes as `factory/inventory.delivery_issues`. It does not read Commerce tables and does not name the Commerce crate.
 
-A line deducts stock only when the product is one this company makes, the item is an active material, the quantity is a positive decimal, the finished-goods issue location is set to a real location, and the line unit matches the native unit of the material or one conversion. Product Definition records the product-to-item link when you create a definition. A service, a product with no definition, an item that is not a material, or a retired material is acknowledged and left unchanged.
+A line deducts stock only when the product is one this company makes, the item is an active material, the quantity is a positive decimal, the finished-goods issue location is set to a real location, and the line unit code equals the stored code of an active unit that is the native unit of the material or one of the conversions for that material. Product Definition records the product-to-item link when you create a definition. A service, a product with no definition, an item that is not a material, or a retired material is acknowledged and left unchanged.
 
-A missing location or a unit the material cannot post is refused. Delivery tries again until the location is set or the unit can be posted. The same company, delivery and line deducts once: a repeated event, or a later event for that line, does not deduct again. The ledger request id is the event key. The posting is an ordinary consumption, so weighted-average cost stays on the ledger path. Evidence names the delivery and the order. The shipment reference is the delivery number when that number fits a context reference, otherwise `delivery:<id>`.
+A missing location or a unit the material cannot post is refused. Delivery tries again until the setting names a real location or the unit can be posted. The same company, delivery and line deducts once: a repeated event, or a later event for that line, does not deduct again. The ledger request id is the event key. The posting is an ordinary consumption, so weighted-average cost stays on the ledger path. Evidence names the delivery and the order. The shipment reference is the delivery number when that number fits a context reference, otherwise `delivery:<id>`.
 
 The queue worker `factory/inventory/delivery-deduction` posts the consumption as the `factory-inventory` principal. Grant that principal `factory.inventory.configuration.manage` in the tenant before the deduction can post. The principal declaration grants nothing by itself.
 
@@ -352,6 +352,8 @@ reads.
 The vocabulary and the currency are a company's configuration, never
 Inventory's. Statuses are an ordered list of distinct, unpadded, non-blank
 strings (the first is the default); a currency is three upper-case letters.
+The finished-goods issue location is a location code of 1 to 64 characters,
+unpadded and upper case, or none.
 
 ## Menu
 
@@ -415,6 +417,6 @@ refused) and never name the material's native unit. The adopted Belimbing
 defaults for status (`draft`) and currency are not carried: both come from
 the company's settings or the request.
 
-Migration `factory-inventory-006-delivery-deductions`: `factory_inventory_finished_yields` (one product and one item per company, append-only) and `factory_inventory_delivery_deductions` (one row per delivered line, unique on the line and on the event key). A deduction may set `transaction_id` once, from empty to the consumption that posted it, and then changes nothing. The product id is opaque: it is not a foreign key to Core.
+Migration `factory-inventory-006-delivery-deductions`: `factory_inventory_finished_yields` (one row per company and product, one row per company and item, append-only) and `factory_inventory_delivery_deductions` (one row per company, delivery and line, and one row per company and event key). A deduction may set `transaction_id` once, from empty to the consumption that posted it, and then changes nothing. The product id is opaque: it is not a foreign key to Core.
 
 Migration `factory-inventory-005-valuation`: `factory_inventory_closings`, `factory_inventory_closing_lines` and `factory_inventory_cost_entries`, plus the in-memory `factory_inventory_calculate_period_wacd` PL/pgSQL function. All three tables carry `tenant_id` and `company_id` with composite foreign keys to `companies(tenant_id, id)` and company-local records, a `BEFORE INSERT` stock-entry ownership trigger on `factory_inventory_cost_entries`, and strictly append-only UPDATE/DELETE/TRUNCATE triggers (`factory_inventory_ledger_refuse_change`); `factory_inventory_closings` links superseding runs through `supersedes_closing_id` and derives `superseded_by_closing_id` on read. A partial unique index enforces at most one `posting` cost entry per stock transaction entry while permitting later `cost_basis`, `revaluation` and `period_adjustment` entries against that same stock entry.
