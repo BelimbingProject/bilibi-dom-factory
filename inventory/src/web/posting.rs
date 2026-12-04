@@ -223,6 +223,14 @@ fn say(form: &mut PostForm, key: &str, message: &str) {
         .push(message.into());
 }
 
+/// The book lookup submits `record_count` with this flag so the combobox
+/// values travel with the form. A button click event would not include them.
+fn count_refresh(value: &Value) -> bool {
+    params::form_values_checked(value, "posting", 10_000)
+        .ok()
+        .is_some_and(|posted| posted.get("refresh").is_some_and(|flag| flag == "1"))
+}
+
 pub(super) async fn refresh_book(
     form: &mut PostForm,
     db: &Db,
@@ -745,6 +753,12 @@ pub(super) async fn on_event(
                 return Ok(false);
             };
             if form.action.event() != name {
+                return Ok(false);
+            }
+            // Show book quantity submits this same event with posting[refresh].
+            // A separate button event would omit the combobox values.
+            if name == "record_count" && count_refresh(value) {
+                refresh_book(form, db, ctx, value).await?;
                 return Ok(false);
             }
             if commit(form, db, ctx, credential, value).await? {

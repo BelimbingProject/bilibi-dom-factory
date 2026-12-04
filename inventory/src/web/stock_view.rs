@@ -172,7 +172,7 @@ fn kind_tone(label: &str) -> BadgeKind {
     match label {
         "Receipt" => BadgeKind::Success,
         "Transfer" => BadgeKind::Plain,
-        "Consumption" | "Count" => BadgeKind::Warning,
+        "Issue" | "Count" => BadgeKind::Warning,
         _ => BadgeKind::Neutral,
     }
 }

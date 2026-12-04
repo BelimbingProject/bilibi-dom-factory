@@ -215,6 +215,8 @@ pub(super) fn movement_label(transaction: &MaterialTransaction) -> &'static str 
             .any(|entry| entry.observation == Some(Observation::Counted))
     {
         "Count"
+    } else if transaction.kind == "consumption" {
+        "Issue"
     } else {
         super::valuation_shared::tx_kind_label(&transaction.kind)
     }

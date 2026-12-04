@@ -192,15 +192,6 @@ pub(super) fn posting_modal(form: &PostForm, catalog: &Catalog) -> Result<Html> 
         })?);
     }
     let mut actions = Vec::new();
-    if form.action == PostAction::Count {
-        actions.push(super::render(Button {
-            id: "posting-refresh-book",
-            button_type: "button",
-            event: "refresh_book",
-            body: text("Refresh book quantity"),
-            ..Button::default()
-        })?);
-    }
     actions.push(super::render(Button {
         variant: ButtonVariant::Primary,
         id: "posting-submit",
@@ -209,6 +200,25 @@ pub(super) fn posting_modal(form: &PostForm, catalog: &Catalog) -> Result<Html> 
         body: text(form.action.title()),
         ..Button::default()
     })?);
+    // A button event carries no form fields, so the book lookup submits the
+    // form. formnovalidate lets it run before the count, reason and source
+    // are filled. Enter still uses the primary button above.
+    if form.action == PostAction::Count {
+        let mut show_book = super::render(Button {
+            id: "posting-refresh-book",
+            button_type: "submit",
+            name: "posting[refresh]",
+            value: "1",
+            body: text("Show book quantity"),
+            ..Button::default()
+        })?
+        .as_str()
+        .to_owned();
+        if let Some(end) = show_book.find('>') {
+            show_book.insert_str(end, " formnovalidate");
+        }
+        actions.push(Html::raw(show_book));
+    }
     actions.push(action("posting-cancel", "Cancel", "cancel_posting", None)?);
     let body = super::render(Form {
         id: "posting-form",
@@ -253,7 +263,7 @@ fn count_fields(form: &PostForm, catalog: &Catalog, item_id: Option<i64>) -> Res
             .label("Book quantity")
             .value(&book)
             .attr("readonly", "readonly")
-            .hint("Refresh after you choose the material and location. The adjustment is your count minus this figure."),
+            .hint("Show book quantity after you choose the material and location. The adjustment is your count minus this figure."),
     )?;
     body.push(&super::render(
         Field::in_form("posting", "counted_quantity")
