@@ -24,4 +24,4 @@ For populated floor flows, use a separate freshly migrated database. Run `produc
 
 Check order/run selection, Back and reload, wastage recording and correction, all measurement value types and range flags, own and supervisor clocks, finished intervals and corrections, and FlexTable column settings/compact mode. With the viewer, check withheld controls and permission messages. Run the Platform `scripts/domain-ci.sh` separately against an empty database. No unit-test runner is involved.
 
-`page-parity` uses a freshly migrated disposable database. It saves a unit through the browser and through an approved AI Connect device grant, checks the saved values and audit attribution, then verifies that the viewer lacks permission to write through either path.
+`page-parity` uses a freshly migrated disposable database. It saves a unit through the browser and through an approved AI Connect device grant, checks the saved values and audit attribution, then verifies that the viewer lacks permission to write through either path. It also verifies that revoking the manager’s grant after a successful review prevents the commit.

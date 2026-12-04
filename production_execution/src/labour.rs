@@ -29,7 +29,7 @@ fn authorize_worker(
     capability: Option<&'static str>,
 ) -> Result<&'static str> {
     match capability {
-        Some(LABOUR_RECORD) if worker != scope.user() => {
+        Some(capability) if capability != required_capability(scope, worker) => {
             Err(Error::Capture("Capture not authorized"))
         }
         Some(capability) => Ok(capability),
@@ -152,7 +152,7 @@ impl ProductionExecution {
         attrs: &Value,
     ) -> Result<(Value, bool)> {
         let (correction, clock, capability) = match action {
-            LabourWrite::Correct => (Some(target), false, Some(LABOUR_MANAGE)),
+            LabourWrite::Correct => (Some(target), false, None),
             LabourWrite::ClockIn(capability) => (None, true, capability),
             LabourWrite::Record(capability) => (None, false, capability),
         };
@@ -166,9 +166,16 @@ impl ProductionExecution {
         } else {
             0
         };
-        let cap = authorize_worker(scope, worker, capability)?;
+        let cap = if correction.is_some() {
+            LABOUR_MANAGE
+        } else {
+            authorize_worker(scope, worker, capability)?
+        };
         if clock && cap == LABOUR_RECORD {
             bilibi_company::authorize_work_target(tx.sql(), scope, company, FLOOR_VIEW).await?;
+        }
+        if !clock && capability == Some(LABOUR_RECORD) {
+            bilibi_company::authorize_work_target(tx.sql(), scope, company, LABOUR_MANAGE).await?;
         }
         let recorder = capture::recorded(scope)?;
         bilibi_company::authorize_work_target(tx.sql(), scope, company, cap)

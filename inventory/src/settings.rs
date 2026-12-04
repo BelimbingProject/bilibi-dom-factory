@@ -84,7 +84,7 @@ pub(crate) async fn effective(
     })
 }
 
-async fn read(
+pub(crate) async fn read(
     client: &(impl GenericClient + Sync),
     settings: &Settings,
     scope: &Scope,
@@ -96,7 +96,7 @@ async fn read(
 
 /// The company's own overrides: each field is the company's value, or `None`
 /// where the company inherits its tenant's setting.
-async fn overrides(
+pub(crate) async fn overrides(
     client: &(impl GenericClient + Sync),
     settings: &Settings,
     scope: &Scope,

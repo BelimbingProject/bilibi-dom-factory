@@ -94,7 +94,6 @@ fn item_settings(input: &Value) -> Result<ItemSettings> {
     };
     let default_currency_code = match &input["default_currency_code"] {
         Value::Null => None,
-        Value::String(code) if code.is_empty() => None,
         Value::String(code) => Some(code.clone()),
         _ => {
             return Err(bilibi_agent_api::invalid(
@@ -495,6 +494,7 @@ enum Read {
     Types,
     Materials,
     Conversions,
+    Settings,
 }
 
 impl ReadHandler for Read {
@@ -511,21 +511,38 @@ impl ReadHandler for Read {
         Box::pin(async move {
             let conn = client.sql_client().await?;
             let company = id(input, "company_id")?;
-            let rows: Vec<Value> = match self {
-                Self::Units => units::list(conn, scope, company, crate::CATALOG_ROWS)
-                    .await.map_err(refuse)?.iter().map(crate::agent_operations::unit_json).collect(),
-                Self::Types => material_types::list(conn, scope, company, crate::CATALOG_ROWS)
-                    .await.map_err(refuse)?.iter().map(type_body).collect(),
-                Self::Materials => materials::list(conn, scope, company, crate::CATALOG_ROWS)
-                    .await.map_err(refuse)?.iter().map(material_body).collect(),
-                Self::Conversions => conversions::list(conn, scope, company, id(input, "item_id")?)
+            let value = match self {
+                Self::Units => Value::Array(units::list(conn, scope, company, crate::CATALOG_ROWS)
+                    .await.map_err(refuse)?.iter().map(crate::agent_operations::unit_json).collect()),
+                Self::Types => Value::Array(material_types::list(conn, scope, company, crate::CATALOG_ROWS)
+                    .await.map_err(refuse)?.iter().map(|row| json!({
+                        "id": row.id, "code": row.code, "name": row.name,
+                        "property_definition_count": row.property_definitions.len(),
+                        "retired": row.retired,
+                    })).collect()),
+                Self::Materials => Value::Array(materials::list(conn, scope, company, crate::CATALOG_ROWS)
+                    .await.map_err(refuse)?.iter().map(|row| json!({
+                        "item_id": row.item_id, "sku": row.sku, "native_unit_id": row.native_unit.id,
+                        "native_unit_code": row.native_unit.code, "material_type_id": row.material_type_id,
+                        "retired": row.retired,
+                    })).collect()),
+                Self::Conversions => Value::Array(conversions::list(conn, scope, company, id(input, "item_id")?)
                     .await.map_err(refuse)?.iter().map(|row| json!({
                         "id": row.id, "item_id": row.item_id, "unit_id": row.unit.id,
                         "unit_code": row.unit.code, "factor": row.factor.normalize().to_string(),
                         "version": row.version,
-                    })).collect(),
+                    })).collect()),
+                Self::Settings => {
+                    let service = &inventory()?.settings;
+                    let effective = settings::read(conn, service, scope, company).await.map_err(refuse)?;
+                    let overrides = settings::overrides(conn, service, scope, company).await.map_err(refuse)?;
+                    json!({
+                        "effective": {"statuses": effective.statuses, "default_currency_code": effective.default_currency_code},
+                        "overrides": {"statuses": overrides.statuses, "default_currency_code": overrides.default_currency_code},
+                    })
+                }
             };
-            Ok(json!(rows).into())
+            Ok(value.into())
         })
     }
 }
@@ -538,8 +555,12 @@ fn list_output() -> Value {
     json!({"type":"array","items":{"type":"object"},"description":"Records visible in the company catalog."})
 }
 
+fn settings_output() -> Value {
+    json!({"type":"object","description":"Effective item settings and company overrides. An inherited override is null."})
+}
+
 macro_rules! read {
-    ($key:literal, $title:literal, $input:ident, $handler:ident) => {
+    ($key:literal, $title:literal, $input:ident, $output:ident, $handler:ident) => {
         Operation {
             key: $key,
             title: $title,
@@ -547,7 +568,7 @@ macro_rules! read {
             keywords: &["inventory", "catalog", "factory"],
             capability: CONFIGURATION_VIEW,
             input: $input,
-            output: list_output,
+            output: $output,
             handler: Handler::Read(&Read::$handler),
             channels: Channels::Every,
             step_up: &[],
@@ -574,10 +595,11 @@ macro_rules! write {
 
 inventory::submit! { Contribution::new(DEFINITIONS, "factory/inventory.catalog", Provenance { module: "factory/inventory", source: file!(), line: line!() }, &Definitions {
     operations: &[
-        read!("factory.inventory.unit.list", "List units", company_input, Units),
-        read!("factory.inventory.material_type.list", "List material types", company_input, Types),
-        read!("factory.inventory.material.list", "List materials", company_input, Materials),
-        read!("factory.inventory.conversion.list", "List an item's conversions", material_retire_input, Conversions),
+        read!("factory.inventory.unit.list", "List units", company_input, list_output, Units),
+        read!("factory.inventory.material_type.list", "List material types", company_input, list_output, Types),
+        read!("factory.inventory.material.list", "List materials", company_input, list_output, Materials),
+        read!("factory.inventory.conversion.list", "List an item's conversions", material_retire_input, list_output, Conversions),
+        read!("factory.inventory.item_settings.read", "Read item settings", company_input, settings_output, Settings),
         write!("factory.inventory.unit.create", "Create a unit", "Create a company unit of measure. Its code is unique in the company.", unit_create_input, Write::UnitCreate),
         write!("factory.inventory.unit.rename", "Rename a unit", "Change a unit's name. Its code stays, so conversion and posting history keep their meaning.", unit_rename_input, Write::UnitRename),
         write!("factory.inventory.unit.retire", "Retire a unit", "Retire a unit that is not an active material's native unit. History keeps the id.", unit_retire_input, Write::UnitRetire),
@@ -596,6 +618,6 @@ inventory::submit! { Contribution::new(DEFINITIONS, "factory/inventory.catalog",
         summary: "Units, material types, materials, conversions and item settings.",
         keywords: &["unit", "material", "conversion", "item", "settings", "inventory"],
         capability: CONFIGURATION_VIEW,
-        body: "Use unit.list, material_type.list, material.list, and conversion.list to find existing records before a write that takes an ID. These writes are the Inventory pages: factory.inventory.unit.create, unit.rename and unit.retire; material_type.create, .update and .retire; material.create, .update and .retire; conversion.define; item_settings.configure. Each names company_id. A review runs the real write and rolls it back, so it refuses what the commit will refuse. Creating a material also needs commerce.inventory.item.create, and updating one needs commerce.inventory.item.update; the facade checks both inside the write. Item statuses and the default currency are the company's settings: omit statuses to clear that override, and send null for the currency to clear it. No operation asks for a step-up code. Quantities and conversion factors are exact decimal strings.",
+        body: "Use unit.list, material_type.list, material.list, and conversion.list to find existing records before a write that takes an ID. These writes are the Inventory pages: factory.inventory.unit.create, unit.rename and unit.retire; material_type.create, .update and .retire; material.create, .update and .retire; conversion.define; item_settings.configure. Each names company_id. A review runs the real write and rolls it back, so it refuses what the commit will refuse. Creating a material also needs commerce.inventory.item.create, and updating one needs commerce.inventory.item.update; the facade checks both inside the write. Use item_settings.read to see effective values and company overrides. When changing only the currency, resend the current status override if one exists. Item statuses and the default currency are the company's settings: omit statuses to clear that override, and send null for the currency to clear it. No operation asks for a step-up code. Quantities and conversion factors are exact decimal strings.",
     }],
 }) }

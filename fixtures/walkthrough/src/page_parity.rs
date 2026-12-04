@@ -4,7 +4,8 @@ mod agent_http;
 use agent_http::{connect, curl};
 use bilibi_agent_api::Registry;
 use bilibi_authz::{
-    grants::Grants, CapabilityDefinition, RoleDefinition, VocabularyContribution, VOCABULARY,
+    grants::{Direct, Grants},
+    CapabilityDefinition, RoleDefinition, VocabularyContribution, VOCABULARY,
 };
 use bilibi_database::Error as DbError;
 use bilibi_tenancy::Scope;
@@ -196,15 +197,14 @@ async fn main() -> Result<(), Error> {
     // Grants ask for Base Step-up and no fixture account enrolls an
     // authenticator. Factory itself declares no step-up.
     app.step_up.set_enforced(false);
-    app.services
-        .get::<Grants>("base/authz.grants")?
-        .reconcile(db)
-        .await?;
+    let grants = app.services.get::<Grants>("base/authz.grants")?;
+    grants.reconcile(db).await?;
     tokio::spawn(async move { axum::serve(listener, bilibi_web::staff_router(app.clone())).await });
     let registry = app.services.get::<Registry>("base/agent_api.registry")?;
     let pages = app.services.get::<PageService<Scope, DbError>>(PAGES)?;
     let manager = actor(db, app, "manager@example.test").await?;
     let viewer = actor(db, app, "viewer@example.test").await?;
+    let admin = actor(db, app, "admin@example.test").await?;
     if count(db, "SELECT count(*) FROM factory_inventory_units").await? != 0 {
         return Err("use a fresh disposable database".into());
     }
@@ -326,7 +326,8 @@ async fn main() -> Result<(), Error> {
         "the viewer review is refused for missing manage permission",
         review["http_status"] == "200"
             && review["valid"] == false
-            && review["results"][0]["error"]["code"] == "missing_capability",
+            && review["results"][0]["error"]["code"] == "missing_capability"
+            && review["plan_code"].is_null(),
     )?;
     let committed = curl(
         &origin,
@@ -355,6 +356,89 @@ async fn main() -> Result<(), Error> {
             )
             .await?
                 == 0,
+    )?;
+    let settings_plan = |currency| {
+        json!({"operations":[{
+            "key":"factory.inventory.item_settings.configure",
+            "input":{"company_id":1,"statuses":["Ready"],"default_currency_code":currency}
+        }]})
+    };
+    let configured = curl(
+        &origin,
+        &manager_token,
+        "POST",
+        "/api/v1/plans/commit",
+        Some(&settings_plan("USD")),
+    )?;
+    verify(
+        "the manager can save item setting overrides",
+        configured["http_status"] == "200",
+    )?;
+    let invalid = curl(
+        &origin,
+        &manager_token,
+        "POST",
+        "/api/v1/plans/commit",
+        Some(&settings_plan("")),
+    )?;
+    verify(
+        "empty currency is refused",
+        invalid["http_status"] == "422"
+            && invalid["results"][0]["error"]["code"] == "invalid_input",
+    )?;
+    let settings = curl(
+        &origin,
+        &viewer_token,
+        "POST",
+        "/api/v1/operations/factory.inventory.item_settings.read/call",
+        Some(&json!({"input":{"company_id":1}})),
+    )?;
+    let expected = json!({"statuses":["Ready"],"default_currency_code":"USD"});
+    verify(
+        "the viewer can read effective settings and unchanged company overrides",
+        settings["http_status"] == "200"
+            && settings["result"]["effective"] == expected
+            && settings["result"]["overrides"] == expected,
+    )?;
+
+    let operations = plan("REVOKEDU", "Revoked unit");
+    let review = curl(
+        &origin,
+        &manager_token,
+        "POST",
+        "/api/v1/plans",
+        Some(&operations),
+    )?;
+    verify(
+        "the manager can review before revocation",
+        review["http_status"] == "200" && review["valid"] == true,
+    )?;
+    grants
+        .set_direct(
+            db,
+            &admin.scope,
+            manager.scope.user(),
+            "factory.inventory.configuration.manage",
+            Some(Direct::Deny),
+        )
+        .await?;
+    let committed = curl(
+        &origin,
+        &manager_token,
+        "POST",
+        "/api/v1/plans/commit",
+        Some(&operations),
+    )?;
+    verify(
+        "the same reviewed operations are refused after the grant is revoked",
+        committed["http_status"] == "422"
+            && committed["error"] == "plan_rejected"
+            && committed["results"][0]["error"]["code"] == "missing_capability",
+    )?;
+    verify(
+        "the revoked commit added neither a unit nor a unit audit row",
+        count(db, "SELECT count(*) FROM factory_inventory_units").await? == units_before
+            && count(db, "SELECT count(*) FROM base_audit_mutations WHERE auditable_type='factory_inventory_units'").await? == audits_before,
     )?;
     println!("page parity: verified");
     Ok(())

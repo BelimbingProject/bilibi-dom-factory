@@ -40,7 +40,7 @@ enum Write {
     MeasurementCorrect,
     ClockIn(&'static str),
     ClockOut(&'static str),
-    LabourRecord,
+    LabourRecord(&'static str),
     LabourCorrect,
     ReasonCreate,
     ReasonUpdate,
@@ -128,14 +128,14 @@ impl Write {
                     .map(|(record, _)| (record, false))
                     .map_err(refuse)?,
             ),
-            Self::LabourRecord => (
+            Self::LabourRecord(capability) => (
                 "Record labour",
                 pe.labour_on(
                     tx,
                     scope,
                     company,
                     id(input, "order_id")?,
-                    LabourWrite::Record(Some(LABOUR_MANAGE)),
+                    LabourWrite::Record(Some(capability)),
                     input,
                 )
                 .await
@@ -465,9 +465,62 @@ impl ReadHandler for Read {
                 Table::Labour => Some(id(input, "order_id")?),
                 _ => None,
             };
-            let rows = capture::list(conn, scope, company, self.0, parent, None)
+            let fields: &[&str] = match self.0 {
+                Table::Labour => &[
+                    "id",
+                    "worker_user_id",
+                    "role_id",
+                    "execution_id",
+                    "started_at",
+                    "stopped_at",
+                    "seconds",
+                    "correction_reason",
+                ],
+                Table::Wastage => &[
+                    "id",
+                    "item_id",
+                    "identity_id",
+                    "quantity",
+                    "reason_id",
+                    "occurred_at",
+                    "note",
+                    "correction_reason",
+                ],
+                Table::Measurements => &[
+                    "id",
+                    "measurement_type_id",
+                    "identity_id",
+                    "value",
+                    "unit",
+                    "minimum",
+                    "target",
+                    "maximum",
+                    "measured_at",
+                    "out_of_range",
+                    "correction_reason",
+                ],
+                Table::Reasons | Table::Roles => &["id", "code", "label", "active"],
+                Table::Types => &[
+                    "id",
+                    "code",
+                    "label",
+                    "active",
+                    "value_type",
+                    "unit",
+                    "minimum",
+                    "target",
+                    "maximum",
+                ],
+            };
+            let mut rows = capture::list(conn, scope, company, self.0, parent, None)
                 .await
                 .map_err(refuse)?;
+            rows.retain(|row| row["corrected_by_id"].is_null());
+            for row in &mut rows {
+                row.as_object_mut()
+                    .expect("capture row is an object")
+                    .retain(|field, _| fields.contains(&field.as_str()));
+            }
             Ok(json!(rows).into())
         })
     }
@@ -542,11 +595,11 @@ inventory::submit! { Contribution::new(DEFINITIONS, "factory/production_executio
         write!("factory.production_execution.measurement.record", "Record a measurement", "Record an observed value on a run. Send value as text, a number, or a boolean matching the type. A value outside the type's limits is flagged, not refused.", MEASUREMENT_RECORD, measurement_record_input, Write::MeasurementRecord),
         write!("factory.production_execution.measurement.correct", "Correct a measurement", "Replace a measurement. Send value the same way as a new record. The type, unit and limits stay as first recorded.", MEASUREMENT_CORRECT, measurement_correct_input, Write::MeasurementCorrect),
         write!("factory.production_execution.labour.clock_in", "Clock in", "Open a labour entry for yourself. Send worker_user_id only when it is you.", LABOUR_RECORD, clock_in_input, Write::ClockIn(LABOUR_RECORD)),
-        write!("factory.production_execution.labour.clock_in_for", "Clock someone in", "Open a labour entry for a worker.", LABOUR_MANAGE, clock_in_for_input, Write::ClockIn(LABOUR_MANAGE)),
+        write!("factory.production_execution.labour.clock_in_for", "Clock someone in", "Open a labour entry for another worker.", LABOUR_MANAGE, clock_in_for_input, Write::ClockIn(LABOUR_MANAGE)),
         write!("factory.production_execution.labour.clock_out", "Clock out", "Close your own open labour entry.", LABOUR_RECORD, clock_out_input, Write::ClockOut(LABOUR_RECORD)),
         write!("factory.production_execution.labour.clock_out_for", "Clock someone out", "Close another worker's open labour entry.", LABOUR_MANAGE, clock_out_input, Write::ClockOut(LABOUR_MANAGE)),
-        write!("factory.production_execution.labour.record", "Record labour", "Record a finished labour interval for yourself.", LABOUR_MANAGE, labour_record_input, Write::LabourRecord),
-        write!("factory.production_execution.labour.record_for", "Record labour for someone", "Record a finished labour interval for a worker.", LABOUR_MANAGE, labour_record_for_input, Write::LabourRecord),
+        write!("factory.production_execution.labour.record", "Record labour", "Record a finished labour interval for yourself. Also requires labour.manage.", LABOUR_RECORD, labour_record_input, Write::LabourRecord(LABOUR_RECORD)),
+        write!("factory.production_execution.labour.record_for", "Record labour for someone", "Record a finished labour interval for another worker.", LABOUR_MANAGE, labour_record_for_input, Write::LabourRecord(LABOUR_MANAGE)),
         write!("factory.production_execution.labour.correct", "Correct labour", "Replace a labour entry. A closed interval cannot overlap the worker's other time.", LABOUR_MANAGE, labour_correct_input, Write::LabourCorrect),
         write!("factory.production_execution.wastage_reason.create", "Create a wastage reason", "Add a reason an operator can give for scrapped material.", MANAGE, reason_create_input, Write::ReasonCreate),
         write!("factory.production_execution.wastage_reason.update", "Update a wastage reason", "Change a wastage reason's label or whether operators can still choose it. Send only the fields that change.", MANAGE, reason_update_input, Write::ReasonUpdate),
@@ -561,6 +614,6 @@ inventory::submit! { Contribution::new(DEFINITIONS, "factory/production_executio
         summary: "Wastage, labour, measurements and the lists operators choose from.",
         keywords: &["wastage", "labour", "measurement", "clock", "capture"],
         capability: FLOOR_VIEW,
-        body: "These writes are the shop floor and its settings: wastage.record and wastage.correct; measurement.record and measurement.correct; labour.clock_in, clock_in_for, clock_out, clock_out_for, record, record_for and correct; wastage_reason, labour_role and measurement_type create and update. Each names company_id. A review runs the real write and rolls it back. Clock in and out for yourself with floor.view and labour.record. Clocking for someone else, recording a finished interval, and correcting labour require labour.manage. Use wastage.list, measurement.list, labour.list, wastage_reason.list, labour_role.list, and measurement_type.list to find existing records before a write that takes an ID. Repeating a request_id returns the recorded row. No operation asks for a step-up code. Quantities are exact decimal strings.",
+        body: "These writes are the shop floor and its settings: wastage.record and wastage.correct; measurement.record and measurement.correct; labour.clock_in, clock_in_for, clock_out, clock_out_for, record, record_for and correct; wastage_reason, labour_role and measurement_type create and update. Each names company_id. A review runs the real write and rolls it back. Clock in and out for yourself with floor.view and labour.record. Use the _for operations to clock another worker with labour.manage. Those operations refuse your own user ID. Recording your own finished interval requires labour.manage and labour.record. Recording a finished interval for another worker or correcting labour requires labour.manage. Use wastage.list, measurement.list, labour.list, wastage_reason.list, labour_role.list, and measurement_type.list to find existing records before a write that takes an ID. Repeating an identical request_id returns the recorded row even if the reason, role, or measurement type has since been deactivated. A direct facade retry rolls back the no-write transaction. A shared plan can still log a base.agent_api.write action without creating another capture. No operation asks for a step-up code. Quantities are exact decimal strings.",
     }],
 }) }

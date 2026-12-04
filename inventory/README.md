@@ -114,7 +114,7 @@ capability again inside the transaction. Creating a material also needs
 `commerce.inventory.item.update`. Send the whole property map on update; an
 empty map clears recorded values. Omit item statuses to clear that override; send null for the default currency to clear it. No catalog operation asks for a step-up code.
 
-On a freshly migrated disposable database, run `cargo run --bin page-parity` from `fixtures/walkthrough`. The manager saves one unit on the units page and one with an approved AI Connect device grant. The walkthrough checks the stored unit codes and names, the company and manager in audit history, and the connection on the AI action. It also checks that the viewer is refused without a write.
+On a freshly migrated disposable database, run `cargo run --bin page-parity` from `fixtures/walkthrough`. The manager saves one unit on the units page and one with an approved AI Connect device grant. The walkthrough checks the stored unit codes and names, the company and manager in audit history, and the connection on the AI action. It also checks that the viewer is refused without a write. It also verifies that revoking the manager’s grant after a successful review prevents the commit.
 
 ## Catalog rules
 
