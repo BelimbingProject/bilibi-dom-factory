@@ -102,19 +102,9 @@ registered `PostingAuthority`, which an agent cannot hold. Production context
 keys are not in the schema, and correcting a production transaction is refused
 as `Unregistered posting authority`.
 
-Units, material types, materials, conversions and item settings are the same
-writes the Inventory pages submit. `src/catalog_agent.rs` contributes
-`factory.inventory.unit.create`, `unit.rename`, `unit.retire`,
-`material_type.create`, `material_type.update`, `material_type.retire`,
-`material.create`, `material.update`, `material.retire`, `conversion.define`
-and `item_settings.configure`. Each page event in `PageWrites` names that
-operation. The page calls `PageContracts::submit`, and the owner checks the
-capability again inside the transaction. Creating a material also needs
-`commerce.inventory.item.create`; updating one also needs
-`commerce.inventory.item.update`. Send the whole property map on update; an
-empty map clears recorded values. Omit item statuses to clear that override; send null for the default currency to clear it. No catalog operation asks for a step-up code.
+The Inventory pages and AI Connect share the catalog writes for units, material types, materials, conversions and item settings. Find the inputs and record lookups in the registered `factory.inventory.catalog` guide and operation schemas ([`src/catalog_agent.rs`](src/catalog_agent.rs)). The catalog uses the same Inventory view and manage grants as the ledger operations above. Material creation and updates also require the corresponding item grant. Full write results require Inventory view access.
 
-On a freshly migrated disposable database, run `cargo run --bin page-parity` from `fixtures/walkthrough`. The manager saves one unit on the units page and one with an approved AI Connect device grant. The walkthrough checks the stored unit codes and names, the company and manager in audit history, and the connection on the AI action. It also checks that the viewer is refused without a write. It also verifies that revoking the manager’s grant after a successful review prevents the commit.
+See the [page parity walkthrough](../fixtures/walkthrough/README.md#page-parity) for the shared writes.
 
 ## Catalog rules
 
@@ -357,11 +347,7 @@ own menu items under `production` and `production.settings` (see
 
 ## Pages
 
-Service `factory/inventory.pages`; every route needs
-`factory.inventory.configuration.view`, checked on each request and live event,
-and is framed-capable. Each page is a mounted state over the facade; every
-write-shaped event checks `…configuration.manage` again before the facade does,
-and the facade a third time.
+Every route under `factory/inventory.pages` requires `factory.inventory.configuration.view` and supports framing. Each write event submits its [shared operation](#agent-operations) through `PageContracts`. The operation and its owner check write access when the event runs.
 
 | Route | Operation | What it does |
 | --- | --- | --- |

@@ -24,4 +24,8 @@ For populated floor flows, use a separate freshly migrated database. Run `produc
 
 Check order/run selection, Back and reload, wastage recording and correction, all measurement value types and range flags, own and supervisor clocks, finished intervals and corrections, and FlexTable column settings/compact mode. With the viewer, check withheld controls and permission messages. Run the Platform `scripts/domain-ci.sh` separately against an empty database. No unit-test runner is involved.
 
-`page-parity` uses a freshly migrated disposable database. It saves a unit through the browser and through an approved AI Connect device grant, checks the saved values and audit attribution, then verifies that the viewer lacks permission to write through either path. It also verifies that revoking the manager’s grant after a successful review prevents the commit.
+## Page parity
+
+Use the same fixture setup with a separate, freshly migrated disposable database. From this directory, run `BILIBI_FACTORY_FIXTURE=disposable cargo run --bin page-parity`. The fixture starts its own local HTTP server.
+
+The fixture drives the registered Units page adapter with a signed-in session and calls the AI Connect HTTP API with an approved device grant. It asserts the saved unit codes and names, company and manager attribution in audit history, and the connection on the AI action. It also checks viewer refusal, item settings reads and validation, and refusal after revoking a grant between review and commit. The fixture checks that unit creation declares no 2FA step-up and disables enforcement locally for administrative grant changes.

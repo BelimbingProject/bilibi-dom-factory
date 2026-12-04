@@ -116,7 +116,7 @@ APP_ORIGIN=http://localhost:3012 bilibi-web run`), it ends by approving a real
 OAuth device grant and driving search, a refused direct write, a plan review,
 its commit and a refused replay through `/api/v1`.
 
-For the shared page and agent writes, use a freshly migrated disposable database and run `BILIBI_FACTORY_FIXTURE=disposable cargo run --bin page-parity` from the fixture folder. The manager creates one unit in the browser and one through an approved AI Connect device grant. The walkthrough checks the saved codes and names, the company and manager in audit history, and the connection on the AI action. It also checks that the viewer cannot save a unit through either path. It also verifies that revoking the manager’s grant after a successful review prevents the commit.
+See the [page parity walkthrough](fixtures/walkthrough/README.md#page-parity) for the shared Inventory page and AI Connect writes.
 
 For XP1, use a separate freshly migrated disposable database and run
 `BILIBI_FACTORY_FIXTURE=disposable cargo run --bin production-execution` from

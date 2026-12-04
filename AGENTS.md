@@ -100,8 +100,8 @@ confirmations verbatim.
   posted observations and conversion versions are the record.
 - A module's pages are a private `src/web` behind one `PageService`, with routes, menu items and its `PageWrites` (Bilibi `apps/base/agent_api/README.md`; the host refuses an undeclared live-event write at run time, not at build) in its `contributions.rs`; a live event that writes calls the declared shared operation (`PageContracts::submit`), and the owner rechecks the capability inside the transaction. Do not trust the route guard alone, because a grant can be revoked while the page is open.
 - In facade code collect any iterator into an owned `Vec`/`HashSet` before the first `.await` (as `product_definition/src/revisions.rs` does). A borrowed iterator held across an await makes the facade's future unprovably `Send`, and a page cannot await it: rustc reports "implementation of `Send` is not general enough" at the page, far from the cause.
-- Expose an Inventory write to agents only as a reviewed safe write in
-  `inventory/src/agent_operations.rs`, calling the facade's own code
+- Expose an Inventory write to agents only as a reviewed safe write (see
+  `inventory/README.md`, "Agent operations"), calling the facade's own code
   (`ledger::post`, `locations::create`) inside the plan's `MutationTransaction`
   and previewing it in a rolled-back transaction. Do not write a second
   validator, direct write or production posting there: the preview must refuse
