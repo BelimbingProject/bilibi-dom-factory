@@ -1,5 +1,6 @@
 //! `/factory/lots/{id}`: one lot or unit. Transfer, issue and count use the
-//! same contracts as the stock list. The identity itself is created on a receipt.
+//! same contracts as the stock list. The identity itself is created on a
+//! receipt, production output or transform.
 use super::{
     event,
     posting::{self, Catalog, LocationForm, PostForm, Preset},

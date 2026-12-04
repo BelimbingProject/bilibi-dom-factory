@@ -1,5 +1,6 @@
 //! `/factory/lots`: one list of lot and unit identities. Status is the stock
-//! that remains. A receipt on Stock is the only way to create one.
+//! that remains. A receipt on Stock can create one; production output and
+//! transforms create theirs on the shop floor.
 use super::{event, grid, Ctx, Notice};
 use crate::ListedIdentity;
 use bilibi_database::{Db, Error, Result};

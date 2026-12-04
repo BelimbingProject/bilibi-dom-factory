@@ -9,7 +9,7 @@ and immutable conversion versions (XI1), the Material Transaction ledger
 (XI2), lot and unit genealogy with transforms, balances and the
 production posting authority (XI3), and Weighted Average Date (WACD)
 inventory valuation with append-only monthly period closings. The pages are
-XI4 plus Valuation and Period Closings (below).
+XI4, Stock and Lots, and Valuation and Period Closings (below).
 
 ## Owner contract
 
@@ -220,12 +220,11 @@ individual postings, settlements and adjustments.
   so a later conversion version never restates it. Every sum is computed in
   PostgreSQL and returned as exact decimal text.
 
-Bilimbi has no pages for these postings. Stock and Lots are the Bilibi doors:
-`/factory/stock` and `/factory/stock/{id}` for movements, `/factory/lots` and
-`/factory/lots/{id}` for identities. A count is a correction whose observation
-is counted; lot status is available while any position is positive and
-depleted otherwise, with no status column. The disposable walkthrough drives
-the facade, concurrent posts, retries, permissions, retirement and PostgreSQL
+Bilimbi has no pages for these postings. Stock and Lots are the Bilibi doors
+(see [Pages](#pages)). A count is a correction whose observation is counted;
+lot status is available while any position is positive and depleted otherwise,
+and the identity row stores no status. The disposable walkthrough drives the
+facade, concurrent posts, retries, permissions, retirement and PostgreSQL
 refusals, and its `genealogy` and `stock-pages` binaries the identity and page
 behaviour.
 
@@ -345,7 +344,7 @@ strings (the first is the default); a currency is three upper-case letters.
 
 ## Menu
 
-Materials (`/factory/materials`) and Valuation (`/factory/valuation`) sit under Production, and the `production.settings`
+Stock (`/factory/stock`), Lots (`/factory/lots`), Materials (`/factory/materials`) and Valuation (`/factory/valuation`) sit under Production, and the `production.settings`
 group ("Settings", under Production) holds Units (`/factory/units`); each needs
 `factory.inventory.configuration.view`. Open Period closings from Valuation.
 Sibling Factory modules contribute their
@@ -366,13 +365,18 @@ Every route under `factory/inventory.pages` requires `factory.inventory.configur
 | `/factory/item-settings` | `item_settings` | the company's own statuses and default currency, beside the effective values |
 | `/factory/valuation` | `valuation` | WACD stock valuation balances (with cut-off date and location breakdown), append-only cost ledger tab, and Settle cost basis modal calling `factory.inventory.cost_basis.record` via `PageContracts` |
 | `/factory/closings` | `closings` | live monthly WACD closing and recalculation preview, Close period / Post recalculation modal calling `factory.inventory.closing.record` via `PageContracts`, and immutable closing-run inspection |
+| `/factory/stock` | `stock` | movement list with search, kind filter and pages of 25, 50 or 100; Receive stock, Transfer stock, Issue stock and Record a count call `receipt.record`, `transfer.record`, `consumption.record` and `correction.record`; a new location calls `location.create`. Production output and transforms are listed and posted on the shop floor. A receipt sends quantity, location, source reference, an optional lot or unit code and an optional unit cost, and does not send a weigh ticket. A count that leaves the lot or unit blank uses the unidentified quantity at that material and location as the book |
+| `/factory/stock/{id}` | `movement` | one movement, its corrections and its balance; Count, transfer and issue use the same contracts. The form presets location and identity from the first positive stock entry, or from the first stock entry when every stock leg is a draw |
+| `/factory/lots` | `lots` | lot and unit list with search, kind and status filters and pages of 25, 50 or 100; status is available or depleted from stock positions. A receipt on Stock can create an identity; production output and transforms create theirs on the shop floor |
+| `/factory/lots/{id}` | `lot` | one identity, its positions, draws and traces; transfer, issue and count use the same contracts as Stock |
 
 Lists are `FlexTable` over built-in `ListColumns` (column settings, drag
 reorder, row height, compact rows). The five Bilimbi-ported configuration
-tables have no sort, filter or pager; `/factory/valuation` and
-`/factory/closings` support filtering and pagination. Bilimbi's `data-confirm` on Retire is a
+tables have no sort, filter or pager; `/factory/stock`, `/factory/lots`,
+`/factory/valuation` and `/factory/closings` support filtering and pagination.
+Bilimbi's `data-confirm` on Retire is a
 `ConfirmDialog` ("Retire this unit?", "…material type?", "…material?"). Flash
-and alert texts, element IDs and labels are Bilimbi's; an actor without a
+and alert texts, element IDs and labels on the configuration pages are Bilimbi's; an actor without a
 company reaches the facade's "Company not found".
 
 ## Schema

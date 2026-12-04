@@ -2,13 +2,17 @@
 //! `Bilimbi.Factory.Inventory.Web.{Units,MaterialTypes,Materials,Conversions,
 //! ItemSettings}Live`: `/factory/units`, `/factory/material-types`,
 //! `/factory/materials`, `/factory/conversions` and `/factory/item-settings`.
+//! Stock and Lots add `/factory/stock`, `/factory/stock/{id}`, `/factory/lots`
+//! and `/factory/lots/{id}`.
 //!
 //! Every page is a mounted state over the [`Inventory`] facade. The route guard
 //! checks `factory.inventory.configuration.view` on each request and live event;
 //! each write-shaped event checks `…configuration.manage`, then calls the shared
-//! operation. The owner rechecks that capability inside the transaction. Lists are the shared `FlexTable` over built-in `ListColumns`
-//! (Bilimbi's tables have no sort, filter or pager, so neither do these), and a
-//! retirement waits for a `ConfirmDialog`, which replaces `data-confirm`.
+//! operation. The owner rechecks that capability inside the transaction. Lists
+//! are the shared `FlexTable` over built-in `ListColumns`. The Bilimbi
+//! configuration tables have no sort, filter or pager. Stock and Lots filter
+//! and paginate. A retirement waits for a `ConfirmDialog`, which replaces
+//! `data-confirm`.
 use crate::{
     contributions::{CONFIGURATION_MANAGE, CONFIGURATION_VIEW},
     Error as InventoryError, Inventory,
