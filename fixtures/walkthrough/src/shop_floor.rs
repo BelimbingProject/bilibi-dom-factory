@@ -82,6 +82,11 @@ async fn main() -> Result<(), Error> {
     // The shared fixture deliberately leaves these accounts unlinked. XP2
     // needs actual company-affiliated workers and a supervisor, not a bypass
     // for an unlinked tenant administrator. Fixture setup only, before login.
+    c.query_one(
+        "SELECT setval(pg_get_serial_sequence('persons','id'), (SELECT max(id) FROM persons))",
+        &[],
+    )
+    .await?;
     for user in [2_i64, 3, 4] {
         c.execute("WITH p AS (INSERT INTO persons(tenant_id,name,kind,code) SELECT tenant_id,name,'human','factory_worker_'||id::text FROM users WHERE tenant_id=1 AND id=$1 RETURNING id,tenant_id), u AS (UPDATE users u SET person_id=p.id FROM p WHERE u.tenant_id=p.tenant_id AND u.id=$1 RETURNING u.tenant_id,u.person_id) INSERT INTO user_desks(tenant_id,person_id,company_id) SELECT tenant_id,person_id,1 FROM u ON CONFLICT DO NOTHING",&[&user]).await?;
     }
@@ -693,17 +698,21 @@ async fn main() -> Result<(), Error> {
                 .any(|r| id(r) == id(&kind)),
     )?;
     let before_replay = counts(&c).await?;
-    refusal(
-        "measurement replay validates retired type",
-        pe.record_measurement(
+    let replay = pe
+        .record_measurement(
             db,
             &manager,
             1,
             run,
             &measure("xp2-high", "4", Some(identity)),
         )
-        .await,
-        "Measurement type inactive",
+        .await?;
+    verify(
+        "measurement replay retains the original after type deactivation",
+        replay["request_id"] == "xp2-high"
+            && replay["value"] == "4"
+            && replay["out_of_range"] == false
+            && exact(&replay, "minimum", "2"),
     )?;
     verify(
         "retired replay writes nothing",
@@ -1017,7 +1026,7 @@ async fn main() -> Result<(), Error> {
         "wrong recorder company",
         pe.record_wastage(db, &manager, 2, run, &waste("xp2-wrong-company", "1"))
             .await,
-        "Recorder company mismatch",
+        "Capture not authorized",
     )?;
     refusal(
         "other tenant cannot list captures",

@@ -79,6 +79,8 @@ pub const SERVICE: &str = "factory/inventory.inventory";
 const DEFAULT_LIMIT: i64 = 100;
 const MAXIMUM_LIMIT: i64 = 500;
 
+const CATALOG_ROWS: Option<i64> = Some(MAXIMUM_LIMIT);
+
 /// A list's row cap: 100 by default, 500 at most.
 fn limit(requested: Option<i64>) -> Result<i64> {
     match requested.unwrap_or(DEFAULT_LIMIT) {

@@ -1,24 +1,17 @@
-//! One browser write and one agent write of the same Inventory operation.
-//!
-//! On a freshly migrated disposable database, the units page and
-//! `Plans::commit` each create a unit as the manager. The two audit rows
-//! match. A viewer is refused on both doors and nothing is written.
-//! `factory.inventory.unit.create` declares no step-up. Plan codes are never
-//! printed.
-use bilibi_agent_api::{
-    plans::{PlanAuthority, PlanIdentity, PlannedOperation, Plans},
-    Registry,
-};
+//! Save a unit through the browser and through an approved device grant.
+mod agent_http;
+
+use agent_http::{connect, curl};
+use bilibi_agent_api::Registry;
 use bilibi_authz::{
     grants::Grants, CapabilityDefinition, RoleDefinition, VocabularyContribution, VOCABULARY,
 };
 use bilibi_database::Error as DbError;
-use bilibi_tenancy::{ProofFuture, Scope};
+use bilibi_tenancy::Scope;
 use bilibi_ui::page::{LiveBody, LiveInput, LiveRequest, LiveState, PageRequest, PageService};
 use bilibi_walkthrough_fixture::registry::{Contribution, Provenance};
 use serde_json::{json, Value};
 use std::collections::HashMap;
-use tokio_postgres::Transaction;
 
 bilibi_walkthrough_fixture::walkthrough_vocabulary!();
 bilibi_walkthrough_fixture::walkthrough_module_roles!();
@@ -41,25 +34,9 @@ type State = Box<dyn LiveState<Scope, DbError>>;
 const PAGES: &str = "factory/inventory.pages";
 const CREATE: &str = "factory.inventory.unit.create";
 
-struct Browser {
-    app: &'static bilibi_web::App,
-    token: String,
-}
-impl PlanAuthority for Browser {
-    fn verify<'a>(&'a self, tx: &'a Transaction<'_>) -> ProofFuture<'a, PlanIdentity> {
-        Box::pin(async move {
-            Ok(PlanIdentity {
-                scope: self.app.security.sessions.hold(tx, &self.token).await?,
-                credential_binding: format!("browser:{}", self.token),
-            })
-        })
-    }
-}
-
 struct Actor {
     scope: Scope,
     token: String,
-    browser: Browser,
 }
 
 fn verify(label: &str, ok: bool) -> Result<(), Error> {
@@ -68,21 +45,6 @@ fn verify(label: &str, ok: bool) -> Result<(), Error> {
     }
     println!("{label}: verified");
     Ok(())
-}
-
-fn refusal(error: &bilibi_agent_api::Error) -> &'static str {
-    match error {
-        bilibi_agent_api::Error::Forbidden => "missing_capability",
-        bilibi_agent_api::Error::PlanRejected(_) => "plan_rejected",
-        bilibi_agent_api::Error::InvalidInput(_) => "invalid_input",
-        bilibi_agent_api::Error::ReviewRequired { .. } => "review_required",
-        bilibi_agent_api::Error::UnknownOperation => "unknown_operation",
-        bilibi_agent_api::Error::WritesNotEnabled => "writes_not_enabled",
-        bilibi_agent_api::Error::ChannelNotAllowed => "channel_not_allowed",
-        bilibi_agent_api::Error::NotFound => "not_found",
-        bilibi_agent_api::Error::UnknownGuide => "unknown_guide",
-        bilibi_agent_api::Error::Backend(_) => "backend",
-    }
 }
 
 async fn actor(
@@ -96,11 +58,7 @@ async fn actor(
         .await?;
     Ok(Actor {
         scope: app.security.guard(db, &login.token).await?,
-        token: login.token.clone(),
-        browser: Browser {
-            app,
-            token: login.token,
-        },
+        token: login.token,
     })
 }
 
@@ -168,38 +126,51 @@ async fn fire(
     .await?)
 }
 
-struct History {
-    event: String,
-    actor_type: String,
-    actor_id: i64,
-    blank_old: bool,
-    keys: String,
-}
-
-async fn history(db: &bilibi_database::Db, code: &str) -> Result<History, Error> {
+async fn saved_unit(
+    db: &bilibi_database::Db,
+    code: &str,
+    name: &str,
+    action: &str,
+    connection: Option<i64>,
+) -> Result<bool, Error> {
     let rows = db
         .get()
         .await?
         .query(
-            "SELECT event, actor_type, actor_id, (old_values = '{}'::jsonb), \
-             (SELECT coalesce(string_agg(k, ',' ORDER BY k), '') FROM jsonb_object_keys(new_values) k) \
-             FROM base_audit_mutations \
-             WHERE auditable_type = 'factory_inventory_units' AND new_values->>'code' = $1 \
-             ORDER BY id",
-            &[&code],
+            "SELECT u.tenant_id, u.company_id, u.code, u.name, m.new_values,
+                m.old_values = '{}'::jsonb, m.event, m.actor_type, m.actor_id,
+                a.actor_type, a.actor_id, a.payload->'agent_connection'
+         FROM factory_inventory_units u
+         JOIN base_audit_mutations m ON m.tenant_id=u.tenant_id
+           AND m.auditable_type='factory_inventory_units' AND m.auditable_id=u.id::text
+         JOIN base_audit_actions a ON a.tenant_id=m.tenant_id AND a.trace_id=m.trace_id
+         WHERE u.code=$1 AND a.event=$2",
+            &[&code, &action],
         )
         .await?;
-    if rows.len() != 1 {
-        return Err(format!("{code}: expected one audit row, found {}", rows.len()).into());
-    }
-    let row = &rows[0];
-    Ok(History {
-        event: row.get(0),
-        actor_type: row.get(1),
-        actor_id: row.get(2),
-        blank_old: row.get(3),
-        keys: row.get(4),
-    })
+    let [row] = rows.as_slice() else {
+        return Ok(false);
+    };
+    let new_values: Value = row.get(4);
+    let recorded_connection: Option<Value> = row.get(11);
+    Ok(row.get::<_, i64>(0) == 1
+        && row.get::<_, i64>(1) == 1
+        && row.get::<_, String>(2) == code
+        && row.get::<_, String>(3) == name
+        && new_values["company_id"] == 1
+        && new_values["code"] == code
+        && new_values["name"] == name
+        && row.get::<_, bool>(5)
+        && row.get::<_, String>(6) == "created"
+        && row.get::<_, String>(7) == "user"
+        && row.get::<_, i64>(8) == 1
+        && row.get::<_, String>(9) == "user"
+        && row.get::<_, i64>(10) == 1
+        && recorded_connection == Some(json!(connection)))
+}
+
+fn plan(code: &str, name: &str) -> Value {
+    json!({"operations":[{"key":CREATE, "input":{"company_id":1, "code":code, "name":name}}]})
 }
 
 #[tokio::main]
@@ -219,10 +190,9 @@ async fn main() -> Result<(), Error> {
              INSERT INTO user_desks(tenant_id,person_id,company_id) SELECT 1,person_id,1 FROM users WHERE tenant_id=1 AND id=2 ON CONFLICT DO NOTHING;",
         )
         .await?;
-    let app: &'static bilibi_web::App = Box::leak(Box::new(bilibi_web::App::new(
-        &pool,
-        "http://localhost:35611",
-    )?));
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
+    let origin = format!("http://{}", listener.local_addr()?);
+    let app: &'static bilibi_web::App = Box::leak(Box::new(bilibi_web::App::new(&pool, &origin)?));
     // Grants ask for Base Step-up and no fixture account enrolls an
     // authenticator. Factory itself declares no step-up.
     app.step_up.set_enforced(false);
@@ -230,7 +200,7 @@ async fn main() -> Result<(), Error> {
         .get::<Grants>("base/authz.grants")?
         .reconcile(db)
         .await?;
-    let plans = app.services.get::<Plans>("base/agent_api.plans")?;
+    tokio::spawn(async move { axum::serve(listener, bilibi_web::staff_router(app.clone())).await });
     let registry = app.services.get::<Registry>("base/agent_api.registry")?;
     let pages = app.services.get::<PageService<Scope, DbError>>(PAGES)?;
     let manager = actor(db, app, "manager@example.test").await?;
@@ -250,12 +220,16 @@ async fn main() -> Result<(), Error> {
 
     let mut state = mount(db, &pages, &manager).await?;
     fire(db, app, &mut state, &manager, json!({"type": "new"})).await?;
+    let page_code = "PAGEU";
+    let page_name = " Page unit ";
+    let agent_code = "PLANU";
+    let agent_name = " Plan unit ";
     let saved = fire(
         db,
         app,
         &mut state,
         &manager,
-        json!({"type": "save_unit", "unit[code]": "PAGEU", "unit[name]": "Page unit"}),
+        json!({"type": "save_unit", "unit[code]": page_code, "unit[name]": page_name}),
     )
     .await?;
     verify(
@@ -263,48 +237,48 @@ async fn main() -> Result<(), Error> {
         saved.html.contains("Unit saved.") && saved.html.contains("PAGEU"),
     )?;
 
-    plans
-        .commit(
-            db,
-            &manager.scope,
-            &manager.browser,
-            &[PlannedOperation {
-                key: CREATE.into(),
-                input: json!({"company_id": 1, "code": "PLANU", "name": "Plan unit"}),
-            }],
-        )
-        .await
-        .map_err(|error| format!("manager commit: {}", refusal(&error)))?;
+    let (manager_token, connection) =
+        connect(db, app, &manager.scope, "Factory parity manager").await?;
+    let operations = plan(agent_code, agent_name);
+    let review = curl(
+        &origin,
+        &manager_token,
+        "POST",
+        "/api/v1/plans",
+        Some(&operations),
+    )?;
     verify(
-        "the plan saved a unit",
-        count(
-            db,
-            "SELECT count(*) FROM factory_inventory_units WHERE code='PLANU'",
-        )
-        .await?
-            == 1,
+        "the manager can review without saving a unit",
+        review["http_status"] == "200"
+            && review["valid"] == true
+            && count(db, "SELECT count(*) FROM factory_inventory_units").await? == 1,
+    )?;
+    let committed = curl(
+        &origin,
+        &manager_token,
+        "POST",
+        "/api/v1/plans/commit",
+        Some(&operations),
+    )?;
+    verify(
+        "the manager can commit with the device grant",
+        committed["http_status"] == "200",
     )?;
 
-    let page = history(db, "PAGEU").await?;
-    let plan = history(db, "PLANU").await?;
-    println!(
-        "page audit: {} by {} {}, old empty {}, keys {}",
-        page.event, page.actor_type, page.actor_id, page.blank_old, page.keys
-    );
-    println!(
-        "plan audit: {} by {} {}, old empty {}, keys {}",
-        plan.event, plan.actor_type, plan.actor_id, plan.blank_old, plan.keys
-    );
     verify(
-        "browser and agent history match",
-        page.event == "created"
-            && plan.event == "created"
-            && page.blank_old
-            && plan.blank_old
-            && page.keys == plan.keys
-            && page.actor_type == plan.actor_type
-            && page.actor_id == plan.actor_id
-            && page.actor_id == manager.scope.user(),
+        "the browser saved the submitted unit and attributed the audit to the manager",
+        saved_unit(db, page_code, page_name, CREATE, None).await?,
+    )?;
+    verify(
+        "the agent saved the submitted unit and attributed the audit to the manager and connection",
+        saved_unit(
+            db,
+            agent_code,
+            agent_name,
+            "base.agent_api.write",
+            Some(connection),
+        )
+        .await?,
     )?;
     verify(
         "two units, two audit rows",
@@ -339,47 +313,33 @@ async fn main() -> Result<(), Error> {
             .contains("You do not have permission to manage units.")
             && !denied.html.contains("Unit saved."),
     )?;
-    match plans
-        .preview(
-            db,
-            &viewer.browser,
-            &[PlannedOperation {
-                key: CREATE.into(),
-                input: json!({"company_id": 1, "code": "VIEWU", "name": "Viewer unit"}),
-            }],
-        )
-        .await
-    {
-        Ok(review) => verify("a viewer review is invalid", review["valid"] == false)?,
-        Err(error) => {
-            println!("viewer review: {}", refusal(&error));
-            verify(
-                "a viewer review is refused",
-                refusal(&error) == "missing_capability",
-            )?;
-        }
-    }
-    match plans
-        .commit(
-            db,
-            &viewer.scope,
-            &viewer.browser,
-            &[PlannedOperation {
-                key: CREATE.into(),
-                input: json!({"company_id": 1, "code": "VIEWU", "name": "Viewer unit"}),
-            }],
-        )
-        .await
-    {
-        Ok(_) => return Err("a viewer commit wrote a unit".into()),
-        Err(error) => {
-            println!("viewer commit: {}", refusal(&error));
-            verify(
-                "a viewer commit is refused",
-                refusal(&error) == "missing_capability" || refusal(&error) == "plan_rejected",
-            )?;
-        }
-    }
+    let (viewer_token, _) = connect(db, app, &viewer.scope, "Factory parity viewer").await?;
+    let operations = plan("VIEWU", "Viewer unit");
+    let review = curl(
+        &origin,
+        &viewer_token,
+        "POST",
+        "/api/v1/plans",
+        Some(&operations),
+    )?;
+    verify(
+        "the viewer review is refused for missing manage permission",
+        review["http_status"] == "200"
+            && review["valid"] == false
+            && review["results"][0]["error"]["code"] == "missing_capability",
+    )?;
+    let committed = curl(
+        &origin,
+        &viewer_token,
+        "POST",
+        "/api/v1/plans/commit",
+        Some(&operations),
+    )?;
+    verify(
+        "the viewer commit is refused for missing manage permission",
+        committed["error"] == "plan_rejected"
+            && committed["results"][0]["error"]["code"] == "missing_capability",
+    )?;
     verify(
         "a viewer wrote nothing",
         count(db, "SELECT count(*) FROM factory_inventory_units").await? == units_before

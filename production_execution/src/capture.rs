@@ -1,7 +1,10 @@
 //! Bilimbi ProductionExecution.Capture: shared recorder, retry and evidence
 //! persistence. The public facade accepts JSON attributes just as Bilimbi
 //! accepts maps; only the owning capture copies its whitelisted fields.
-use crate::{Error, Result};
+use crate::{
+    contributions::{FLOOR_VIEW, VIEW},
+    orders, Error, Result,
+};
 use bilibi_database::{Change, MutationTransaction};
 use bilibi_tenancy::Scope;
 use serde_json::{json, Value};
@@ -150,6 +153,23 @@ pub(crate) async fn list(
     parent: Option<i64>,
     active: Option<bool>,
 ) -> Result<Vec<Value>> {
+    let capability = match table {
+        Table::Wastage | Table::Measurements | Table::Labour => FLOOR_VIEW,
+        Table::Reasons | Table::Roles | Table::Types => VIEW,
+    };
+    bilibi_company::authorize_work_target(c, scope, company, capability).await?;
+    match table {
+        Table::Wastage | Table::Measurements => {
+            orders::get_execution(c, scope, company, parent.ok_or(Error::ExecutionNotFound)?)
+                .await?;
+        }
+        Table::Labour => {
+            orders::get_order(c, scope, company, parent.ok_or(Error::OrderNotFound)?).await?;
+        }
+        Table::Reasons | Table::Roles | Table::Types => {
+            bilibi_company::require_live(c, scope, company).await?;
+        }
+    }
     let (filter, order) = match table {
         Table::Wastage | Table::Measurements => ("execution_id=$3", "id"),
         Table::Labour => ("order_id=$3", "started_at,id"),

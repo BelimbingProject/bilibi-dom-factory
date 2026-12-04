@@ -58,8 +58,7 @@ impl ProductionExecution {
         company: i64,
         execution: i64,
     ) -> Result<Vec<Value>> {
-        let c = self.read_client(db, scope, company).await?;
-        orders::get_execution(&**c, scope, company, execution).await?;
+        let c = db.get().await.map_err(bilibi_database::Error::from)?;
         capture::list(
             &**c,
             scope,
@@ -118,13 +117,14 @@ impl ProductionExecution {
         let request = capture::request(attrs)?.to_owned();
         let result=async {
             capture::writable(tx.sql(),scope,company,cap).await?;
+            let mut type_active = true;
             let mut row=if let Some(id)=correction {
                 capture::get(tx.sql(),scope,company,Table::Measurements,id).await?
             }else{
                 let execution=orders::get_execution(tx.sql(),scope,company,target).await?;
                 let type_id=capture::id(attrs,"measurement_type_id")?;
                 let kind=capture::get(tx.sql(),scope,company,Table::Types,type_id).await?;
-                if kind["active"]!=true{return Err(Error::Capture("Measurement type inactive"));}
+                type_active = kind["active"] == true;
                 let identity=capture::optional_id(attrs,"identity_id")?;
                 if let Some(id)=identity {
                     let posting=self.completer.inventory.get_transaction_on(tx.sql(),scope,company,execution.inventory_transaction_id).await?;
@@ -150,6 +150,7 @@ impl ProductionExecution {
             }
             let fp=capture::fingerprint(tx.sql(),if correction.is_some(){"measurement_correction"}else{"measurement"},target,&command).await?;
             if let Some(v)=capture::replay(tx.sql(),scope,company,Table::Measurements,&request,&fp).await?{return Ok((v,false));}
+            if !type_active {return Err(Error::Capture("Measurement type inactive"));}
             if !row["corrected_by_id"].is_null(){return Err(Error::Capture("Measurement already corrected"));}
             row["request_fingerprint"]=json!(fp);capture::merge(&mut row,recorder);
             Ok((capture::insert(tx,scope,company,Table::Measurements,row).await?,true))

@@ -42,8 +42,7 @@ impl ProductionExecution {
         company: i64,
         execution: i64,
     ) -> Result<Vec<Value>> {
-        let c = self.read_client(db, scope, company).await?;
-        orders::get_execution(&**c, scope, company, execution).await?;
+        let c = db.get().await.map_err(bilibi_database::Error::from)?;
         capture::list(&**c, scope, company, Table::Wastage, Some(execution), None).await
     }
     async fn wastage(
@@ -113,7 +112,6 @@ impl ProductionExecution {
             let previous_reason=row["reason_id"].as_i64();
             if correction.is_none() || attrs.get("reason_id").is_some(){row["reason_id"]=json!(capture::id(attrs,"reason_id")?);}
             let reason=capture::get(tx.sql(),scope,company,Table::Reasons,capture::id(&row,"reason_id")?).await?;
-            if reason["active"]!=true && previous_reason!=row["reason_id"].as_i64(){return Err(Error::Capture("Wastage reason inactive"));}
             if correction.is_none() || attrs.get("note").is_some(){row["note"]=capture::text(attrs,"note",false,"Invalid note")?;}
             let delta=if correction.is_some(){decimal(&row["quantity"],"Invalid quantity")?-quantity}else{quantity};
             let extended_cost = if correction.is_some() && !delta.is_zero() {
@@ -134,6 +132,7 @@ impl ProductionExecution {
             command["occurred_at"]=if correction.is_none() && attrs["occurred_at"].is_null(){Value::Null}else{row["occurred_at"].clone()};
             let fp=capture::fingerprint(tx.sql(),if correction.is_some(){"wastage_correction"}else{"wastage"},target,&command).await?;
             if let Some(v)=capture::replay(tx.sql(),scope,company,Table::Wastage,&request,&fp).await?{return Ok((v,false));}
+            if reason["active"]!=true && previous_reason!=row["reason_id"].as_i64(){return Err(Error::Capture("Wastage reason inactive"));}
             if !row["corrected_by_id"].is_null(){return Err(Error::Capture("Wastage already corrected"));}
             let mut root=row.clone();
             while let Some(previous)=root["corrects_id"].as_i64(){root=capture::get(tx.sql(),scope,company,Table::Wastage,previous).await?;}

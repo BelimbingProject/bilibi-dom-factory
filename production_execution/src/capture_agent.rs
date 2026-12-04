@@ -3,15 +3,17 @@
 //! transaction.
 use crate::{
     agent_operations::{id, owner, refuse},
-    capture::Table,
+    capture::{self, Table},
     contributions::{
         FLOOR_VIEW, LABOUR_MANAGE, LABOUR_RECORD, MANAGE, MEASUREMENT_CORRECT, MEASUREMENT_RECORD,
-        WASTAGE_CORRECT, WASTAGE_RECORD,
+        VIEW, WASTAGE_CORRECT, WASTAGE_RECORD,
     },
+    labour::LabourWrite,
 };
 use bilibi_agent_api::{
     json::{Data, Output},
-    Channels, Definitions, Guide, Handler, Operation, OperationFuture, WriteHandler, DEFINITIONS,
+    Channels, Definitions, Guide, Handler, Operation, OperationClient, OperationFuture,
+    ReadHandler, WriteHandler, DEFINITIONS,
 };
 use bilibi_database::MutationTransaction;
 use bilibi_module_registry::{Contribution, Provenance};
@@ -36,8 +38,8 @@ enum Write {
     WastageCorrect,
     MeasurementRecord,
     MeasurementCorrect,
-    ClockIn,
-    ClockOut,
+    ClockIn(&'static str),
+    ClockOut(&'static str),
     LabourRecord,
     LabourCorrect,
     ReasonCreate,
@@ -57,13 +59,30 @@ impl Write {
     ) -> Result<Value> {
         let pe = owner()?;
         let company = id(input, "company_id")?;
-        let (summary, record) = match self {
+        let schema = match self {
+            Self::MeasurementRecord => Some(measurement_record_input()),
+            Self::MeasurementCorrect => Some(measurement_correct_input()),
+            _ => None,
+        };
+        if let Some(schema) = schema {
+            let fields = input
+                .as_object()
+                .ok_or_else(|| bilibi_agent_api::invalid("request", "must be an object"))?;
+            for key in fields.keys() {
+                if key != "value" && schema["properties"].get(key).is_none() {
+                    return Err(bilibi_agent_api::invalid(
+                        key,
+                        "is not a field of this operation",
+                    ));
+                }
+            }
+        }
+        let (summary, (record, created)) = match self {
             Self::WastageRecord => (
                 "Record wastage",
                 pe.wastage_on(tx, scope, company, id(input, "execution_id")?, None, input)
                     .await
-                    .map_err(refuse)?
-                    .0,
+                    .map_err(refuse)?,
             ),
             Self::WastageCorrect => {
                 let record = id(input, "wastage_id")?;
@@ -71,16 +90,14 @@ impl Write {
                     "Correct wastage",
                     pe.wastage_on(tx, scope, company, record, Some(record), input)
                         .await
-                        .map_err(refuse)?
-                        .0,
+                        .map_err(refuse)?,
                 )
             }
             Self::MeasurementRecord => (
                 "Record a measurement",
                 pe.measurement_on(tx, scope, company, id(input, "execution_id")?, None, input)
                     .await
-                    .map_err(refuse)?
-                    .0,
+                    .map_err(refuse)?,
             ),
             Self::MeasurementCorrect => {
                 let record = id(input, "measurement_id")?;
@@ -88,31 +105,28 @@ impl Write {
                     "Correct a measurement",
                     pe.measurement_on(tx, scope, company, record, Some(record), input)
                         .await
-                        .map_err(refuse)?
-                        .0,
+                        .map_err(refuse)?,
                 )
             }
-            Self::ClockIn => (
+            Self::ClockIn(capability) => (
                 "Clock in",
                 pe.labour_on(
                     tx,
                     scope,
                     company,
                     id(input, "order_id")?,
-                    None,
-                    true,
+                    LabourWrite::ClockIn(Some(capability)),
                     input,
                 )
                 .await
-                .map_err(refuse)?
-                .0,
+                .map_err(refuse)?,
             ),
-            Self::ClockOut => (
+            Self::ClockOut(capability) => (
                 "Clock out",
-                pe.clock_out_on(tx, scope, company, id(input, "entry_id")?)
+                pe.clock_out_on(tx, scope, company, id(input, "entry_id")?, Some(capability))
                     .await
-                    .map_err(refuse)?
-                    .0,
+                    .map(|(record, _)| (record, false))
+                    .map_err(refuse)?,
             ),
             Self::LabourRecord => (
                 "Record labour",
@@ -121,28 +135,26 @@ impl Write {
                     scope,
                     company,
                     id(input, "order_id")?,
-                    None,
-                    false,
+                    LabourWrite::Record(Some(LABOUR_MANAGE)),
                     input,
                 )
                 .await
-                .map_err(refuse)?
-                .0,
+                .map_err(refuse)?,
             ),
             Self::LabourCorrect => {
                 let entry = id(input, "entry_id")?;
                 (
                     "Correct labour",
-                    pe.labour_on(tx, scope, company, entry, Some(entry), false, input)
+                    pe.labour_on(tx, scope, company, entry, LabourWrite::Correct, input)
                         .await
-                        .map_err(refuse)?
-                        .0,
+                        .map_err(refuse)?,
                 )
             }
             Self::ReasonCreate => (
                 "Create a wastage reason",
                 pe.save_code_on(tx, scope, company, Table::Reasons, None, input)
                     .await
+                    .map(|record| (record, true))
                     .map_err(refuse)?,
             ),
             Self::ReasonUpdate => (
@@ -156,12 +168,14 @@ impl Write {
                     input,
                 )
                 .await
+                .map(|record| (record, false))
                 .map_err(refuse)?,
             ),
             Self::RoleCreate => (
                 "Create a labour role",
                 pe.save_code_on(tx, scope, company, Table::Roles, None, input)
                     .await
+                    .map(|record| (record, true))
                     .map_err(refuse)?,
             ),
             Self::RoleUpdate => (
@@ -175,12 +189,14 @@ impl Write {
                     input,
                 )
                 .await
+                .map(|record| (record, false))
                 .map_err(refuse)?,
             ),
             Self::TypeCreate => (
                 "Create a measurement type",
                 pe.save_code_on(tx, scope, company, Table::Types, None, input)
                     .await
+                    .map(|record| (record, true))
                     .map_err(refuse)?,
             ),
             Self::TypeUpdate => (
@@ -194,10 +210,35 @@ impl Write {
                     input,
                 )
                 .await
+                .map(|record| (record, false))
                 .map_err(refuse)?,
             ),
         };
-        Ok(json!({"summary": summary, "record": reviewed(record, review)}))
+        let view = match self {
+            Self::ReasonCreate
+            | Self::ReasonUpdate
+            | Self::RoleCreate
+            | Self::RoleUpdate
+            | Self::TypeCreate
+            | Self::TypeUpdate => VIEW,
+            _ => FLOOR_VIEW,
+        };
+        let mut record = reviewed(record, review && created);
+        if bilibi_company::authorize_work_target(tx.sql(), scope, company, view)
+            .await
+            .is_err()
+        {
+            record
+                .as_object_mut()
+                .expect("record object")
+                .retain(|key, _| {
+                    matches!(
+                        key.as_str(),
+                        "id" | "corrects_id" | "inventory_transaction_id"
+                    )
+                });
+        }
+        Ok(json!({"summary": summary, "record": record}))
     }
 }
 
@@ -239,19 +280,19 @@ impl WriteHandler for Write {
 }
 
 fn object(required: &[&str], properties: Value) -> Value {
-    json!({"type":"object","additionalProperties":true,"required":required,"properties":properties})
+    json!({"type":"object","additionalProperties":false,"required":required,"properties":properties})
 }
 fn ident() -> Value {
     json!({"type":"integer","minimum":1})
 }
 fn text() -> Value {
-    json!({"type":"string","maxLength":10000})
+    json!({"type":"string"})
 }
 fn nullable_id() -> Value {
     json!({"type":"integer","minimum":1,"nullable":true})
 }
 fn saved_output() -> Value {
-    json!({"type":"object","description":"The saved capture record. A review omits ids assigned at commit."})
+    json!({"type":"object","description":"The write outcome and record IDs. Record details require the corresponding view grant. A review omits IDs assigned at commit."})
 }
 fn wastage_record_input() -> Value {
     object(
@@ -264,7 +305,7 @@ fn wastage_record_input() -> Value {
             "quantity",
             "observation",
         ],
-        json!({"company_id":ident(),"execution_id":ident(),"request_id":text(),"reason_id":ident(),"item_id":ident(),"location_id":nullable_id(),"identity_id":nullable_id(),"quantity":text(),"observation":{"type":"string"},"note":text(),"occurred_at":text()}),
+        json!({"company_id":ident(),"execution_id":ident(),"request_id":text(),"reason_id":ident(),"item_id":ident(),"location_id":nullable_id(),"identity_id":nullable_id(),"quantity":text(),"observation":{"type":"string"},"note":text()}),
     )
 }
 fn wastage_correct_input() -> Value {
@@ -276,25 +317,26 @@ fn wastage_correct_input() -> Value {
             "quantity",
             "correction_reason",
         ],
-        json!({"company_id":ident(),"wastage_id":ident(),"request_id":text(),"quantity":text(),"reason_id":nullable_id(),"note":text(),"correction_reason":text()}),
+        json!({"company_id":ident(),"wastage_id":ident(),"request_id":text(),"quantity":text(),"extended_cost":text(),"reason_id":nullable_id(),"note":text(),"correction_reason":text()}),
     )
 }
 fn measurement_record_input() -> Value {
-    // `value` is string, number, or boolean, depending on the measurement type.
-    // The schema language has no union, so the field stays off `properties` and
-    // rides additionalProperties. The owner still requires a value of that type.
-    object(
+    let mut schema = object(
         &[
             "company_id",
             "execution_id",
             "request_id",
             "measurement_type_id",
         ],
-        json!({"company_id":ident(),"execution_id":ident(),"request_id":text(),"measurement_type_id":ident(),"identity_id":nullable_id(),"note":text(),"measured_at":text()}),
-    )
+        json!({"company_id":ident(),"execution_id":ident(),"request_id":text(),"measurement_type_id":ident(),"identity_id":nullable_id(),"note":text()}),
+    );
+    schema["additionalProperties"] = json!(true);
+    schema["description"] =
+        json!("Include value as text, a number, or a boolean according to the measurement type.");
+    schema
 }
 fn measurement_correct_input() -> Value {
-    object(
+    let mut schema = object(
         &[
             "company_id",
             "measurement_id",
@@ -302,12 +344,16 @@ fn measurement_correct_input() -> Value {
             "correction_reason",
         ],
         json!({"company_id":ident(),"measurement_id":ident(),"request_id":text(),"note":text(),"correction_reason":text()}),
-    )
+    );
+    schema["additionalProperties"] = json!(true);
+    schema["description"] =
+        json!("Include value as text, a number, or a boolean according to the measurement type.");
+    schema
 }
 fn clock_in_input() -> Value {
     object(
         &["company_id", "order_id", "request_id", "role_id"],
-        json!({"company_id":ident(),"order_id":ident(),"request_id":text(),"role_id":ident(),"worker_user_id":ident(),"execution_id":nullable_id(),"note":text()}),
+        json!({"company_id":ident(),"order_id":ident(),"request_id":text(),"role_id":ident(),"worker_user_id":ident(),"execution_id":nullable_id()}),
     )
 }
 fn clock_in_for_input() -> Value {
@@ -319,7 +365,7 @@ fn clock_in_for_input() -> Value {
             "role_id",
             "worker_user_id",
         ],
-        json!({"company_id":ident(),"order_id":ident(),"request_id":text(),"role_id":ident(),"worker_user_id":ident(),"execution_id":nullable_id(),"note":text()}),
+        json!({"company_id":ident(),"order_id":ident(),"request_id":text(),"role_id":ident(),"worker_user_id":ident(),"execution_id":nullable_id()}),
     )
 }
 fn clock_out_input() -> Value {
@@ -358,13 +404,13 @@ fn labour_record_for_input() -> Value {
 fn labour_correct_input() -> Value {
     object(
         &["company_id", "entry_id", "request_id", "correction_reason"],
-        json!({"company_id":ident(),"entry_id":ident(),"request_id":text(),"role_id":nullable_id(),"execution_id":nullable_id(),"started_at":text(),"stopped_at":{"type":"string","nullable":true},"note":text(),"correction_reason":text()}),
+        json!({"company_id":ident(),"entry_id":ident(),"request_id":text(),"role_id":nullable_id(),"started_at":text(),"stopped_at":{"type":"string","nullable":true},"correction_reason":text()}),
     )
 }
 fn reason_create_input() -> Value {
     object(
         &["company_id", "code", "label"],
-        json!({"company_id":ident(),"code":text(),"label":text(),"active":{"type":"boolean"}}),
+        json!({"company_id":ident(),"code":text(),"label":text()}),
     )
 }
 fn reason_update_input() -> Value {
@@ -376,7 +422,7 @@ fn reason_update_input() -> Value {
 fn role_create_input() -> Value {
     object(
         &["company_id", "code", "label"],
-        json!({"company_id":ident(),"code":text(),"label":text(),"active":{"type":"boolean"}}),
+        json!({"company_id":ident(),"code":text(),"label":text()}),
     )
 }
 fn role_update_input() -> Value {
@@ -388,14 +434,82 @@ fn role_update_input() -> Value {
 fn type_create_input() -> Value {
     object(
         &["company_id", "code", "label", "value_type"],
-        json!({"company_id":ident(),"code":text(),"label":text(),"value_type":text(),"unit":{"type":"string","nullable":true},"active":{"type":"boolean"}}),
+        json!({"company_id":ident(),"code":text(),"label":text(),"value_type":text(),"unit":{"type":"string","nullable":true},"minimum":text(),"maximum":text(),"target":text()}),
     )
 }
 fn type_update_input() -> Value {
     object(
         &["company_id", "measurement_type_id"],
-        json!({"company_id":ident(),"measurement_type_id":ident(),"label":text(),"active":{"type":"boolean"}}),
+        json!({"company_id":ident(),"measurement_type_id":ident(),"label":text(),"minimum":text(),"maximum":text(),"target":text(),"active":{"type":"boolean"}}),
     )
+}
+
+struct Read(Table);
+
+impl ReadHandler for Read {
+    fn owner(&self) -> &'static str {
+        "factory/production_execution"
+    }
+
+    fn call<'a>(
+        &'a self,
+        client: &'a dyn OperationClient,
+        scope: &'a Scope,
+        input: &'a Value,
+    ) -> OperationFuture<'a> {
+        Box::pin(async move {
+            let conn = client.sql_client().await?;
+            let company = id(input, "company_id")?;
+            let parent = match self.0 {
+                Table::Wastage | Table::Measurements => Some(id(input, "execution_id")?),
+                Table::Labour => Some(id(input, "order_id")?),
+                _ => None,
+            };
+            let rows = capture::list(conn, scope, company, self.0, parent, None)
+                .await
+                .map_err(refuse)?;
+            Ok(json!(rows).into())
+        })
+    }
+}
+
+fn company_input() -> Value {
+    object(&["company_id"], json!({"company_id":ident()}))
+}
+
+fn run_input() -> Value {
+    object(
+        &["company_id", "execution_id"],
+        json!({"company_id":ident(),"execution_id":ident()}),
+    )
+}
+
+fn order_input() -> Value {
+    object(
+        &["company_id", "order_id"],
+        json!({"company_id":ident(),"order_id":ident()}),
+    )
+}
+
+fn list_output() -> Value {
+    json!({"type":"array","items":{"type":"object"},"description":"Records visible to the caller in this company."})
+}
+
+macro_rules! read {
+    ($key:literal, $title:literal, $capability:expr, $input:ident, $table:ident) => {
+        Operation {
+            key: $key,
+            title: $title,
+            summary: $title,
+            keywords: &["production", "capture", "factory"],
+            capability: $capability,
+            input: $input,
+            output: list_output,
+            handler: Handler::Read(&Read(Table::$table)),
+            channels: Channels::Every,
+            step_up: &[],
+        }
+    };
 }
 
 macro_rules! write {
@@ -417,16 +531,22 @@ macro_rules! write {
 
 inventory::submit! { Contribution::new(DEFINITIONS, "factory/production_execution.capture", Provenance { module: "factory/production_execution", source: file!(), line: line!() }, &Definitions {
     operations: &[
+        read!("factory.production_execution.wastage.list", "List wastage on a run", FLOOR_VIEW, run_input, Wastage),
+        read!("factory.production_execution.measurement.list", "List measurements on a run", FLOOR_VIEW, run_input, Measurements),
+        read!("factory.production_execution.labour.list", "List labour on an order", FLOOR_VIEW, order_input, Labour),
+        read!("factory.production_execution.wastage_reason.list", "List wastage reasons", VIEW, company_input, Reasons),
+        read!("factory.production_execution.labour_role.list", "List labour roles", VIEW, company_input, Roles),
+        read!("factory.production_execution.measurement_type.list", "List measurement types", VIEW, company_input, Types),
         write!("factory.production_execution.wastage.record", "Record wastage", "Record scrapped material on a run. The quantity posts with the capture in one write.", WASTAGE_RECORD, wastage_record_input, Write::WastageRecord),
         write!("factory.production_execution.wastage.correct", "Correct wastage", "Replace a wastage record. The quantity difference posts as a correction.", WASTAGE_CORRECT, wastage_correct_input, Write::WastageCorrect),
         write!("factory.production_execution.measurement.record", "Record a measurement", "Record an observed value on a run. Send value as text, a number, or a boolean matching the type. A value outside the type's limits is flagged, not refused.", MEASUREMENT_RECORD, measurement_record_input, Write::MeasurementRecord),
         write!("factory.production_execution.measurement.correct", "Correct a measurement", "Replace a measurement. Send value the same way as a new record. The type, unit and limits stay as first recorded.", MEASUREMENT_CORRECT, measurement_correct_input, Write::MeasurementCorrect),
-        write!("factory.production_execution.labour.clock_in", "Clock in", "Open a labour entry for yourself. Send worker_user_id only when it is you.", LABOUR_RECORD, clock_in_input, Write::ClockIn),
-        write!("factory.production_execution.labour.clock_in_for", "Clock someone in", "Open a labour entry for a worker. An agent always uses this, not clock_in.", LABOUR_MANAGE, clock_in_for_input, Write::ClockIn),
-        write!("factory.production_execution.labour.clock_out", "Clock out", "Close your own open labour entry.", LABOUR_RECORD, clock_out_input, Write::ClockOut),
-        write!("factory.production_execution.labour.clock_out_for", "Clock someone out", "Close another worker's open labour entry. An agent always uses this, not clock_out.", LABOUR_MANAGE, clock_out_input, Write::ClockOut),
-        write!("factory.production_execution.labour.record", "Record labour", "Record a finished labour interval for yourself.", LABOUR_RECORD, labour_record_input, Write::LabourRecord),
-        write!("factory.production_execution.labour.record_for", "Record labour for someone", "Record a finished labour interval for a worker. An agent always uses this, not labour.record.", LABOUR_MANAGE, labour_record_for_input, Write::LabourRecord),
+        write!("factory.production_execution.labour.clock_in", "Clock in", "Open a labour entry for yourself. Send worker_user_id only when it is you.", LABOUR_RECORD, clock_in_input, Write::ClockIn(LABOUR_RECORD)),
+        write!("factory.production_execution.labour.clock_in_for", "Clock someone in", "Open a labour entry for a worker.", LABOUR_MANAGE, clock_in_for_input, Write::ClockIn(LABOUR_MANAGE)),
+        write!("factory.production_execution.labour.clock_out", "Clock out", "Close your own open labour entry.", LABOUR_RECORD, clock_out_input, Write::ClockOut(LABOUR_RECORD)),
+        write!("factory.production_execution.labour.clock_out_for", "Clock someone out", "Close another worker's open labour entry.", LABOUR_MANAGE, clock_out_input, Write::ClockOut(LABOUR_MANAGE)),
+        write!("factory.production_execution.labour.record", "Record labour", "Record a finished labour interval for yourself.", LABOUR_MANAGE, labour_record_input, Write::LabourRecord),
+        write!("factory.production_execution.labour.record_for", "Record labour for someone", "Record a finished labour interval for a worker.", LABOUR_MANAGE, labour_record_for_input, Write::LabourRecord),
         write!("factory.production_execution.labour.correct", "Correct labour", "Replace a labour entry. A closed interval cannot overlap the worker's other time.", LABOUR_MANAGE, labour_correct_input, Write::LabourCorrect),
         write!("factory.production_execution.wastage_reason.create", "Create a wastage reason", "Add a reason an operator can give for scrapped material.", MANAGE, reason_create_input, Write::ReasonCreate),
         write!("factory.production_execution.wastage_reason.update", "Update a wastage reason", "Change a wastage reason's label or whether operators can still choose it. Send only the fields that change.", MANAGE, reason_update_input, Write::ReasonUpdate),
@@ -441,6 +561,6 @@ inventory::submit! { Contribution::new(DEFINITIONS, "factory/production_executio
         summary: "Wastage, labour, measurements and the lists operators choose from.",
         keywords: &["wastage", "labour", "measurement", "clock", "capture"],
         capability: FLOOR_VIEW,
-        body: "These writes are the shop floor and its settings: wastage.record and wastage.correct; measurement.record and measurement.correct; labour.clock_in, clock_in_for, clock_out, clock_out_for, record, record_for and correct; wastage_reason, labour_role and measurement_type create and update. Each names company_id. A review runs the real write and rolls it back. Clocking or recording your own labour uses labour.record; doing it for someone else, and every agent write, uses labour.manage. The owner checks that again inside the write. Repeating a request_id returns the recorded row. No operation asks for a step-up code. Quantities are exact decimal strings.",
+        body: "These writes are the shop floor and its settings: wastage.record and wastage.correct; measurement.record and measurement.correct; labour.clock_in, clock_in_for, clock_out, clock_out_for, record, record_for and correct; wastage_reason, labour_role and measurement_type create and update. Each names company_id. A review runs the real write and rolls it back. Clock in and out for yourself with floor.view and labour.record. Clocking for someone else, recording a finished interval, and correcting labour require labour.manage. Use wastage.list, measurement.list, labour.list, wastage_reason.list, labour_role.list, and measurement_type.list to find existing records before a write that takes an ID. Repeating a request_id returns the recorded row. No operation asks for a step-up code. Quantities are exact decimal strings.",
     }],
 }) }

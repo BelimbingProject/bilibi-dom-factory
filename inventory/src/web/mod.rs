@@ -43,7 +43,7 @@ mod valuation_view;
 pub(crate) const SERVICE: &str = "factory/inventory.pages";
 
 /// The rows a list loads: Bilimbi asks for the facade's maximum.
-const ROWS: Option<i64> = Some(500);
+use crate::CATALOG_ROWS as ROWS;
 
 /// The module's page adapter; every field is shared by mounted states.
 #[derive(Clone)]

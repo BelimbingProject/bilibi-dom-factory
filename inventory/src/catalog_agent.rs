@@ -10,7 +10,8 @@ use crate::{
 };
 use bilibi_agent_api::{
     json::{Data, Output},
-    Channels, Definitions, Guide, Handler, Operation, OperationFuture, WriteHandler, DEFINITIONS,
+    Channels, Definitions, Guide, Handler, Operation, OperationClient, OperationFuture,
+    ReadHandler, WriteHandler, DEFINITIONS,
 };
 use bilibi_database::MutationTransaction;
 use bilibi_module_registry::{Contribution, Provenance};
@@ -35,22 +36,10 @@ fn id(input: &Value, field: &str) -> Result<i64> {
         .ok_or_else(|| bilibi_agent_api::invalid(field, "must be a positive integer"))
 }
 fn text(input: &Value, field: &str) -> String {
-    bilibi_agent_api::text_field(input, field)
+    input[field].as_str().unwrap_or_default().to_owned()
 }
 fn optional_text(input: &Value, field: &str) -> Option<String> {
-    match input.get(field) {
-        None | Some(Value::Null) => None,
-        Some(Value::String(value)) if value.trim().is_empty() => None,
-        Some(Value::String(value)) => Some(value.clone()),
-        _ => None,
-    }
-}
-fn kept_text(input: &Value, field: &str) -> Result<Option<String>> {
-    match input.get(field) {
-        None | Some(Value::Null) => Ok(None),
-        Some(Value::String(value)) => Ok(Some(value.clone())),
-        _ => Err(bilibi_agent_api::invalid(field, "must be text")),
-    }
+    input[field].as_str().map(str::to_owned)
 }
 fn properties(input: &Value) -> Result<Map<String, Value>> {
     match input.get("properties") {
@@ -272,8 +261,8 @@ impl Write {
             }
             Self::MaterialUpdate => {
                 let item = ItemUpdate {
-                    title: kept_text(input, "title")?,
-                    description: kept_text(input, "description")?,
+                    title: optional_text(input, "title"),
+                    description: optional_text(input, "description"),
                     status: optional_text(input, "status"),
                     notes: None,
                     currency_code: optional_text(input, "currency_code"),
@@ -341,6 +330,16 @@ impl Write {
                 )
             }
         };
+        let mut record = record;
+        if crate::access::readable(tx.sql(), scope, company)
+            .await
+            .is_err()
+        {
+            record
+                .as_object_mut()
+                .expect("record object")
+                .retain(|key, _| matches!(key.as_str(), "id" | "item_id" | "unit_id"));
+        }
         Ok(json!({"summary": summary, "record": record}))
     }
 }
@@ -402,24 +401,24 @@ impl WriteHandler for Write {
 }
 
 fn object(required: &[&str], properties: Value) -> Value {
-    json!({"type":"object","additionalProperties":true,"required":required,"properties":properties})
+    json!({"type":"object","additionalProperties":false,"required":required,"properties":properties})
 }
 fn ident() -> Value {
     json!({"type":"integer","minimum":1})
 }
 fn saved_output() -> Value {
-    json!({"type":"object","description":"The saved Inventory record. A review omits ids assigned at commit."})
+    json!({"type":"object","description":"The write outcome and record IDs. Record details require configuration view. A review omits IDs assigned at commit."})
 }
 fn unit_create_input() -> Value {
     object(
         &["company_id", "code", "name"],
-        json!({"company_id":ident(),"code":{"type":"string","maxLength":32},"name":{"type":"string","maxLength":255}}),
+        json!({"company_id":ident(),"code":{"type":"string"},"name":{"type":"string"}}),
     )
 }
 fn unit_rename_input() -> Value {
     object(
         &["company_id", "unit_id", "name"],
-        json!({"company_id":ident(),"unit_id":ident(),"name":{"type":"string","maxLength":255}}),
+        json!({"company_id":ident(),"unit_id":ident(),"name":{"type":"string"}}),
     )
 }
 fn unit_retire_input() -> Value {
@@ -432,10 +431,10 @@ fn property_definition() -> Value {
     object(
         &["key", "label", "value_type"],
         json!({
-            "key": {"type":"string","maxLength":64},
-            "label": {"type":"string","maxLength":255},
+            "key": {"type":"string"},
+            "label": {"type":"string"},
             "value_type": {"type":"string","enum":["string","integer","decimal","boolean"]},
-            "unit": {"type":"string","maxLength":32,"nullable":true},
+            "unit": {"type":"string","nullable":true},
             "required": {"type":"boolean"}
         }),
     )
@@ -443,13 +442,13 @@ fn property_definition() -> Value {
 fn type_create_input() -> Value {
     object(
         &["company_id", "code", "name"],
-        json!({"company_id":ident(),"code":{"type":"string","maxLength":64},"name":{"type":"string","maxLength":255},"property_definitions":{"type":"array","items":property_definition()}}),
+        json!({"company_id":ident(),"code":{"type":"string"},"name":{"type":"string"},"property_definitions":{"type":"array","items":property_definition()}}),
     )
 }
 fn type_update_input() -> Value {
     object(
         &["company_id", "material_type_id"],
-        json!({"company_id":ident(),"material_type_id":ident(),"code":{"type":"string","maxLength":64},"name":{"type":"string","maxLength":255},"property_definitions":{"type":"array","items":property_definition()}}),
+        json!({"company_id":ident(),"material_type_id":ident(),"code":{"type":"string"},"name":{"type":"string"},"property_definitions":{"type":"array","items":property_definition()}}),
     )
 }
 fn type_retire_input() -> Value {
@@ -461,13 +460,13 @@ fn type_retire_input() -> Value {
 fn material_create_input() -> Value {
     object(
         &["company_id", "sku", "title", "native_unit_id"],
-        json!({"company_id":ident(),"sku":{"type":"string","maxLength":255},"title":{"type":"string","maxLength":255},"status":{"type":"string","maxLength":255,"nullable":true},"description":{"type":"string","nullable":true},"currency_code":{"type":"string","maxLength":3,"nullable":true},"native_unit_id":ident(),"material_type_id":{"type":"integer","minimum":1,"nullable":true},"properties":{"type":"object","additionalProperties":true}}),
+        json!({"company_id":ident(),"sku":{"type":"string"},"title":{"type":"string"},"status":{"type":"string","nullable":true},"description":{"type":"string","nullable":true},"currency_code":{"type":"string","nullable":true},"native_unit_id":ident(),"material_type_id":{"type":"integer","minimum":1,"nullable":true},"properties":{"type":"object","additionalProperties":true}}),
     )
 }
 fn material_update_input() -> Value {
     object(
         &["company_id", "item_id", "properties"],
-        json!({"company_id":ident(),"item_id":ident(),"title":{"type":"string","maxLength":255},"description":{"type":"string"},"status":{"type":"string","maxLength":255,"nullable":true},"currency_code":{"type":"string","maxLength":3,"nullable":true},"properties":{"type":"object","additionalProperties":true}}),
+        json!({"company_id":ident(),"item_id":ident(),"title":{"type":"string"},"description":{"type":"string"},"status":{"type":"string","nullable":true},"currency_code":{"type":"string","nullable":true},"properties":{"type":"object","additionalProperties":true}}),
     )
 }
 fn material_retire_input() -> Value {
@@ -479,7 +478,7 @@ fn material_retire_input() -> Value {
 fn conversion_input() -> Value {
     object(
         &["company_id", "item_id", "unit_id", "factor"],
-        json!({"company_id":ident(),"item_id":ident(),"unit_id":ident(),"factor":{"type":"string","maxLength":40,"description":"Positive exact decimal: one of this unit equals this many native units."}}),
+        json!({"company_id":ident(),"item_id":ident(),"unit_id":ident(),"factor":{"type":"string","description":"Positive exact decimal: one of this unit equals this many native units."}}),
     )
 }
 fn settings_input() -> Value {
@@ -487,8 +486,73 @@ fn settings_input() -> Value {
     // that override; a present list replaces it. Currency stays a nullable string.
     object(
         &["company_id", "default_currency_code"],
-        json!({"company_id":ident(),"statuses":{"type":"array","items":{"type":"string"}},"default_currency_code":{"type":"string","nullable":true,"maxLength":3}}),
+        json!({"company_id":ident(),"statuses":{"type":"array","items":{"type":"string"}},"default_currency_code":{"type":"string","nullable":true}}),
     )
+}
+
+enum Read {
+    Units,
+    Types,
+    Materials,
+    Conversions,
+}
+
+impl ReadHandler for Read {
+    fn owner(&self) -> &'static str {
+        "factory/inventory"
+    }
+
+    fn call<'a>(
+        &'a self,
+        client: &'a dyn OperationClient,
+        scope: &'a Scope,
+        input: &'a Value,
+    ) -> OperationFuture<'a> {
+        Box::pin(async move {
+            let conn = client.sql_client().await?;
+            let company = id(input, "company_id")?;
+            let rows: Vec<Value> = match self {
+                Self::Units => units::list(conn, scope, company, crate::CATALOG_ROWS)
+                    .await.map_err(refuse)?.iter().map(crate::agent_operations::unit_json).collect(),
+                Self::Types => material_types::list(conn, scope, company, crate::CATALOG_ROWS)
+                    .await.map_err(refuse)?.iter().map(type_body).collect(),
+                Self::Materials => materials::list(conn, scope, company, crate::CATALOG_ROWS)
+                    .await.map_err(refuse)?.iter().map(material_body).collect(),
+                Self::Conversions => conversions::list(conn, scope, company, id(input, "item_id")?)
+                    .await.map_err(refuse)?.iter().map(|row| json!({
+                        "id": row.id, "item_id": row.item_id, "unit_id": row.unit.id,
+                        "unit_code": row.unit.code, "factor": row.factor.normalize().to_string(),
+                        "version": row.version,
+                    })).collect(),
+            };
+            Ok(json!(rows).into())
+        })
+    }
+}
+
+fn company_input() -> Value {
+    object(&["company_id"], json!({"company_id":ident()}))
+}
+
+fn list_output() -> Value {
+    json!({"type":"array","items":{"type":"object"},"description":"Records visible in the company catalog."})
+}
+
+macro_rules! read {
+    ($key:literal, $title:literal, $input:ident, $handler:ident) => {
+        Operation {
+            key: $key,
+            title: $title,
+            summary: $title,
+            keywords: &["inventory", "catalog", "factory"],
+            capability: CONFIGURATION_VIEW,
+            input: $input,
+            output: list_output,
+            handler: Handler::Read(&Read::$handler),
+            channels: Channels::Every,
+            step_up: &[],
+        }
+    };
 }
 
 macro_rules! write {
@@ -510,6 +574,10 @@ macro_rules! write {
 
 inventory::submit! { Contribution::new(DEFINITIONS, "factory/inventory.catalog", Provenance { module: "factory/inventory", source: file!(), line: line!() }, &Definitions {
     operations: &[
+        read!("factory.inventory.unit.list", "List units", company_input, Units),
+        read!("factory.inventory.material_type.list", "List material types", company_input, Types),
+        read!("factory.inventory.material.list", "List materials", company_input, Materials),
+        read!("factory.inventory.conversion.list", "List an item's conversions", material_retire_input, Conversions),
         write!("factory.inventory.unit.create", "Create a unit", "Create a company unit of measure. Its code is unique in the company.", unit_create_input, Write::UnitCreate),
         write!("factory.inventory.unit.rename", "Rename a unit", "Change a unit's name. Its code stays, so conversion and posting history keep their meaning.", unit_rename_input, Write::UnitRename),
         write!("factory.inventory.unit.retire", "Retire a unit", "Retire a unit that is not an active material's native unit. History keeps the id.", unit_retire_input, Write::UnitRetire),
@@ -528,6 +596,6 @@ inventory::submit! { Contribution::new(DEFINITIONS, "factory/inventory.catalog",
         summary: "Units, material types, materials, conversions and item settings.",
         keywords: &["unit", "material", "conversion", "item", "settings", "inventory"],
         capability: CONFIGURATION_VIEW,
-        body: "These writes are the Inventory pages: factory.inventory.unit.create, unit.rename and unit.retire; material_type.create, .update and .retire; material.create, .update and .retire; conversion.define; item_settings.configure. Each names company_id. A review runs the real write and rolls it back, so it refuses what the commit will refuse. Creating a material also needs commerce.inventory.item.create, and updating one needs commerce.inventory.item.update; the facade checks both inside the write. Item statuses and the default currency are the company's settings: omit statuses to clear that override, and send null for the currency to clear it. No operation asks for a step-up code. Quantities and conversion factors are exact decimal strings.",
+        body: "Use unit.list, material_type.list, material.list, and conversion.list to find existing records before a write that takes an ID. These writes are the Inventory pages: factory.inventory.unit.create, unit.rename and unit.retire; material_type.create, .update and .retire; material.create, .update and .retire; conversion.define; item_settings.configure. Each names company_id. A review runs the real write and rolls it back, so it refuses what the commit will refuse. Creating a material also needs commerce.inventory.item.create, and updating one needs commerce.inventory.item.update; the facade checks both inside the write. Item statuses and the default currency are the company's settings: omit statuses to clear that override, and send null for the currency to clear it. No operation asks for a step-up code. Quantities and conversion factors are exact decimal strings.",
     }],
 }) }
