@@ -21,9 +21,9 @@ confirmations verbatim.
 - Keep this Domain free of every other Domain: never add a Cargo dependency, a
   descriptor edge, a port call or a SQL reference (a table or column name) to
   another Domain container, because the containers must mount and build alone.
-  A cross-domain flow will use Base domain events (a Platform slice in
-  progress); until then leave a clearly named `TODO(<seam>)` where it belongs
-  and reach across nothing.
+  A cross-domain flow uses Base domain events (`apps/base/events/README.md`).
+  Factory Inventory subscribes to `commerce/sales.delivery_delivered` version 1
+  and deducts tracked finished goods (`inventory/README.md`, Delivery issues).
 - Between modules of this Domain, depend only on a facade, declared in the
   module's descriptor and `Cargo.toml`, only where Bilimbi has the same edge
   (Product Definition → Inventory; Production Execution → Inventory and Product

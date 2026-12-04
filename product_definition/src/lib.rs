@@ -618,6 +618,9 @@ impl ProductDefinition {
                 message: "has already been taken",
             });
         }
+        self.inventory
+            .finished_yield_on(tx, scope, company, new.product_id, new.item_id)
+            .await?;
         store::insert(
             tx,
             scope,

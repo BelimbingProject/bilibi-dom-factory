@@ -15,6 +15,10 @@ name = "product-definition"
 path = "src/product_definition.rs"
 
 [[bin]]
+name = "delivery-issues"
+path = "src/delivery_issues.rs"
+
+[[bin]]
 name = "genealogy"
 path = "src/genealogy.rs"
 
@@ -37,6 +41,8 @@ bilibi-agent = { path = "../../../../core/agent" }
 bilibi-agent-api = { path = "../../../../base/agent_api" }
 bilibi-authz = { path = "../../../../base/authz" }
 bilibi-database = { path = "../../../../base/database" }
+bilibi-events = { path = "../../../../base/events" }
+bilibi-queue = { path = "../../../../base/queue" }
 bilibi-database-pool = { path = "../../../../base/database/pool" }
 bilibi-person = { path = "../../../../core/person" }
 bilibi-tenancy = { path = "../../../../base/tenancy" }
