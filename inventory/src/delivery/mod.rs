@@ -192,71 +192,6 @@ impl Inventory {
         }
     }
 
-    /// The subscriber's decision for one delivered line, on the caller's
-    /// transaction. `Ok(None)` means the line was acknowledged without a
-    /// deduction (not a finished good, not tracked, already deducted). A
-    /// missing issue location or unusable unit is refused so delivery can
-    /// try again. Posting the stock movement is [`Inventory::post_delivery_deduction`].
-    pub async fn accept_delivered_line(
-        &self,
-        tx: &mut MutationTransaction<'_>,
-        scope: &Scope,
-        payload: &Value,
-        event_key: &str,
-    ) -> Result<Option<i64>, Error> {
-        let Some(accepted) = self
-            .prepare(tx.sql(), scope.tenant(), payload, event_key)
-            .await?
-        else {
-            return Ok(None);
-        };
-        if already_recorded(tx.sql(), scope.tenant(), &accepted).await? {
-            return Ok(None);
-        }
-        let tenant = scope.tenant();
-        let id = tx
-            .mutate(move |sql| {
-                Box::pin(async move {
-                    let change = insert_row(sql, tenant, &accepted)
-                        .await
-                        .map_err(database_error)?
-                        .ok_or(bilibi_database::Error::Conflict)?;
-                    let id = change.id;
-                    Ok((id, vec![change]))
-                })
-            })
-            .await?;
-        Ok(Some(id))
-    }
-
-    /// Posts the consumption for a deduction the subscriber recorded, or
-    /// returns the posting already recorded for it. Safe to call again.
-    pub async fn post_delivery_deduction(
-        &self,
-        db: &mut Db,
-        scope: &Scope,
-        deduction_id: i64,
-    ) -> Result<crate::MaterialTransaction, Error> {
-        let client = db.get_mut().await.map_err(bilibi_database::Error::from)?;
-        let mut tx = self
-            .mutations
-            .begin(
-                client,
-                scope.mutation_context("factory.inventory.deliver_finished_goods"),
-            )
-            .await?;
-        match self.settle_deduction(&mut tx, scope, deduction_id).await {
-            Ok(saved) => {
-                tx.commit().await?;
-                Ok(saved)
-            }
-            Err(error) => {
-                tx.rollback().await?;
-                Err(error)
-            }
-        }
-    }
-
     async fn accept_event(
         &self,
         tx: &Transaction<'_>,
@@ -624,7 +559,7 @@ async fn posted_unit(
 ) -> Result<Option<i64>, Error> {
     let rows = sql
         .query(
-            "SELECT u.id, u.id = m.native_unit_id AS native, EXISTS (SELECT 1 FROM factory_inventory_unit_conversions c WHERE c.company_id=m.company_id AND c.material_id=m.id AND c.unit_id=u.id) AS conversion FROM factory_inventory_units u JOIN factory_inventory_materials m ON m.company_id=u.company_id AND m.id=$4 WHERE u.tenant_id=$1 AND u.company_id=$2 AND u.retired_at IS NULL AND lower(u.code)=lower($3)",
+            "SELECT u.id, u.id = m.native_unit_id AS native, EXISTS (SELECT 1 FROM factory_inventory_unit_conversions c WHERE c.company_id=m.company_id AND c.material_id=m.id AND c.unit_id=u.id) AS conversion FROM factory_inventory_units u JOIN factory_inventory_materials m ON m.company_id=u.company_id AND m.id=$4 WHERE u.tenant_id=$1 AND u.company_id=$2 AND u.retired_at IS NULL AND u.code=$3",
             &[&tenant, &company_id, &unit_code, &material_id],
         )
         .await?;
@@ -639,26 +574,6 @@ async fn posted_unit(
     } else {
         Err(invalid("unit", "does not match one unit of this material"))
     }
-}
-
-async fn already_recorded(
-    sql: &Transaction<'_>,
-    tenant: i64,
-    accepted: &Accepted,
-) -> Result<bool, Error> {
-    Ok(sql
-        .query_opt(
-            "SELECT 1 FROM factory_inventory_delivery_deductions WHERE tenant_id=$1 AND company_id=$2 AND (event_key=$3 OR (delivery_id=$4 AND line_number=$5))",
-            &[
-                &tenant,
-                &accepted.company_id,
-                &accepted.event_key,
-                &accepted.delivery_id,
-                &accepted.line_number,
-            ],
-        )
-        .await?
-        .is_some())
 }
 
 async fn insert_row(
