@@ -816,6 +816,19 @@ impl Inventory {
         ledger::position(client, scope, company_id, item_id, location_id).await
     }
 
+    /// Unidentified stock of `item` at `location`: entries whose identity is null.
+    pub(crate) async fn get_unidentified_stock_position(
+        &self,
+        db: &Db,
+        scope: &Scope,
+        company_id: i64,
+        item_id: i64,
+        location_id: i64,
+    ) -> Result<StockPosition> {
+        connection!(db, client);
+        ledger::unidentified_position(client, scope, company_id, item_id, location_id).await
+    }
+
     /// The shared company-defined property vocabulary for material and resource types.
     pub fn normalize_property_definitions(
         definitions: &[PropertyDefinition],

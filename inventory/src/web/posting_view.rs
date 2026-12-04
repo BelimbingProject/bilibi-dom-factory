@@ -2,7 +2,7 @@
 use super::{action, buttons, posting::*, text, Notice};
 use bilibi_database::Result;
 use bilibi_ui::{
-    Button, ButtonVariant, Choice, Combobox, Field, Fold, Form, Html, InputKind, Modal, ModalWidth,
+    Button, ButtonVariant, Choice, Combobox, Field, Form, Html, InputKind, Modal, ModalWidth,
 };
 use bilibi_ui::{FlashGroup, Header, PageVariant};
 
@@ -179,17 +179,6 @@ pub(super) fn posting_modal(form: &PostForm, catalog: &Catalog) -> Result<Html> 
                 .attr("inputmode", "decimal")
                 .hint("Optional cost per native unit. Leave blank to book the receipt at zero until you settle it."),
         )?);
-        fields.push(&super::render(Fold {
-            id: "posting-weigh",
-            title: "Weigh ticket",
-            summary: "Optional. Gross, tare and net for a weighed receipt.",
-            open: form
-                .errors
-                .banner
-                .as_deref()
-                .is_some_and(|banner| banner.contains("weigh")),
-            body: weigh_fields(form, catalog)?,
-        })?);
     }
     let mut actions = Vec::new();
     actions.push(super::render(Button {
@@ -303,59 +292,6 @@ fn count_fields(form: &PostForm, catalog: &Catalog, item_id: Option<i64>) -> Res
             .attr("inputmode", "decimal")
             .hint("Per native unit. Leave blank to record the quantity change at zero cost.")
             .errors(form.errors.field_errors("unit_cost", "Unit cost")),
-    )?);
-    Ok(body)
-}
-
-fn weigh_fields(form: &PostForm, catalog: &Catalog) -> Result<Html> {
-    let mut body = Html::EMPTY;
-    for (key, label, value, hint) in [
-        (
-            "supplier_declared",
-            "Supplier declared net",
-            &form.supplier_declared,
-            "The quantity the supplier stated.",
-        ),
-        (
-            "measured_gross",
-            "Measured gross",
-            &form.measured_gross,
-            "What the scale showed before tare.",
-        ),
-        (
-            "tare",
-            "Tare",
-            &form.tare,
-            "The container weight. Use 0 when there is none.",
-        ),
-        (
-            "net",
-            "Measured net",
-            &form.net,
-            "Gross minus tare. This becomes the received quantity.",
-        ),
-    ] {
-        body.push(&super::render(
-            Field::in_form("posting", key)
-                .label(label)
-                .value(value)
-                .attr("inputmode", "decimal")
-                .hint(hint),
-        )?);
-    }
-    body.push(&super::render(combo(
-        "weigh_unit_id",
-        "Weigh unit",
-        &form.weigh_unit_id,
-        "The unit of the ticket. The measured line must use it.",
-        catalog.unit_choices(),
-        &[],
-    ))?);
-    body.push(&super::render(
-        Field::in_form("posting", "weighing_point_ref")
-            .label("Weighing point")
-            .value(&form.weighing_point_ref)
-            .hint("The scale or weighbridge reference."),
     )?);
     Ok(body)
 }

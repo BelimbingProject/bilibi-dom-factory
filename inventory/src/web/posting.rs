@@ -125,12 +125,6 @@ pub(super) struct PostForm {
     pub(super) corrects_transaction_id: String,
     pub(super) book_quantity: String,
     pub(super) book_unit: String,
-    pub(super) supplier_declared: String,
-    pub(super) measured_gross: String,
-    pub(super) tare: String,
-    pub(super) net: String,
-    pub(super) weigh_unit_id: String,
-    pub(super) weighing_point_ref: String,
     pub(super) errors: ModalErrors,
 }
 
@@ -167,12 +161,6 @@ impl PostForm {
                 .unwrap_or_default(),
             book_quantity: String::new(),
             book_unit: String::new(),
-            supplier_declared: String::new(),
-            measured_gross: String::new(),
-            tare: String::new(),
-            net: String::new(),
-            weigh_unit_id: String::new(),
-            weighing_point_ref: String::new(),
             errors: ModalErrors::default(),
         }
     }
@@ -206,12 +194,6 @@ fn take_form(form: &mut PostForm, value: &Value) -> Result<()> {
     set(&mut form.reason, "reason");
     set(&mut form.counted_quantity, "counted_quantity");
     set(&mut form.corrects_transaction_id, "corrects_transaction_id");
-    set(&mut form.supplier_declared, "supplier_declared");
-    set(&mut form.measured_gross, "measured_gross");
-    set(&mut form.tare, "tare");
-    set(&mut form.net, "net");
-    set(&mut form.weigh_unit_id, "weigh_unit_id");
-    set(&mut form.weighing_point_ref, "weighing_point_ref");
     Ok(())
 }
 
@@ -280,7 +262,7 @@ async fn load_book(
         return Ok(());
     }
     match inventory
-        .get_stock_position(db, ctx.scope, ctx.company, item_id, location_id)
+        .get_unidentified_stock_position(db, ctx.scope, ctx.company, item_id, location_id)
         .await
     {
         Ok(position) => {
@@ -464,13 +446,9 @@ async fn build_payload(form: &mut PostForm, db: &Db, ctx: &Ctx<'_>) -> Result<Op
         }
         PostAction::Receipt | PostAction::Issue => {
             let location = form.location_id.clone();
-            let net = form.net.clone();
+            let quantity = form.quantity.clone();
             require_id(form, &location, "location_id", "Choose a location.");
             put_id(&mut line, "location_id", &location);
-            if form.action == PostAction::Receipt && weigh_complete(form) {
-                form.quantity = net.trim().to_owned();
-            }
-            let quantity = form.quantity.clone();
             put_quantity(form, &mut line, &quantity, "quantity", "Give the quantity.");
         }
     }
@@ -500,7 +478,6 @@ async fn build_payload(form: &mut PostForm, db: &Db, ctx: &Ctx<'_>) -> Result<Op
         let cost = params::blank_to_none(Some(unit_cost.trim())).unwrap_or_else(|| "0".into());
         line.insert("unit_cost".into(), json!(cost));
     }
-    let weigh = weigh_payload(form);
     if form.errors.banner.is_some() || !form.errors.fields.is_empty() {
         return Ok(None);
     }
@@ -521,9 +498,6 @@ async fn build_payload(form: &mut PostForm, db: &Db, ctx: &Ctx<'_>) -> Result<Op
         if let Some(id) = params::positive_id(Some(form.corrects_transaction_id.as_str())) {
             payload.insert("corrects_transaction_id".into(), json!(id));
         }
-    }
-    if let Some(weigh) = weigh {
-        payload.insert("receipt_measurement".into(), weigh);
     }
     Ok(Some(Value::Object(payload)))
 }
@@ -554,50 +528,6 @@ fn put_quantity(
             None
         }
     };
-}
-
-fn weigh_complete(form: &PostForm) -> bool {
-    [
-        form.supplier_declared.trim(),
-        form.measured_gross.trim(),
-        form.tare.trim(),
-        form.net.trim(),
-        form.weigh_unit_id.trim(),
-        form.weighing_point_ref.trim(),
-    ]
-    .iter()
-    .all(|field| !field.is_empty())
-}
-
-fn weigh_payload(form: &mut PostForm) -> Option<Value> {
-    if form.action != PostAction::Receipt {
-        return None;
-    }
-    let fields = [
-        form.supplier_declared.trim(),
-        form.measured_gross.trim(),
-        form.tare.trim(),
-        form.net.trim(),
-        form.weigh_unit_id.trim(),
-        form.weighing_point_ref.trim(),
-    ];
-    if fields.iter().all(|field| field.is_empty()) {
-        return None;
-    }
-    if fields.iter().any(|field| field.is_empty()) {
-        form.errors.banner =
-            Some("Fill every weigh-ticket field, or leave the ticket blank.".into());
-        return None;
-    }
-    let unit_id = params::positive_id(Some(form.weigh_unit_id.trim()))?;
-    Some(json!({
-        "supplier_declared": form.supplier_declared.trim(),
-        "measured_gross": form.measured_gross.trim(),
-        "tare": form.tare.trim(),
-        "net": form.net.trim(),
-        "unit_id": unit_id,
-        "weighing_point_ref": form.weighing_point_ref.trim(),
-    }))
 }
 
 pub(super) async fn commit_location(

@@ -1,6 +1,6 @@
 //! Choices and labels shared by the stock and lot pages.
 use super::{valuation_shared::quantity_with_unit, Ctx, Notice};
-use crate::{ledger_request::Observation, IdentityKind, Location, MaterialTransaction, Unit};
+use crate::{ledger_request::Observation, IdentityKind, Location, MaterialTransaction};
 use bilibi_database::{Db, Error, Result};
 use bilibi_ui::Choice;
 use std::collections::HashMap;
@@ -17,7 +17,6 @@ pub(super) struct MaterialChoice {
 pub(super) struct Catalog {
     pub(super) materials: Vec<MaterialChoice>,
     pub(super) locations: Vec<Location>,
-    pub(super) units: Vec<Unit>,
     pub(super) identities: Vec<crate::ListedIdentity>,
     pub(super) transactions: Vec<MaterialTransaction>,
 }
@@ -27,7 +26,6 @@ impl Catalog {
         Self {
             materials: Vec::new(),
             locations: Vec::new(),
-            units: Vec::new(),
             identities: Vec::new(),
             transactions: Vec::new(),
         }
@@ -65,14 +63,6 @@ impl Catalog {
         else {
             return Ok(None);
         };
-        let Some(units) = notice.take(
-            inventory
-                .list_units(db, ctx.scope, ctx.company, Some(500))
-                .await,
-        )?
-        else {
-            return Ok(None);
-        };
         let Some(identities) = notice.take(
             inventory
                 .list_identities(db, ctx.scope, ctx.company, None, None, None, Some(500))
@@ -103,7 +93,6 @@ impl Catalog {
                 })
                 .collect(),
             locations,
-            units,
             identities,
             transactions,
         }))
@@ -152,14 +141,6 @@ impl Catalog {
             .map(|location| {
                 Choice::new(&location.name, location.id.to_string()).detail(&location.code)
             })
-            .collect()
-    }
-
-    pub(super) fn unit_choices(&self) -> Vec<Choice> {
-        self.units
-            .iter()
-            .filter(|unit| !unit.retired)
-            .map(|unit| Choice::new(&unit.name, unit.id.to_string()).detail(&unit.code))
             .collect()
     }
 

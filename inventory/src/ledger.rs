@@ -216,6 +216,26 @@ pub(crate) async fn position(
     })
 }
 
+/// Stock of `item` at `location` with no lot or unit.
+pub(crate) async fn unidentified_position(
+    client: &(impl GenericClient + Sync),
+    scope: &Scope,
+    company: i64,
+    item: i64,
+    location: i64,
+) -> Result<StockPosition, Error> {
+    access::readable(client, scope, company).await?;
+    let (id, material) = materials::fetch(client, scope, company, item, "").await?;
+    location_exists(client, scope.tenant(), company, location).await?;
+    let quantity = client.query_one("SELECT COALESCE(sum(native_quantity),0)::text FROM factory_inventory_transaction_entries WHERE tenant_id=$1 AND company_id=$2 AND material_id=$3 AND location_id=$4 AND role='stock' AND identity_id IS NULL", &[&scope.tenant(),&company,&id,&location]).await?.get(0);
+    Ok(StockPosition {
+        item_id: item,
+        location_id: location,
+        quantity,
+        unit: material.native_unit,
+    })
+}
+
 /// The exact stock of `item` at `location` (decimal text), 0 when none. The
 /// caller has already proven access; this serves a review made inside a
 /// write's own transaction.

@@ -125,6 +125,47 @@ fn form(event: &str, name: &str, fields: &[(&str, &str)]) -> Value {
     payload
 }
 
+async fn stock_is(
+    inventory: &Inventory,
+    db: &mut bilibi_database::Db,
+    scope: &Scope,
+    company: i64,
+    item: i64,
+    location: i64,
+    quantity: &str,
+) -> Result<bool, Error> {
+    let position = inventory
+        .get_stock_position(db, scope, company, item, location)
+        .await?;
+    Ok(inventory
+        .same_quantity(db, scope, company, &position.quantity, quantity)
+        .await?)
+}
+
+async fn identity_at(
+    inventory: &Inventory,
+    db: &mut bilibi_database::Db,
+    scope: &Scope,
+    company: i64,
+    identity: i64,
+    location: i64,
+    quantity: &str,
+) -> Result<bool, Error> {
+    let positions = inventory
+        .get_identity_positions(db, scope, company, identity)
+        .await?;
+    let Some(position) = positions
+        .iter()
+        .find(|position| position.location.id == location)
+    else {
+        return Ok(false);
+    };
+    Ok(positions.len() == 1
+        && inventory
+            .same_quantity(db, scope, company, &position.quantity, quantity)
+            .await?)
+}
+
 #[tokio::main]
 async fn main() -> Result<(), Error> {
     if std::env::var("BILIBI_FACTORY_FIXTURE").as_deref() != Ok("disposable") {
@@ -245,21 +286,21 @@ async fn main() -> Result<(), Error> {
     let locations = inventory
         .list_locations(db, &manager.scope, company, None)
         .await?;
-    let bin_a = locations
+    let bin_a_id = locations
         .iter()
         .find(|row| row.code == "BIN-A")
         .ok_or("bin A")?
-        .id
-        .to_string();
-    let bin_b = locations
+        .id;
+    let bin_b_id = locations
         .iter()
         .find(|row| row.code == "BIN-B")
         .ok_or("bin B")?
-        .id
-        .to_string();
+        .id;
+    let bin_a = bin_a_id.to_string();
+    let bin_b = bin_b_id.to_string();
     let item_id = item.id.to_string();
 
-    fire(
+    let receipt_form = fire(
         db,
         &app,
         &mut stock,
@@ -267,6 +308,12 @@ async fn main() -> Result<(), Error> {
         json!({"type": "open_receipt"}),
     )
     .await?;
+    verify(
+        "a receipt form has no weigh ticket",
+        !receipt_form.contains("Weigh ticket")
+            && !receipt_form.contains("supplier_declared")
+            && !receipt_form.contains("weighing_point"),
+    )?;
     let received = fire(
         db,
         &app,
@@ -327,6 +374,10 @@ async fn main() -> Result<(), Error> {
         .into_iter()
         .next()
         .ok_or("receipt transaction")?;
+    verify(
+        "a page receipt stores no weigh ticket",
+        receipt.receipt_measurement.is_none(),
+    )?;
 
     fire(
         db,
@@ -361,6 +412,83 @@ async fn main() -> Result<(), Error> {
         &moved,
         "Transfer recorded.",
     )?;
+    let transfer_id = inventory
+        .list_transactions(
+            db,
+            &manager.scope,
+            company,
+            Some(item.id),
+            Some("transfer"),
+            None,
+        )
+        .await?
+        .into_iter()
+        .next()
+        .ok_or("transfer transaction")?
+        .id;
+    let mut transfer_page = mount(
+        db,
+        &pages,
+        &manager,
+        "movement",
+        HashMap::from([("id".into(), transfer_id.to_string())]),
+    )
+    .await?;
+    fire(
+        db,
+        &app,
+        &mut transfer_page,
+        &manager,
+        json!({"type": "open_count"}),
+    )
+    .await?;
+    let inbound = fire(
+        db,
+        &app,
+        &mut transfer_page,
+        &manager,
+        form(
+            "record_count",
+            "posting",
+            &[
+                ("counted_quantity", "10"),
+                ("reason", "Destination still holds the transfer"),
+                ("evidence", "COUNT-PRESET"),
+            ],
+        ),
+    )
+    .await?;
+    has(
+        "a count from a transfer uses the destination, not the empty source",
+        &inbound,
+        "Nothing to record",
+    )?;
+    verify(
+        "the transfer source stays empty",
+        stock_is(
+            &inventory,
+            db,
+            &manager.scope,
+            company,
+            item.id,
+            bin_a_id,
+            "0",
+        )
+        .await?,
+    )?;
+    verify(
+        "the transfer destination still holds ten",
+        stock_is(
+            &inventory,
+            db,
+            &manager.scope,
+            company,
+            item.id,
+            bin_b_id,
+            "10",
+        )
+        .await?,
+    )?;
 
     fire(
         db,
@@ -393,6 +521,70 @@ async fn main() -> Result<(), Error> {
         "issue recorded from the stock page",
         &issued,
         "Issue recorded.",
+    )?;
+    let issue_id = inventory
+        .list_transactions(
+            db,
+            &manager.scope,
+            company,
+            Some(item.id),
+            Some("consumption"),
+            None,
+        )
+        .await?
+        .into_iter()
+        .next()
+        .ok_or("issue transaction")?
+        .id;
+    let mut issue_page = mount(
+        db,
+        &pages,
+        &manager,
+        "movement",
+        HashMap::from([("id".into(), issue_id.to_string())]),
+    )
+    .await?;
+    fire(
+        db,
+        &app,
+        &mut issue_page,
+        &manager,
+        json!({"type": "open_count"}),
+    )
+    .await?;
+    let drawn_from = fire(
+        db,
+        &app,
+        &mut issue_page,
+        &manager,
+        form(
+            "record_count",
+            "posting",
+            &[
+                ("counted_quantity", "6"),
+                ("reason", "The issue preset is the location stock left"),
+                ("evidence", "COUNT-DRAW"),
+            ],
+        ),
+    )
+    .await?;
+    has(
+        "a count from an issue uses the location that was drawn",
+        &drawn_from,
+        "Nothing to record",
+    )?;
+    verify(
+        "the issue left six on the lot",
+        identity_at(
+            &inventory,
+            db,
+            &manager.scope,
+            company,
+            lot_id,
+            bin_b_id,
+            "6",
+        )
+        .await?,
     )?;
 
     let mut movement = mount(
@@ -555,6 +747,261 @@ async fn main() -> Result<(), Error> {
             rows.iter()
                 .any(|row| row["code"] == "LOT-A" && row["status"] == "depleted")
         }),
+    )?;
+
+    fire(
+        db,
+        &app,
+        &mut stock,
+        &manager,
+        json!({"type": "open_receipt"}),
+    )
+    .await?;
+    let unidentified = fire(
+        db,
+        &app,
+        &mut stock,
+        &manager,
+        form(
+            "record_receipt",
+            "posting",
+            &[
+                ("item_id", item_id.as_str()),
+                ("location_id", bin_a.as_str()),
+                ("quantity", "10"),
+                ("evidence", "POOL-U"),
+                ("identity_kind", "lot"),
+                ("observation", "measured"),
+            ],
+        ),
+    )
+    .await?;
+    has(
+        "unidentified receipt recorded from the stock page",
+        &unidentified,
+        "Receipt recorded.",
+    )?;
+    let pool_receipt_id = inventory
+        .list_transactions(
+            db,
+            &manager.scope,
+            company,
+            Some(item.id),
+            Some("receipt"),
+            None,
+        )
+        .await?
+        .into_iter()
+        .next()
+        .ok_or("unidentified receipt")?
+        .id
+        .to_string();
+    fire(
+        db,
+        &app,
+        &mut stock,
+        &manager,
+        json!({"type": "open_receipt"}),
+    )
+    .await?;
+    let pooled = fire(
+        db,
+        &app,
+        &mut stock,
+        &manager,
+        form(
+            "record_receipt",
+            "posting",
+            &[
+                ("item_id", item_id.as_str()),
+                ("location_id", bin_a.as_str()),
+                ("quantity", "10"),
+                ("evidence", "POOL-L"),
+                ("identity_kind", "lot"),
+                ("identity_code", "LOT-POOL"),
+                ("observation", "measured"),
+            ],
+        ),
+    )
+    .await?;
+    has(
+        "lot receipt beside unidentified stock",
+        &pooled,
+        "Receipt recorded.",
+    )?;
+    let pool_lot = inventory
+        .list_identities(
+            db,
+            &manager.scope,
+            company,
+            Some(item.id),
+            Some("lot"),
+            None,
+            None,
+        )
+        .await?
+        .into_iter()
+        .find(|row| row.identity.code == "LOT-POOL")
+        .ok_or("pool lot")?;
+    fire(
+        db,
+        &app,
+        &mut stock,
+        &manager,
+        json!({"type": "open_count"}),
+    )
+    .await?;
+    let refreshed = fire(
+        db,
+        &app,
+        &mut stock,
+        &manager,
+        form(
+            "record_count",
+            "posting",
+            &[
+                ("item_id", item_id.as_str()),
+                ("location_id", bin_a.as_str()),
+                ("counted_quantity", "10"),
+                ("corrects_transaction_id", pool_receipt_id.as_str()),
+                ("reason", "Show the unidentified book"),
+                ("evidence", "COUNT-POOL"),
+                ("refresh", "1"),
+            ],
+        ),
+    )
+    .await?;
+    verify(
+        "a blank lot shows the unidentified book, not the location total",
+        refreshed.contains("Counted quantity")
+            && !refreshed.contains("20 kg")
+            && !refreshed.contains("posting-error-alert"),
+    )?;
+    let matched_pool = fire(
+        db,
+        &app,
+        &mut stock,
+        &manager,
+        form(
+            "record_count",
+            "posting",
+            &[
+                ("item_id", item_id.as_str()),
+                ("location_id", bin_a.as_str()),
+                ("counted_quantity", "10"),
+                ("corrects_transaction_id", pool_receipt_id.as_str()),
+                ("reason", "Unidentified pile is already ten"),
+                ("evidence", "COUNT-POOL"),
+            ],
+        ),
+    )
+    .await?;
+    has(
+        "counting the unidentified pile records nothing",
+        &matched_pool,
+        "Nothing to record",
+    )?;
+    verify(
+        "the blank count leaves both piles in place",
+        stock_is(
+            &inventory,
+            db,
+            &manager.scope,
+            company,
+            item.id,
+            bin_a_id,
+            "20",
+        )
+        .await?
+            && identity_at(
+                &inventory,
+                db,
+                &manager.scope,
+                company,
+                pool_lot.identity.id,
+                bin_a_id,
+                "10",
+            )
+            .await?,
+    )?;
+    let pool_draw = fire(
+        db,
+        &app,
+        &mut stock,
+        &manager,
+        form(
+            "record_count",
+            "posting",
+            &[
+                ("item_id", item_id.as_str()),
+                ("location_id", bin_a.as_str()),
+                ("counted_quantity", "5"),
+                ("corrects_transaction_id", pool_receipt_id.as_str()),
+                ("reason", "Unidentified pile is five short"),
+                ("evidence", "COUNT-POOL-DRAW"),
+            ],
+        ),
+    )
+    .await?;
+    has(
+        "a blank lot can draw the unidentified pool",
+        &pool_draw,
+        "Count recorded.",
+    )?;
+    verify(
+        "the draw comes off unidentified stock and leaves the lot",
+        stock_is(
+            &inventory,
+            db,
+            &manager.scope,
+            company,
+            item.id,
+            bin_a_id,
+            "15",
+        )
+        .await?
+            && identity_at(
+                &inventory,
+                db,
+                &manager.scope,
+                company,
+                pool_lot.identity.id,
+                bin_a_id,
+                "10",
+            )
+            .await?,
+    )?;
+    let pool_count = inventory
+        .list_transactions(
+            db,
+            &manager.scope,
+            company,
+            Some(item.id),
+            Some("count"),
+            None,
+        )
+        .await?
+        .into_iter()
+        .next()
+        .ok_or("pool count")?;
+    let pool_line = pool_count
+        .entries
+        .iter()
+        .find(|entry| entry.role == "stock")
+        .ok_or("pool count line")?;
+    verify(
+        "the blank count line cites no lot",
+        pool_line.identity_id.is_none()
+            && pool_line.location_id == Some(bin_a_id)
+            && inventory
+                .same_quantity(
+                    db,
+                    &manager.scope,
+                    company,
+                    &pool_line.native_quantity,
+                    "-5",
+                )
+                .await?,
     )?;
 
     let mut viewer_stock = mount(db, &pages, &viewer, "stock", HashMap::new()).await?;
