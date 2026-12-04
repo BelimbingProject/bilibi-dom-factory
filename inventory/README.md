@@ -102,6 +102,23 @@ registered `PostingAuthority`, which an agent cannot hold. Production context
 keys are not in the schema, and correcting a production transaction is refused
 as `Unregistered posting authority`.
 
+Units, material types, materials, conversions and item settings are the same
+writes the Inventory pages submit. `src/catalog_agent.rs` contributes
+`factory.inventory.unit.create`, `unit.rename`, `unit.retire`,
+`material_type.create`, `material_type.update`, `material_type.retire`,
+`material.create`, `material.update`, `material.retire`, `conversion.define`
+and `item_settings.configure`. Each page event in `PageWrites` names that
+operation. The page calls `PageContracts::submit`, and the owner checks the
+capability again inside the transaction. Creating a material also needs
+`commerce.inventory.item.create`; updating one also needs
+`commerce.inventory.item.update`. Send the whole property map on update; an
+empty map clears recorded values. Omit item statuses to clear that override; send null for the default currency to clear it. No catalog operation asks for a step-up code.
+
+On a freshly migrated disposable database, `cargo run --bin page-parity` from
+`fixtures/walkthrough` creates one unit from the units page and one through
+the plan service as the same manager, checks that the two audit rows match,
+and checks that a viewer is refused on both doors without a write.
+
 ## Catalog rules
 
 - **Item master.** `commerce_inventory_items` keeps Belimbing's columns and

@@ -182,7 +182,10 @@ impl LiveState<Scope, Error> for floor::Floor {
             match request.input {
                 LiveInput::Params(query) => self.select(request.db, request.scope, query).await?,
                 LiveInput::Refresh => self.load(request.db, request.scope).await?,
-                LiveInput::Event(payload) => self.event(request.db, request.scope, payload).await?,
+                LiveInput::Event(payload) => {
+                    self.event(request.db, request.scope, request.credential, payload)
+                        .await?
+                }
             }
             Ok(LiveBody {
                 html: self.view()?,
@@ -200,7 +203,10 @@ impl LiveState<Scope, Error> for codes::Codes {
                 LiveInput::Params(_) | LiveInput::Refresh => {
                     self.load(request.db, request.scope).await?
                 }
-                LiveInput::Event(payload) => self.event(request.db, request.scope, payload).await?,
+                LiveInput::Event(payload) => {
+                    self.event(request.db, request.scope, request.credential, payload)
+                        .await?
+                }
             }
             Ok(LiveBody {
                 html: self.view()?,

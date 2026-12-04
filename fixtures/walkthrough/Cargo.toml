@@ -93,3 +93,8 @@ path = "src/factory_pages.rs"
 [[bin]]
 name = "lifecycle-and-editor"
 path = "src/lifecycle_and_editor/main.rs"
+
+# One units-page write and the same agent operation, on a fresh disposable database.
+[[bin]]
+name = "page-parity"
+path = "src/page_parity.rs"

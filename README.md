@@ -116,6 +116,8 @@ APP_ORIGIN=http://localhost:3012 bilibi-web run`), it ends by approving a real
 OAuth device grant and driving search, a refused direct write, a plan review,
 its commit and a refused replay through `/api/v1`.
 
+For the shared page and agent writes, use a separate freshly migrated disposable database and run `BILIBI_FACTORY_FIXTURE=disposable cargo run --bin page-parity` from the same fixture folder. It creates one unit from the units page and one through the plan service as the same manager, checks that the two audit rows match, and checks that a viewer is refused on both doors without a unit or an audit row. `factory.inventory.unit.create` declares no step-up.
+
 For XP1, use a separate freshly migrated disposable database and run
 `BILIBI_FACTORY_FIXTURE=disposable cargo run --bin production-execution` from
 the same fixture folder. It checks its runtime outcomes and exits nonzero on

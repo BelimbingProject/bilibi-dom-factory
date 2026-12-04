@@ -1,8 +1,9 @@
 //! `/factory/material-types` (Bilimbi `Web.MaterialTypesLive`): the company's
 //! material types and their property definitions, edited as JSON.
 use super::*;
-use crate::{MaterialType, MaterialTypeUpdate, NewMaterialType, PropertyDefinition};
+use crate::{MaterialType, PropertyDefinition};
 use bilibi_ui::{BuiltinColumn, Cell, Field, InputKind};
+use serde_json::json;
 
 #[derive(Clone)]
 struct Form {
@@ -73,6 +74,7 @@ impl MaterialTypes {
         &mut self,
         db: &mut bilibi_database::Db,
         ctx: &Ctx<'_>,
+        credential: &str,
         value: &Value,
     ) -> Result<()> {
         match event(value)? {
@@ -83,7 +85,7 @@ impl MaterialTypes {
                 self.notice.error = None;
             }
             "cancel_retire" => self.confirming = None,
-            kind @ ("new" | "edit" | "save_type" | "retire" | "retire_confirmed") => {
+            kind @ ("new" | "edit" | "save_type" | "retire" | "retire_type") => {
                 if !ctx.can_manage(db).await? {
                     self.confirming = None;
                     self.notice.denied("manage material types");
@@ -96,12 +98,12 @@ impl MaterialTypes {
                         self.notice.error = None;
                     }
                     "edit" => self.start_edit(db, ctx, value).await?,
-                    "save_type" => self.save(db, ctx, value).await?,
+                    "save_type" => self.save(db, ctx, credential, value).await?,
                     "retire" => match record_id(value) {
                         Some(id) => self.confirming = Some(id),
                         None => self.notice.say("Material type not found."),
                     },
-                    _ => self.retire(db, ctx).await?,
+                    _ => self.retire(db, ctx, credential).await?,
                 }
             }
             _ => return Err(Error::Invalid),
@@ -140,6 +142,7 @@ impl MaterialTypes {
         &mut self,
         db: &mut bilibi_database::Db,
         ctx: &Ctx<'_>,
+        credential: &str,
         value: &Value,
     ) -> Result<()> {
         let posted = params::form_values_checked(value, "type", params::FIELD_LIMIT)
@@ -152,54 +155,65 @@ impl MaterialTypes {
                 .cloned()
                 .unwrap_or_default(),
         };
-        let saved =
-            match serde_json::from_str::<Vec<PropertyDefinition>>(&form.property_definitions) {
-                Err(_) => Err(crate::Error::InvalidPropertyDefinitions),
-                Ok(definitions) => match self.edit {
-                    Edit::New => {
-                        let new = NewMaterialType {
-                            code: form.code.clone(),
-                            name: form.name.clone(),
-                            property_definitions: definitions,
-                        };
-                        ctx.inventory()
-                            .create_material_type(db, ctx.scope, ctx.company, &new)
-                            .await
-                    }
-                    Edit::Record(id) => {
-                        let update = MaterialTypeUpdate {
-                            code: Some(form.code.clone()),
-                            name: Some(form.name.clone()),
-                            property_definitions: Some(definitions),
-                        };
-                        ctx.inventory()
-                            .update_material_type(db, ctx.scope, ctx.company, id, &update)
-                            .await
-                    }
-                    Edit::Closed => Err(crate::Error::MaterialTypeNotFound),
-                },
-            };
-        if self.notice.take(saved)?.is_some() {
-            self.edit = Edit::Closed;
-            self.load(db, ctx).await?;
-            self.notice.saved("Material type saved.");
-        } else {
+        let definitions =
+            serde_json::from_str::<Vec<PropertyDefinition>>(&form.property_definitions);
+        let Ok(definitions) = definitions else {
             self.form = form;
+            self.notice.say("Invalid property definitions");
+            return Ok(());
+        };
+        let (contract, input) = match self.edit {
+            Edit::New => (
+                "factory.inventory.material_type.create",
+                json!({"company_id": ctx.company, "code": form.code, "name": form.name, "property_definitions": definitions}),
+            ),
+            Edit::Record(id) => (
+                "factory.inventory.material_type.update",
+                json!({"company_id": ctx.company, "material_type_id": id, "code": form.code, "name": form.name, "property_definitions": definitions}),
+            ),
+            Edit::Closed => {
+                self.notice.say("Material type not found.");
+                return Ok(());
+            }
+        };
+        match submit(ctx, db, credential, "save_type", contract, &input).await? {
+            Ok(_) => {
+                self.edit = Edit::Closed;
+                self.load(db, ctx).await?;
+                self.notice.saved("Material type saved.");
+            }
+            Err(message) => {
+                self.form = form;
+                self.notice.say(&message);
+            }
         }
         Ok(())
     }
 
-    async fn retire(&mut self, db: &mut bilibi_database::Db, ctx: &Ctx<'_>) -> Result<()> {
+    async fn retire(
+        &mut self,
+        db: &mut bilibi_database::Db,
+        ctx: &Ctx<'_>,
+        credential: &str,
+    ) -> Result<()> {
         let Some(id) = self.confirming.take() else {
             return Ok(());
         };
-        let retired = ctx
-            .inventory()
-            .retire_material_type(db, ctx.scope, ctx.company, id)
-            .await;
-        if self.notice.take(retired)?.is_some() {
-            self.load(db, ctx).await?;
-            self.notice.saved("Material type retired.");
+        match submit(
+            ctx,
+            db,
+            credential,
+            "retire_type",
+            "factory.inventory.material_type.retire",
+            &json!({"company_id": ctx.company, "material_type_id": id}),
+        )
+        .await?
+        {
+            Ok(_) => {
+                self.load(db, ctx).await?;
+                self.notice.saved("Material type retired.");
+            }
+            Err(message) => self.notice.say(&message),
         }
         Ok(())
     }
@@ -283,6 +297,7 @@ impl MaterialTypes {
                 "Retire this material type?",
                 "Retire",
                 "Retiring…",
+                "retire_type",
             )?);
         }
         layout(

@@ -10,7 +10,8 @@ use bilibi_database::Db;
 use bilibi_tenancy::Scope;
 use serde_json::{json, Value};
 
-fn capability(scope: &Scope, worker: i64) -> &'static str {
+/// Self-service labour uses record; recording for someone else, or any agent, uses manage.
+pub(crate) fn required_capability(scope: &Scope, worker: i64) -> &'static str {
     if scope.agent().is_none() && worker == scope.user() {
         LABOUR_RECORD
     } else {
@@ -106,23 +107,6 @@ impl ProductionExecution {
         clock: bool,
         attrs: &Value,
     ) -> Result<Value> {
-        let worker = if correction.is_none() {
-            if attrs["worker_user_id"].is_null() && scope.agent().is_none() {
-                scope.user()
-            } else {
-                capture::id(attrs, "worker_user_id")
-                    .map_err(|_| Error::Capture("Worker not found"))?
-            }
-        } else {
-            0
-        };
-        let cap = if correction.is_some() {
-            LABOUR_MANAGE
-        } else {
-            capability(scope, worker)
-        };
-        let recorder = self.capture_authorize(db, scope, company, cap).await?;
-        let request = capture::request(attrs)?.to_owned();
         let c = db.get_mut().await.map_err(bilibi_database::Error::from)?;
         let mut tx = self
             .mutations
@@ -137,6 +121,42 @@ impl ProductionExecution {
                 }),
             )
             .await?;
+        let result = self
+            .labour_on(&mut tx, scope, company, target, correction, clock, attrs)
+            .await;
+        capture::finish(tx, result).await
+    }
+    /// The labour write on the caller's transaction. See wastage for replay.
+    pub(crate) async fn labour_on(
+        &self,
+        tx: &mut bilibi_database::MutationTransaction<'_>,
+        scope: &Scope,
+        company: i64,
+        target: i64,
+        correction: Option<i64>,
+        clock: bool,
+        attrs: &Value,
+    ) -> Result<(Value, bool)> {
+        let worker = if correction.is_none() {
+            if attrs["worker_user_id"].is_null() && scope.agent().is_none() {
+                scope.user()
+            } else {
+                capture::id(attrs, "worker_user_id")
+                    .map_err(|_| Error::Capture("Worker not found"))?
+            }
+        } else {
+            0
+        };
+        let cap = if correction.is_some() {
+            LABOUR_MANAGE
+        } else {
+            required_capability(scope, worker)
+        };
+        let recorder = capture::recorded(scope)?;
+        bilibi_company::authorize_work_target(tx.sql(), scope, company, cap)
+            .await
+            .map_err(|_| Error::Capture("Capture not authorized"))?;
+        let request = capture::request(attrs)?.to_owned();
         let result=async{
             capture::writable(tx.sql(),scope,company,cap).await?;
             let mut row=if let Some(id)=correction{
@@ -189,9 +209,9 @@ impl ProductionExecution {
             row["request_fingerprint"]=json!(fp);
             for (stopper,recorded) in [("stopped_by_type","recorded_by_type"),("stopped_by_id","recorded_by_id"),("stopped_by_acting_for_user_id","recorded_by_acting_for_user_id")]{row[stopper]=if closed{recorder[recorded].clone()}else{Value::Null};}
             capture::merge(&mut row,recorder);
-            Ok((capture::insert(&mut tx,scope,company,Table::Labour,row).await?,true))
+            Ok((capture::insert(tx,scope,company,Table::Labour,row).await?,true))
         }.await;
-        capture::finish(tx, result).await
+        result
     }
     pub async fn clock_out(
         &self,
@@ -200,10 +220,30 @@ impl ProductionExecution {
         company: i64,
         entry: i64,
     ) -> Result<Value> {
-        capture::recorded(scope)?;
-        let c = db.get().await.map_err(bilibi_database::Error::from)?;
+        let c = db.get_mut().await.map_err(bilibi_database::Error::from)?;
+        let mut tx = self
+            .mutations
+            .begin(
+                c,
+                scope.mutation_context("factory.production_execution.clock_out"),
+            )
+            .await?;
+        let result = self.clock_out_on(&mut tx, scope, company, entry).await;
+        capture::finish(tx, result).await
+    }
+    /// Closes an open labour entry on the caller's transaction. The worker on
+    /// the entry chooses record or manage, and a company the recorder cannot
+    /// reach is still "Recorder company mismatch".
+    pub(crate) async fn clock_out_on(
+        &self,
+        tx: &mut bilibi_database::MutationTransaction<'_>,
+        scope: &Scope,
+        company: i64,
+        entry: i64,
+    ) -> Result<(Value, bool)> {
+        let recorder = capture::recorded(scope)?;
         if !bilibi_company::reachable(
-            &**c,
+            tx.sql(),
             scope,
             company
                 .try_into()
@@ -213,17 +253,11 @@ impl ProductionExecution {
         {
             return Err(Error::Capture("Recorder company mismatch"));
         }
-        let old = capture::get(&**c, scope, company, Table::Labour, entry).await?;
-        let cap = capability(scope, capture::id(&old, "worker_user_id")?);
-        let recorder = self.capture_authorize(db, scope, company, cap).await?;
-        let c = db.get_mut().await.map_err(bilibi_database::Error::from)?;
-        let mut tx = self
-            .mutations
-            .begin(
-                c,
-                scope.mutation_context("factory.production_execution.clock_out"),
-            )
-            .await?;
+        let old = capture::get(tx.sql(), scope, company, Table::Labour, entry).await?;
+        let cap = required_capability(scope, capture::id(&old, "worker_user_id")?);
+        bilibi_company::authorize_work_target(tx.sql(), scope, company, cap)
+            .await
+            .map_err(|_| Error::Capture("Capture not authorized"))?;
         let result=async{
             capture::writable(tx.sql(),scope,company,cap).await?;
             let old=capture::get(tx.sql(),scope,company,Table::Labour,entry).await?;
@@ -238,6 +272,6 @@ impl ProductionExecution {
             })).await?;
             Ok((capture::public(capture::get(tx.sql(),scope,company,Table::Labour,entry).await?),true))
         }.await;
-        capture::finish(tx, result).await
+        result
     }
 }

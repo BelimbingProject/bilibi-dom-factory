@@ -120,7 +120,7 @@ async fn overrides(
 
 /// Configures the company's item statuses and default currency as one write.
 /// `None` removes the company's override.
-async fn configure(
+pub(crate) async fn configure(
     tx: &mut MutationTransaction<'_>,
     settings: &Settings,
     scope: &Scope,

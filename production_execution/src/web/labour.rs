@@ -1,5 +1,5 @@
 //! Order/run labour panel from Bilimbi FloorLive. All writes use its facade.
-use super::{floor::Floor, shared as s, time, view};
+use super::{floor::Floor, order_shared as os, shared as s, time, view};
 use crate::contributions as caps;
 use bilibi_database::{Db, Error, Result};
 use bilibi_tenancy::Scope;
@@ -96,6 +96,18 @@ impl Labour {
             .collect()
     }
 }
+fn labour_contract(
+    scope: &Scope,
+    worker: i64,
+    own: &'static str,
+    managed: &'static str,
+) -> &'static str {
+    if crate::labour::required_capability(scope, worker) == caps::LABOUR_RECORD {
+        own
+    } else {
+        managed
+    }
+}
 impl Floor {
     pub(super) async fn load_labour(&mut self, db: &Db, scope: &Scope, company: i64) -> Result<()> {
         self.labour.rows.clear();
@@ -141,6 +153,7 @@ impl Floor {
         &mut self,
         db: &mut Db,
         scope: &Scope,
+        credential: &str,
         p: &Value,
     ) -> Result<bool> {
         let kind = s::text(p, "type");
@@ -221,7 +234,6 @@ impl Floor {
             self.error = Some("Order not found".into());
             return Ok(true);
         };
-        let pe = &self.pages.execution;
         let (result, message) = match kind {
             "clock_in" => {
                 self.labour.clock.extend(s::form(p, "labour")?);
@@ -230,9 +242,26 @@ impl Floor {
                     self.error = Some("Choose a labour role.".into());
                     return Ok(true);
                 };
-                let attrs = json!({"request_id":s::get(d,"request_id"),"role_id":role,"worker_user_id":bilibi_ui::params::positive_id(Some(s::get(d,"worker_user_id"))).unwrap_or(scope.user()),"execution_id":self.run.as_ref().map(|r|r.id)});
+                let worker = bilibi_ui::params::positive_id(Some(s::get(d, "worker_user_id")))
+                    .unwrap_or(scope.user());
+                let contract = labour_contract(
+                    scope,
+                    worker,
+                    "factory.production_execution.labour.clock_in",
+                    "factory.production_execution.labour.clock_in_for",
+                );
+                let input = json!({"company_id":company,"order_id":order,"request_id":s::get(d,"request_id"),"role_id":role,"worker_user_id":worker,"execution_id":self.run.as_ref().map(|r|r.id)});
                 (
-                    pe.clock_in(db, scope, company, order, &attrs).await,
+                    os::submit_contract(
+                        &self.pages.contracts,
+                        db,
+                        scope,
+                        credential,
+                        "clock_in",
+                        contract,
+                        &input,
+                    )
+                    .await,
                     "Clocked in.",
                 )
             }
@@ -243,7 +272,33 @@ impl Floor {
                     self.error = Some("Labour entry not found.".into());
                     return Ok(true);
                 };
-                (pe.clock_out(db, scope, company, id).await, "Clocked out.")
+                let worker = self
+                    .labour
+                    .rows
+                    .iter()
+                    .find(|row| s::id(row, "id") == Some(id))
+                    .and_then(|row| row["worker_user_id"].as_i64())
+                    .unwrap_or(scope.user());
+                let contract = labour_contract(
+                    scope,
+                    worker,
+                    "factory.production_execution.labour.clock_out",
+                    "factory.production_execution.labour.clock_out_for",
+                );
+                let input = json!({"company_id": company, "entry_id": id});
+                (
+                    os::submit_contract(
+                        &self.pages.contracts,
+                        db,
+                        scope,
+                        credential,
+                        "clock_out",
+                        contract,
+                        &input,
+                    )
+                    .await,
+                    "Clocked out.",
+                )
             }
             "save_labour_entry" => {
                 self.labour.entry.extend(s::form(p, "entry")?);
@@ -255,9 +310,26 @@ impl Floor {
                     self.error = Some("Enter a start and stop time.".into());
                     return Ok(true);
                 };
-                let attrs = json!({"request_id":s::get(d,"request_id"),"worker_user_id":bilibi_ui::params::positive_id(Some(s::get(d,"worker_user_id"))),"role_id":bilibi_ui::params::positive_id(Some(s::get(d,"role_id"))),"execution_id":self.run.as_ref().map(|r|r.id),"started_at":start.to_string(),"stopped_at":stop.to_string(),"note":s::get(d,"note")});
+                let worker = bilibi_ui::params::positive_id(Some(s::get(d, "worker_user_id")))
+                    .unwrap_or(scope.user());
+                let contract = labour_contract(
+                    scope,
+                    worker,
+                    "factory.production_execution.labour.record",
+                    "factory.production_execution.labour.record_for",
+                );
+                let input = json!({"company_id":company,"order_id":order,"request_id":s::get(d,"request_id"),"worker_user_id":worker,"role_id":bilibi_ui::params::positive_id(Some(s::get(d,"role_id"))),"execution_id":self.run.as_ref().map(|r|r.id),"started_at":start.to_string(),"stopped_at":stop.to_string(),"note":s::get(d,"note")});
                 (
-                    pe.record_labour(db, scope, company, order, &attrs).await,
+                    os::submit_contract(
+                        &self.pages.contracts,
+                        db,
+                        scope,
+                        credential,
+                        "save_labour_entry",
+                        contract,
+                        &input,
+                    )
+                    .await,
                     "Labour recorded.",
                 )
             }
@@ -270,7 +342,8 @@ impl Floor {
                     self.error = Some("Labour entry not found.".into());
                     return Ok(true);
                 };
-                let mut attrs = json!({"request_id":s::get(d,"request_id"),"role_id":bilibi_ui::params::positive_id(Some(s::get(d,"role_id"))),"correction_reason":s::get(d,"correction_reason")});
+                let entry_id = s::id(row, "id").ok_or(Error::Invalid)?;
+                let mut attrs = json!({"company_id":company,"entry_id":entry_id,"request_id":s::get(d,"request_id"),"role_id":bilibi_ui::params::positive_id(Some(s::get(d,"role_id"))),"correction_reason":s::get(d,"correction_reason")});
                 for key in ["started_at", "stopped_at"] {
                     let original = s::text(row, key).parse::<jiff::Timestamp>().ok();
                     let Some(value) = time::corrected(&self.display, s::get(d, key), original)
@@ -288,11 +361,13 @@ impl Floor {
                     }
                 }
                 (
-                    pe.correct_labour(
+                    os::submit_contract(
+                        &self.pages.contracts,
                         db,
                         scope,
-                        company,
-                        s::id(row, "id").ok_or(Error::Invalid)?,
+                        credential,
+                        "save_labour_correction",
+                        "factory.production_execution.labour.correct",
                         &attrs,
                     )
                     .await,
@@ -300,7 +375,7 @@ impl Floor {
                 )
             }
         };
-        match result {
+        match result? {
             Ok(_) => {
                 self.success = Some(message.into());
                 // Reset only the submitted draft. Other in-progress forms retain their values.
@@ -312,7 +387,7 @@ impl Floor {
                 }
                 self.load(db, scope).await?;
             }
-            Err(e) => self.error = Some(e.to_string()),
+            Err(message) => self.error = Some(message),
         }
         Ok(true)
     }

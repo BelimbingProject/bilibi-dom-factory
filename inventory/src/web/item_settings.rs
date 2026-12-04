@@ -3,6 +3,7 @@
 use super::*;
 use crate::ItemSettings as Settings;
 use bilibi_ui::{Fact, Facts, Field, InputKind};
+use serde_json::{json, Value as Json};
 
 #[derive(Clone, Default)]
 struct Form {
@@ -62,6 +63,7 @@ impl ItemSettings {
         &mut self,
         db: &mut bilibi_database::Db,
         ctx: &Ctx<'_>,
+        credential: &str,
         value: &Value,
     ) -> Result<()> {
         match event(value)? {
@@ -71,7 +73,7 @@ impl ItemSettings {
                     self.notice.denied("manage item settings");
                     return Ok(());
                 }
-                self.save(db, ctx, value).await?;
+                self.save(db, ctx, credential, value).await?;
             }
             _ => return Err(Error::Invalid),
         }
@@ -82,6 +84,7 @@ impl ItemSettings {
         &mut self,
         db: &mut bilibi_database::Db,
         ctx: &Ctx<'_>,
+        credential: &str,
         value: &Value,
     ) -> Result<()> {
         let posted = params::form_values_checked(value, "settings", params::FIELD_LIMIT)
@@ -97,19 +100,37 @@ impl ItemSettings {
             .filter(|status| !status.is_empty())
             .collect();
         let currency = form.currency.trim().to_uppercase();
-        let new = Settings {
-            statuses: (!statuses.is_empty()).then_some(statuses),
-            default_currency_code: (!currency.is_empty()).then_some(currency),
-        };
-        let saved = ctx
-            .inventory()
-            .configure_item_settings(db, ctx.scope, ctx.company, &new)
-            .await;
-        if self.notice.take(saved)?.is_some() {
-            self.load(db, ctx).await?;
-            self.notice.saved("Item settings saved.");
+        let currency = if currency.is_empty() {
+            Json::Null
         } else {
-            self.form = form;
+            Json::String(currency)
+        };
+        // Omit statuses to clear the override. An array schema cannot be nullable.
+        let mut input = json!({
+            "company_id": ctx.company,
+            "default_currency_code": currency,
+        });
+        if !statuses.is_empty() {
+            input["statuses"] = json!(statuses);
+        }
+        match submit(
+            ctx,
+            db,
+            credential,
+            "save_settings",
+            "factory.inventory.item_settings.configure",
+            &input,
+        )
+        .await?
+        {
+            Ok(_) => {
+                self.load(db, ctx).await?;
+                self.notice.saved("Item settings saved.");
+            }
+            Err(message) => {
+                self.form = form;
+                self.notice.say(&message);
+            }
         }
         Ok(())
     }

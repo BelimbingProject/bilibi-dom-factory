@@ -163,13 +163,24 @@ page!(
     "closings"
 );
 
-// ADR 01: valuation and period closings write through declared contracts;
-// the five earlier configuration pages remain listed under `pending`.
+// Every Inventory page write goes through its shared operation. One event
+// may name create and update: the page picks from the editor it has open.
 inventory::submit! { Contribution::new(bilibi_module_registry::contributions::PAGE_WRITES, crate::web::SERVICE, provenance!(), &bilibi_module_registry::contributions::PageWrites {
     service: crate::web::SERVICE,
     contracts: &[
+        ("save_unit", "factory.inventory.unit.create"),
+        ("save_unit", "factory.inventory.unit.rename"),
+        ("retire_unit", "factory.inventory.unit.retire"),
+        ("save_type", "factory.inventory.material_type.create"),
+        ("save_type", "factory.inventory.material_type.update"),
+        ("retire_type", "factory.inventory.material_type.retire"),
+        ("save_material", "factory.inventory.material.create"),
+        ("save_material", "factory.inventory.material.update"),
+        ("retire_material", "factory.inventory.material.retire"),
+        ("save_conversion", "factory.inventory.conversion.define"),
+        ("save_settings", "factory.inventory.item_settings.configure"),
         ("save_cost_basis", crate::agent_valuation::COST_BASIS_CONTRACT),
         ("commit_closing", crate::agent_valuation::CLOSING_RECORD_CONTRACT),
     ],
-    pending: bilibi_module_registry::contributions::Pending::Every { reason: "Material types, materials, units, conversions and item settings write through the Inventory facade; no contract yet." },
+    pending: bilibi_module_registry::contributions::Pending::None,
 }) }

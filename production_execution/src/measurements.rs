@@ -79,13 +79,6 @@ impl ProductionExecution {
         correction: Option<i64>,
         attrs: &Value,
     ) -> Result<Value> {
-        let cap = if correction.is_some() {
-            MEASUREMENT_CORRECT
-        } else {
-            MEASUREMENT_RECORD
-        };
-        let recorder = self.capture_authorize(db, scope, company, cap).await?;
-        let request = capture::request(attrs)?.to_owned();
         let c = db.get_mut().await.map_err(bilibi_database::Error::from)?;
         let mut tx = self
             .mutations
@@ -98,6 +91,31 @@ impl ProductionExecution {
                 }),
             )
             .await?;
+        let result = self
+            .measurement_on(&mut tx, scope, company, target, correction, attrs)
+            .await;
+        capture::finish(tx, result).await
+    }
+    /// The measurement write on the caller's transaction. See [`crate::ProductionExecution::wastage_on`].
+    pub(crate) async fn measurement_on(
+        &self,
+        tx: &mut bilibi_database::MutationTransaction<'_>,
+        scope: &Scope,
+        company: i64,
+        target: i64,
+        correction: Option<i64>,
+        attrs: &Value,
+    ) -> Result<(Value, bool)> {
+        let cap = if correction.is_some() {
+            MEASUREMENT_CORRECT
+        } else {
+            MEASUREMENT_RECORD
+        };
+        let recorder = capture::recorded(scope)?;
+        bilibi_company::authorize_work_target(tx.sql(), scope, company, cap)
+            .await
+            .map_err(|_| Error::Capture("Capture not authorized"))?;
+        let request = capture::request(attrs)?.to_owned();
         let result=async {
             capture::writable(tx.sql(),scope,company,cap).await?;
             let mut row=if let Some(id)=correction {
@@ -134,8 +152,8 @@ impl ProductionExecution {
             if let Some(v)=capture::replay(tx.sql(),scope,company,Table::Measurements,&request,&fp).await?{return Ok((v,false));}
             if !row["corrected_by_id"].is_null(){return Err(Error::Capture("Measurement already corrected"));}
             row["request_fingerprint"]=json!(fp);capture::merge(&mut row,recorder);
-            Ok((capture::insert(&mut tx,scope,company,Table::Measurements,row).await?,true))
+            Ok((capture::insert(tx,scope,company,Table::Measurements,row).await?,true))
         }.await;
-        capture::finish(tx, result).await
+        result
     }
 }

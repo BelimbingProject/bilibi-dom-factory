@@ -28,6 +28,7 @@ mod agent_operations;
 mod agent_valuation;
 mod authority;
 mod balance;
+mod catalog_agent;
 mod closing;
 mod closing_read;
 mod contributions;
@@ -88,7 +89,7 @@ fn limit(requested: Option<i64>) -> Result<i64> {
 
 pub struct Inventory {
     mutations: Arc<MutationBoundary>,
-    settings: Arc<Settings>,
+    pub(crate) settings: Arc<Settings>,
     /// The production posting authorities contributed at link time.
     authorities: Vec<&'static PostingAuthority>,
 }

@@ -186,6 +186,30 @@ impl ProductionExecution {
                 scope.mutation_context("factory.production_execution.configure_capture"),
             )
             .await?;
+        let result = self
+            .save_code_on(&mut tx, scope, company, table, key, attrs)
+            .await;
+        match result {
+            Ok(v) => {
+                tx.commit().await?;
+                Ok(v)
+            }
+            Err(e) => {
+                tx.rollback().await?;
+                Err(e)
+            }
+        }
+    }
+    /// Saves one capture code on the caller's transaction.
+    pub(crate) async fn save_code_on(
+        &self,
+        tx: &mut bilibi_database::MutationTransaction<'_>,
+        scope: &Scope,
+        company: i64,
+        table: Table,
+        key: Option<i64>,
+        attrs: &Value,
+    ) -> Result<Value> {
         let result=async {
             capture::writable(tx.sql(),scope,company,MANAGE).await?;
             let previous=match key {Some(id)=>Some(capture::get(tx.sql(),scope,company,table,id).await?),None=>None};
@@ -204,18 +228,9 @@ impl ProductionExecution {
             } else {
                 if tx.sql().query_opt(&format!("SELECT 1 FROM {} WHERE tenant_id=$1 AND company_id=$2 AND code=$3",table.name()),&[&scope.tenant(),&company,&data["code"].as_str().unwrap()]).await?.is_some() { return Err(Error::Invalid{field:"Code",message:"has already been taken"}); }
                 data["tenant_id"]=json!(scope.tenant()); data["company_id"]=json!(company);
-                capture::insert(&mut tx,scope,company,table,data).await
+                capture::insert(tx,scope,company,table,data).await
             }
         }.await;
-        match result {
-            Ok(v) => {
-                tx.commit().await?;
-                Ok(v)
-            }
-            Err(e) => {
-                tx.rollback().await?;
-                Err(e)
-            }
-        }
+        result
     }
 }
