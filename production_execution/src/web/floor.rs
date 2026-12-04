@@ -560,7 +560,7 @@ impl Floor {
                     self.error = Some("Choose what was measured.".into());
                     return Ok(());
                 };
-                let input = json!({"company_id":company,"execution_id":run,"request_id":s::get(d,"request_id"),"measurement_type_id":ty["id"],"identity_id":bilibi_ui::params::positive_id(Some(s::get(d,"identity_id"))),"value":s::typed(s::text(ty,"value_type"),s::get(d,"value")),"note":s::get(d,"note")});
+                let input = json!({"company_id":company,"execution_id":run,"request_id":s::get(d,"request_id"),"measurement_type_id":ty["id"],"identity_id":bilibi_ui::params::positive_id(Some(s::get(d,"identity_id"))),"value":s::get(d,"value"),"note":s::get(d,"note")});
                 (
                     os::submit_contract(
                         &self.pages.contracts,
@@ -584,7 +584,7 @@ impl Floor {
                     return Ok(());
                 };
                 let measurement_id = s::id(row, "id").ok_or(Error::Invalid)?;
-                let input = json!({"company_id":company,"measurement_id":measurement_id,"request_id":s::get(d,"request_id"),"value":s::typed(s::text(row,"value_type"),s::get(d,"value")),"note":s::get(d,"note"),"correction_reason":s::get(d,"correction_reason")});
+                let input = json!({"company_id":company,"measurement_id":measurement_id,"request_id":s::get(d,"request_id"),"value":s::get(d,"value"),"note":s::get(d,"note"),"correction_reason":s::get(d,"correction_reason")});
                 (
                     os::submit_contract(
                         &self.pages.contracts,

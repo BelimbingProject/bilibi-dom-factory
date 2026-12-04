@@ -18,6 +18,15 @@ fn value(kind: &Value, raw: &Value) -> Result<String> {
         unit: kind["unit"].as_str().map(str::to_owned),
         required: true,
     };
+    let raw = match (definition.value_type.as_str(), raw.as_str()) {
+        ("integer", Some(text)) => text
+            .trim()
+            .parse::<i64>()
+            .map(Value::from)
+            .unwrap_or_else(|_| raw.clone()),
+        ("boolean", Some(text @ ("true" | "false"))) => Value::Bool(text == "true"),
+        _ => raw.clone(),
+    };
     let values = Inventory::validate_property_values(
         &[definition],
         json!({"value":raw}).as_object().unwrap(),

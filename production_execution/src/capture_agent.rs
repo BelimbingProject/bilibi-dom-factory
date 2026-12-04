@@ -19,6 +19,7 @@ use bilibi_database::MutationTransaction;
 use bilibi_module_registry::{Contribution, Provenance};
 use bilibi_tenancy::Scope;
 use serde_json::{json, Value};
+use std::{future::Future, pin::Pin};
 
 type Refusal = bilibi_agent_api::Error;
 type Result<T> = std::result::Result<T, Refusal>;
@@ -245,6 +246,29 @@ impl Write {
 impl WriteHandler for Write {
     fn owner(&self) -> &'static str {
         "factory/production_execution"
+    }
+    fn check_review_draft<'a>(
+        &'a self,
+        _client: &'a dyn OperationClient,
+        _scope: &'a Scope,
+        _input: &'a Value,
+        review_schema: &'a mut Value,
+    ) -> Pin<Box<dyn Future<Output = Result<()>> + Send + 'a>> {
+        if matches!(self, Self::MeasurementRecord | Self::MeasurementCorrect)
+            && review_schema["properties"].get("value").is_none()
+        {
+            // The operation accepts typed values. Use one text control for drafts
+            // so reviewers can also fill a missing value or change the measurement type.
+            review_schema["properties"]["value"] = json!({
+                "type": "string",
+                "description": "For a yes/no measurement, enter true or false."
+            });
+            review_schema["required"]
+                .as_array_mut()
+                .expect("measurement schema declares required fields")
+                .push(json!("value"));
+        }
+        Box::pin(async { Ok(()) })
     }
     fn preview<'a>(
         &'a self,
