@@ -9,7 +9,7 @@ with the same module IDs, capability keys, table names and wording.
 
 | Module | Descriptor ID | Crate | State |
 | --- | --- | --- | --- |
-| [`inventory/`](inventory/README.md) | `factory/inventory` | `bilibi-factory-inventory` | units, stock locations and item settings (X0); item catalog (XI1); audited Material Transaction ledger, weighed receipts, transfers, consumption, corrections and stock reads (XI2); lot and unit genealogy, transforms, balances and the production posting authority (XI3); agent operations for locations, postings, stock, transaction and genealogy reads (H5); the five Inventory configuration pages (XI4); Weighted Average Date (WACD) inventory valuation, cost-basis settlements, append-only monthly period closings, their agent operations, and the Valuation & Period Closings pages (`/factory/valuation`, `/factory/closings`) |
+| [`inventory/`](inventory/README.md) | `factory/inventory` | `bilibi-factory-inventory` | units, stock locations and item settings (X0); item catalog (XI1); audited Material Transaction ledger, weighed receipts, transfers, consumption, corrections and stock reads (XI2); lot and unit genealogy, transforms, balances and the production posting authority (XI3); agent operations for locations, postings, stock, transaction and genealogy reads (H5); the five Inventory configuration pages (XI4); Stock and Lots pages for receipts, transfers, issues, counts and lot status (`/factory/stock`, `/factory/lots`); Weighted Average Date (WACD) inventory valuation, cost-basis settlements, append-only monthly period closings, their agent operations, and the Valuation & Period Closings pages (`/factory/valuation`, `/factory/closings`) |
 | [`product_definition/`](product_definition/README.md) | `factory/product_definition` | `bilibi-factory-product-definition` | resource types, resources, the manufacturing definition of a Core product and immutable formula/routing revisions with BOM properties (XD1); Resource types and Resources pages, guided visual Formula & Routing editor on the Core product panel (XD2), and full read/reviewed safe-write operation contracts |
 | [`production_execution/`](production_execution/README.md) | `factory/production_execution` | `bilibi-factory-production-execution` | production orders with lifecycle transitions and live/import operation completion posted atomically through Inventory, with material hold rules and overrides (XP1); shop-floor capture, traces, yield and traveller PDFs (XP2); Shop floor and configuration pages (XP3/XP4); reviewed production operations (H6); Production Orders lifecycle UI (`/factory/orders`, `/factory/orders/{id}`) |
 
@@ -72,8 +72,10 @@ nothing for Factory).
 XI2's walkthrough includes concurrent withdrawals and retries, conversion
 version preservation, weighed receipts, signed corrections, stock retirement,
 permission and company isolation, and PostgreSQL's append-only and deferred
-balance refusals. These facade-only operations have no pages in the reference;
-run the walkthrough to exercise them rather than following the XI4 menu links.
+balance refusals. Receipts, transfers, issues, counts and lot status also have
+pages at Production → Stock and Production → Lots; run
+`BILIBI_FACTORY_FIXTURE=disposable cargo run --bin stock-pages` on a freshly
+migrated disposable database to drive those pages through the same contracts.
 
 For XI3, use a separate freshly migrated disposable database and run
 `BILIBI_FACTORY_FIXTURE=disposable cargo run --bin genealogy`. It registers a

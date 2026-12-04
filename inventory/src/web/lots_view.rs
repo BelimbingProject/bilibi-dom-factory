@@ -1,0 +1,161 @@
+//! Rendering for `/factory/lots`.
+use super::posting_view;
+use super::{
+    action, link,
+    lots::{page_sizes, Lots, DESCRIPTION},
+    posting::kind_label,
+    text, Ctx,
+};
+use bilibi_database::{Db, Result};
+use bilibi_ui::{
+    choices, list_state::PageCounts, status_badge, BadgeKind, Card, Cell, EmptyState,
+    FilterToolbar, FlexRow, FlexTable, Html, PageVariant, Pagination, RecordLink, TableEmpty,
+    ToolbarControl,
+};
+
+pub(super) async fn render(page: &mut Lots, db: &Db, _ctx: &Ctx<'_>) -> Result<String> {
+    let _ = db;
+    let _ = page
+        .columns
+        .load(&page.rows, |row| row.identity.id.to_string());
+    let rows = page
+        .rows
+        .iter()
+        .map(|row| {
+            let id = row.identity.id.to_string();
+            let href = format!("/factory/lots/{id}");
+            let code = super::render(RecordLink {
+                workspace: page.framed,
+                kind: "factory/inventory_lot",
+                record_id: &id,
+                href: &href,
+                class: "font-medium text-link hover:underline",
+                body: text(&row.identity.code),
+            })?;
+            let mut flex = FlexRow::new(&id)
+                .slot("code", code)
+                .cell("kind", Cell::text(kind_label(row.identity.kind)))
+                .cell("material", Cell::text(&row.sku))
+                .cell(
+                    "on_hand",
+                    Cell::text(super::valuation_shared::quantity_with_unit(
+                        &row.on_hand,
+                        &row.unit_code,
+                    )),
+                )
+                .slot(
+                    "status",
+                    status_badge(status_tone(&row.status), status_label(&row.status)),
+                );
+            flex.dom_id = Some(format!("lot-row-{id}"));
+            Ok(flex)
+        })
+        .collect::<Result<Vec<_>>>()?;
+    let form = page.list.filters_form();
+    let mut body = super::render(FilterToolbar {
+        class: "mt-4",
+        ..FilterToolbar::new(
+            "lots-filters",
+            vec![
+                ToolbarControl::search(
+                    "lots-search",
+                    "search",
+                    "Search lots",
+                    &form["search"],
+                    "Search by code or material",
+                ),
+                ToolbarControl::select(
+                    "lots-kind",
+                    "kind",
+                    "Kind",
+                    form.get("kind").map(String::as_str).unwrap_or(""),
+                    choices(&[("All kinds", ""), ("Lots", "lot"), ("Units", "unit")]),
+                ),
+                ToolbarControl::select(
+                    "lots-status",
+                    "status",
+                    "Status",
+                    form.get("status").map(String::as_str).unwrap_or(""),
+                    choices(&[
+                        ("Any status", ""),
+                        ("Available", "available"),
+                        ("Depleted", "depleted"),
+                    ]),
+                ),
+            ],
+        )
+    })?;
+    let filtered = !page.list.search.trim().is_empty()
+        || form
+            .get("kind")
+            .map(|value| !value.is_empty())
+            .unwrap_or(false)
+        || form
+            .get("status")
+            .map(|value| !value.is_empty())
+            .unwrap_or(false);
+    let empty = if filtered {
+        let mut empty = EmptyState::missing(
+            "No lots match",
+            "Clear the search or the filters to see every lot and unit.",
+        );
+        empty.action = action("lots-clear-filters", "Clear filters", "clear_filters", None)?;
+        empty
+    } else {
+        let mut empty = EmptyState::missing(
+            "No lots or units yet",
+            "A receipt on Stock can name a lot or unit. Its status follows the stock that remains.",
+        );
+        empty.action = link("Open stock", "/factory/stock")?;
+        empty
+    };
+    let mut table = FlexTable::new("lots-table", page.columns.flex_columns(), rows);
+    table.event = "grid";
+    table.zoom = page.columns.zoom;
+    table.suggestions = page.columns.flex_suggestions();
+    table.add_query = &page.columns.add_query;
+    table.caption = "Lots and units";
+    table.framed = false;
+    if page.rows.is_empty() {
+        table.empty = Some(TableEmpty::State(empty));
+    }
+    let mut card = super::render(table)?;
+    card.push(&super::render(Pagination::new(
+        "lots-pagination",
+        PageCounts::new(page.list.page, page.list.page_size, page.total),
+        page_sizes(),
+    ))?);
+    body.push(&super::render(Card {
+        id: "lots-card",
+        inner_class: "p-0",
+        class: "mt-4",
+        body: card,
+        ..Card::default()
+    })?);
+    posting_view::shell(
+        "lots-index",
+        PageVariant::List,
+        "Lots",
+        DESCRIPTION,
+        Html::EMPTY,
+        Html::EMPTY,
+        &page.notice,
+        body,
+    )
+}
+
+fn status_label(status: &str) -> &'static str {
+    if status == "available" {
+        "Available"
+    } else {
+        "Depleted"
+    }
+}
+
+fn status_tone(status: &str) -> BadgeKind {
+    if status == "available" {
+        BadgeKind::Success
+    } else {
+        BadgeKind::Neutral
+    }
+}

@@ -98,3 +98,8 @@ path = "src/lifecycle_and_editor/main.rs"
 [[bin]]
 name = "page-parity"
 path = "src/page_parity.rs"
+
+# Stock and Lots page proof. Serves the app when BIND_ADDR is set.
+[[bin]]
+name = "stock-pages"
+path = "src/stock_pages.rs"

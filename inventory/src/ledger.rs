@@ -183,11 +183,13 @@ pub(crate) async fn list(
     scope: &Scope,
     company: i64,
     item: Option<i64>,
+    kind: Option<&str>,
     limit: Option<i64>,
 ) -> Result<Vec<MaterialTransaction>, Error> {
     access::readable(client, scope, company).await?;
     let limit = crate::limit(limit)?;
-    let rows = client.query("SELECT t.id FROM factory_inventory_transactions t WHERE t.tenant_id=$1 AND t.company_id=$2 AND ($3::bigint IS NULL OR EXISTS(SELECT 1 FROM factory_inventory_transaction_entries e JOIN factory_inventory_materials m ON m.company_id=e.company_id AND m.id=e.material_id WHERE e.tenant_id=t.tenant_id AND e.company_id=t.company_id AND e.transaction_id=t.id AND m.item_id=$3)) ORDER BY t.id DESC LIMIT $4", &[&scope.tenant(),&company,&item,&limit]).await?;
+    let kind = crate::ledger_math::movement_kind(kind)?;
+    let rows = client.query("SELECT t.id FROM factory_inventory_transactions t WHERE t.tenant_id=$1 AND t.company_id=$2 AND ($3::bigint IS NULL OR EXISTS(SELECT 1 FROM factory_inventory_transaction_entries e JOIN factory_inventory_materials m ON m.company_id=e.company_id AND m.id=e.material_id WHERE e.tenant_id=t.tenant_id AND e.company_id=t.company_id AND e.transaction_id=t.id AND m.item_id=$3)) AND ($5::text IS NULL OR ($5 <> 'count' AND t.kind = $5) OR ($5 = 'count' AND t.kind = 'correction' AND EXISTS (SELECT 1 FROM factory_inventory_transaction_entries ce WHERE ce.tenant_id=t.tenant_id AND ce.company_id=t.company_id AND ce.transaction_id=t.id AND ce.observation='counted'))) ORDER BY t.id DESC LIMIT $4", &[&scope.tenant(),&company,&item,&limit,&kind]).await?;
     let mut result = Vec::new();
     for row in rows {
         result.push(read(client, scope.tenant(), company, row.get(0)).await?);
@@ -206,6 +208,26 @@ pub(crate) async fn position(
     let (id, material) = materials::fetch(client, scope, company, item, "").await?;
     location_exists(client, scope.tenant(), company, location).await?;
     let quantity = client.query_one("SELECT COALESCE(sum(native_quantity),0)::text FROM factory_inventory_transaction_entries WHERE tenant_id=$1 AND company_id=$2 AND material_id=$3 AND location_id=$4 AND role='stock'", &[&scope.tenant(),&company,&id,&location]).await?.get(0);
+    Ok(StockPosition {
+        item_id: item,
+        location_id: location,
+        quantity,
+        unit: material.native_unit,
+    })
+}
+
+/// Stock of `item` at `location` with no lot or unit.
+pub(crate) async fn unidentified_position(
+    client: &(impl GenericClient + Sync),
+    scope: &Scope,
+    company: i64,
+    item: i64,
+    location: i64,
+) -> Result<StockPosition, Error> {
+    access::readable(client, scope, company).await?;
+    let (id, material) = materials::fetch(client, scope, company, item, "").await?;
+    location_exists(client, scope.tenant(), company, location).await?;
+    let quantity = client.query_one("SELECT COALESCE(sum(native_quantity),0)::text FROM factory_inventory_transaction_entries WHERE tenant_id=$1 AND company_id=$2 AND material_id=$3 AND location_id=$4 AND role='stock' AND identity_id IS NULL", &[&scope.tenant(),&company,&id,&location]).await?.get(0);
     Ok(StockPosition {
         item_id: item,
         location_id: location,

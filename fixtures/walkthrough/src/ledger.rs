@@ -340,13 +340,13 @@ pub(super) async fn run(
     show(
         "filtered newest transaction",
         inventory
-            .list_transactions(db, viewer, 1, Some(item), Some(1))
+            .list_transactions(db, viewer, 1, Some(item), None, Some(1))
             .await?,
     );
     refused(
         "invalid list bound",
         inventory
-            .list_transactions(db, viewer, 1, None, Some(501))
+            .list_transactions(db, viewer, 1, None, None, Some(501))
             .await,
     );
     let mut future = request("future", vec![line(item, a, 1)]);
