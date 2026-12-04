@@ -11,6 +11,7 @@ use std::sync::Arc;
 
 mod agent_operations;
 mod capture;
+mod capture_agent;
 mod codes;
 mod completion;
 mod contributions;

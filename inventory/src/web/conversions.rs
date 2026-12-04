@@ -1,9 +1,9 @@
 //! `/factory/conversions` (Bilimbi `Web.ConversionsLive`): pick a material to
 //! read its conversion versions and publish the next factor for a unit.
 use super::*;
-use crate::{Conversion, Decimal, FieldError, Material, Unit};
+use crate::{Conversion, Material, Unit};
 use bilibi_ui::{choices, BuiltinColumn, Cell, Field, InputKind};
-use std::str::FromStr;
+use serde_json::json;
 
 #[derive(Clone, Default)]
 struct Form {
@@ -125,6 +125,7 @@ impl Conversions {
         &mut self,
         db: &mut bilibi_database::Db,
         ctx: &Ctx<'_>,
+        credential: &str,
         value: &Value,
     ) -> Result<()> {
         match event(value)? {
@@ -153,7 +154,7 @@ impl Conversions {
                     self.notice.denied("manage conversions");
                     return Ok(());
                 }
-                self.save(db, ctx, value).await?;
+                self.save(db, ctx, credential, value).await?;
             }
             _ => return Err(Error::Invalid),
         }
@@ -164,6 +165,7 @@ impl Conversions {
         &mut self,
         db: &mut bilibi_database::Db,
         ctx: &Ctx<'_>,
+        credential: &str,
         value: &Value,
     ) -> Result<()> {
         let posted = params::form_values_checked(value, "conversion", params::FIELD_LIMIT)
@@ -179,30 +181,31 @@ impl Conversions {
             self.notice.say("Select a material and unit.");
             return Ok(());
         };
-        let defined = match Decimal::from_str(form.factor.trim()) {
-            Ok(factor) => {
-                ctx.inventory()
-                    .define_conversion(
-                        db,
-                        ctx.scope,
-                        ctx.company,
-                        material.item_id,
-                        unit_id,
-                        factor,
-                    )
-                    .await
+        let input = json!({
+            "company_id": ctx.company,
+            "item_id": material.item_id,
+            "unit_id": unit_id,
+            "factor": form.factor,
+        });
+        match submit(
+            ctx,
+            db,
+            credential,
+            "save_conversion",
+            "factory.inventory.conversion.define",
+            &input,
+        )
+        .await?
+        {
+            Ok(_) => {
+                self.select(db, ctx, material).await?;
+                self.form = Form::default();
+                self.notice.saved("Conversion version saved.");
             }
-            Err(_) => Err(crate::Error::Invalid(vec![FieldError {
-                field: "factor",
-                message: "is invalid".into(),
-            }])),
-        };
-        if self.notice.take(defined)?.is_some() {
-            self.select(db, ctx, material).await?;
-            self.form = Form::default();
-            self.notice.saved("Conversion version saved.");
-        } else {
-            self.form = form;
+            Err(message) => {
+                self.form = form;
+                self.notice.say(&message);
+            }
         }
         Ok(())
     }

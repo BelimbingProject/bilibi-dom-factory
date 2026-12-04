@@ -23,31 +23,59 @@ fn verify(label: &str, yes: bool) -> Result<(), Error> {
     println!("{label}: verified");
     Ok(())
 }
-async fn login(
+struct Session<'a> {
+    app: &'a bilibi_web::App,
+    scope: Scope,
+    token: String,
+}
+impl std::ops::Deref for Session<'_> {
+    type Target = Scope;
+    fn deref(&self) -> &Scope {
+        &self.scope
+    }
+}
+async fn login<'a>(
     db: &mut bilibi_database::Db,
-    app: &bilibi_web::App,
+    app: &'a bilibi_web::App,
     email: &str,
-) -> Result<Scope, Error> {
+) -> Result<Session<'a>, Error> {
     let login = app
         .user
         .login(db, email, bilibi_walkthrough_fixture::PASSWORD)
         .await?;
-    Ok(app.security.guard(db, &login.token).await?)
+    Ok(Session {
+        app,
+        scope: app.security.guard(db, &login.token).await?,
+        token: login.token,
+    })
 }
 async fn event(
     db: &mut bilibi_database::Db,
     state: &mut State,
-    scope: &Scope,
+    who: &Session<'_>,
     p: Value,
 ) -> Result<LiveBody, Error> {
-    Ok(state
-        .update(LiveRequest {
-            db,
-            scope,
-            credential: "",
-            input: LiveInput::Event(&p),
-        })
-        .await?)
+    let name = p["type"].as_str().unwrap_or("").to_owned();
+    let pages = who
+        .app
+        .services
+        .get::<bilibi_agent_api::page::PageContracts>(bilibi_agent_api::page::SERVICE)?;
+    let event = bilibi_database::page_write::Event {
+        service: "factory/production_execution.pages",
+        permit: pages.permit("factory/production_execution.pages", &name),
+        name,
+    };
+    Ok(bilibi_database::page_write::during(event, async {
+        state
+            .update(LiveRequest {
+                db,
+                scope: &who.scope,
+                credential: &who.token,
+                input: LiveInput::Event(&p),
+            })
+            .await
+    })
+    .await?)
 }
 async fn mount(
     db: &mut bilibi_database::Db,

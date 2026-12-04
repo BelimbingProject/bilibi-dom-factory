@@ -1,8 +1,9 @@
 //! `/factory/materials` (Bilimbi `Web.MaterialsLive`): register an item with a
 //! native unit, a material type and typed values, and edit or retire it.
 use super::*;
-use crate::{ItemSettings, ItemUpdate, Map, Material, MaterialType, MaterialTyping, NewItem, Unit};
+use crate::{ItemSettings, Map, Material, MaterialType, Unit};
 use bilibi_ui::{choices, BuiltinColumn, Cell, Field, InputKind};
+use serde_json::json;
 
 #[derive(Clone)]
 struct Form {
@@ -118,6 +119,7 @@ impl Materials {
         &mut self,
         db: &mut bilibi_database::Db,
         ctx: &Ctx<'_>,
+        credential: &str,
         value: &Value,
     ) -> Result<()> {
         match event(value)? {
@@ -128,7 +130,7 @@ impl Materials {
                 self.notice.error = None;
             }
             "cancel_retire" => self.confirming = None,
-            kind @ ("new" | "edit" | "save_material" | "retire" | "retire_confirmed") => {
+            kind @ ("new" | "edit" | "save_material" | "retire" | "retire_material") => {
                 if !ctx.can_manage(db).await? {
                     self.confirming = None;
                     self.notice.denied("manage materials");
@@ -141,12 +143,12 @@ impl Materials {
                         self.notice.error = None;
                     }
                     "edit" => self.start_edit(db, ctx, value).await?,
-                    "save_material" => self.save(db, ctx, value).await?,
+                    "save_material" => self.save(db, ctx, credential, value).await?,
                     "retire" => match record_id(value) {
                         Some(id) => self.confirming = Some(id),
                         None => self.notice.say("Material not found."),
                     },
-                    _ => self.retire(db, ctx).await?,
+                    _ => self.retire(db, ctx, credential).await?,
                 }
             }
             _ => return Err(Error::Invalid),
@@ -199,6 +201,7 @@ impl Materials {
         &mut self,
         db: &mut bilibi_database::Db,
         ctx: &Ctx<'_>,
+        credential: &str,
         value: &Value,
     ) -> Result<()> {
         let posted = params::form_values_checked(value, "material", params::FIELD_LIMIT)
@@ -214,90 +217,99 @@ impl Materials {
             material_type_id: get("material_type_id"),
             properties: get("properties"),
         };
-        let inventory = ctx.inventory();
-        let saved = match self.edit {
+        let properties = match properties(&form.properties) {
+            Ok(properties) => properties,
+            Err(_) => {
+                self.form = form;
+                self.notice.say("Invalid properties");
+                return Ok(());
+            }
+        };
+        let optional = |text: &str| {
+            bilibi_ui::params::blank_to_none(Some(text)).map_or(Value::Null, Value::String)
+        };
+        let (contract, input) = match self.edit {
             Edit::New => {
                 let unit = params::positive_id(Some(&form.native_unit_id));
                 let kind = match form.material_type_id.as_str() {
-                    "" => Some(None),
-                    id => params::positive_id(Some(id)).map(Some),
+                    "" => Some(Value::Null),
+                    id => params::positive_id(Some(id)).map(|id| json!(id)),
                 };
-                match (unit, kind) {
-                    (Some(unit), Some(material_type_id)) => match properties(&form.properties) {
-                        Ok(properties) => {
-                            let item = NewItem {
-                                sku: form.sku.clone(),
-                                title: form.title.clone(),
-                                status: bilibi_ui::params::blank_to_none(Some(&form.status)),
-                                description: bilibi_ui::params::blank_to_none(Some(
-                                    &form.description,
-                                )),
-                                currency_code: bilibi_ui::params::blank_to_none(Some(
-                                    &form.currency_code,
-                                )),
-                                ..NewItem::default()
-                            };
-                            inventory
-                                .create_material(
-                                    db,
-                                    ctx.scope,
-                                    ctx.company,
-                                    &item,
-                                    unit,
-                                    &MaterialTyping {
-                                        material_type_id,
-                                        properties,
-                                    },
-                                )
-                                .await
-                        }
-                        Err(error) => Err(error),
-                    },
-                    _ => {
-                        self.notice.say("Invalid material reference");
-                        self.form = form;
-                        return Ok(());
-                    }
-                }
+                let (Some(unit), Some(material_type_id)) = (unit, kind) else {
+                    self.notice.say("Invalid material reference");
+                    self.form = form;
+                    return Ok(());
+                };
+                (
+                    "factory.inventory.material.create",
+                    json!({
+                        "company_id": ctx.company,
+                        "sku": form.sku,
+                        "title": form.title,
+                        "status": optional(&form.status),
+                        "description": optional(&form.description),
+                        "currency_code": optional(&form.currency_code),
+                        "native_unit_id": unit,
+                        "material_type_id": material_type_id,
+                        "properties": properties,
+                    }),
+                )
             }
-            Edit::Record(id) => match properties(&form.properties) {
-                Ok(properties) => {
-                    let item = ItemUpdate {
-                        title: Some(form.title.clone()),
-                        description: Some(form.description.clone()),
-                        status: bilibi_ui::params::blank_to_none(Some(&form.status)),
-                        notes: None,
-                        currency_code: bilibi_ui::params::blank_to_none(Some(&form.currency_code)),
-                    };
-                    inventory
-                        .update_material(db, ctx.scope, ctx.company, id, &item, &properties)
-                        .await
-                }
-                Err(error) => Err(error),
-            },
-            Edit::Closed => Err(crate::Error::MaterialNotFound),
+            Edit::Record(id) => (
+                "factory.inventory.material.update",
+                json!({
+                    "company_id": ctx.company,
+                    "item_id": id,
+                    "title": form.title,
+                    "description": form.description,
+                    "status": optional(&form.status),
+                    "currency_code": optional(&form.currency_code),
+                    "properties": properties,
+                }),
+            ),
+            Edit::Closed => {
+                self.notice.say("Material not found.");
+                return Ok(());
+            }
         };
-        if self.notice.take(saved)?.is_some() {
-            self.edit = Edit::Closed;
-            self.load(db, ctx).await?;
-            self.notice.saved("Material saved.");
-        } else {
-            self.form = form;
+        match submit(ctx, db, credential, "save_material", contract, &input).await? {
+            Ok(_) => {
+                self.edit = Edit::Closed;
+                self.load(db, ctx).await?;
+                self.notice.saved("Material saved.");
+            }
+            Err(message) => {
+                self.form = form;
+                self.notice.say(&message);
+            }
         }
         Ok(())
     }
 
-    async fn retire(&mut self, db: &mut bilibi_database::Db, ctx: &Ctx<'_>) -> Result<()> {
+    async fn retire(
+        &mut self,
+        db: &mut bilibi_database::Db,
+        ctx: &Ctx<'_>,
+        credential: &str,
+    ) -> Result<()> {
         let Some(id) = self.confirming.take() else {
             return Ok(());
         };
-        let retired = ctx
-            .inventory()
-            .retire_material(db, ctx.scope, ctx.company, id)
-            .await;
-        if self.notice.take(retired)?.is_some() {
-            self.load(db, ctx).await?;
-            self.notice.saved("Material retired.");
+        match submit(
+            ctx,
+            db,
+            credential,
+            "retire_material",
+            "factory.inventory.material.retire",
+            &json!({"company_id": ctx.company, "item_id": id}),
+        )
+        .await?
+        {
+            Ok(_) => {
+                self.load(db, ctx).await?;
+                self.notice.saved("Material retired.");
+            }
+            Err(message) => self.notice.say(&message),
         }
         Ok(())
     }
@@ -458,6 +470,7 @@ impl Materials {
                 "Retire this material?",
                 "Retire",
                 "Retiring…",
+                "retire_material",
             )?);
         }
         layout(

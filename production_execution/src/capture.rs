@@ -1,8 +1,11 @@
 //! Bilimbi ProductionExecution.Capture: shared recorder, retry and evidence
 //! persistence. The public facade accepts JSON attributes just as Bilimbi
 //! accepts maps; only the owning capture copies its whitelisted fields.
-use crate::{Error, ProductionExecution, Result};
-use bilibi_database::{Change, Db, MutationTransaction};
+use crate::{
+    contributions::{FLOOR_VIEW, VIEW},
+    orders, Error, Result,
+};
+use bilibi_database::{Change, MutationTransaction};
 use bilibi_tenancy::Scope;
 use serde_json::{json, Value};
 use tokio_postgres::GenericClient;
@@ -150,6 +153,23 @@ pub(crate) async fn list(
     parent: Option<i64>,
     active: Option<bool>,
 ) -> Result<Vec<Value>> {
+    let capability = match table {
+        Table::Wastage | Table::Measurements | Table::Labour => FLOOR_VIEW,
+        Table::Reasons | Table::Roles | Table::Types => VIEW,
+    };
+    bilibi_company::authorize_work_target(c, scope, company, capability).await?;
+    match table {
+        Table::Wastage | Table::Measurements => {
+            orders::get_execution(c, scope, company, parent.ok_or(Error::ExecutionNotFound)?)
+                .await?;
+        }
+        Table::Labour => {
+            orders::get_order(c, scope, company, parent.ok_or(Error::OrderNotFound)?).await?;
+        }
+        Table::Reasons | Table::Roles | Table::Types => {
+            bilibi_company::require_live(c, scope, company).await?;
+        }
+    }
     let (filter, order) = match table {
         Table::Wastage | Table::Measurements => ("execution_id=$3", "id"),
         Table::Labour => ("order_id=$3", "started_at,id"),
@@ -297,20 +317,4 @@ pub(crate) fn intent(attrs: &Value, keys: &[&str]) -> Result<Value> {
             .map(|(k, v)| (k.clone(), v.clone()))
             .collect(),
     ))
-}
-impl ProductionExecution {
-    pub(crate) async fn capture_authorize(
-        &self,
-        db: &Db,
-        scope: &Scope,
-        company: i64,
-        cap: &str,
-    ) -> Result<Value> {
-        let recorder = recorded(scope)?;
-        let c = db.get().await.map_err(bilibi_database::Error::from)?;
-        bilibi_company::authorize_work_target(&**c, scope, company, cap)
-            .await
-            .map_err(|_| Error::Capture("Capture not authorized"))?;
-        Ok(recorder)
-    }
 }

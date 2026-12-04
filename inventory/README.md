@@ -102,6 +102,10 @@ registered `PostingAuthority`, which an agent cannot hold. Production context
 keys are not in the schema, and correcting a production transaction is refused
 as `Unregistered posting authority`.
 
+The Inventory pages and AI Connect share the catalog writes for units, material types, materials, conversions and item settings. Find the inputs and record lookups in the registered `factory.inventory.catalog` guide and operation schemas ([`src/catalog_agent.rs`](src/catalog_agent.rs)). The catalog uses the same Inventory view and manage grants as the ledger operations above. Material creation and updates also require the corresponding item grant. Full write results require Inventory view access.
+
+See the [page parity walkthrough](../fixtures/walkthrough/README.md#page-parity) for the shared writes.
+
 ## Catalog rules
 
 - **Item master.** `commerce_inventory_items` keeps Belimbing's columns and
@@ -343,11 +347,7 @@ own menu items under `production` and `production.settings` (see
 
 ## Pages
 
-Service `factory/inventory.pages`; every route needs
-`factory.inventory.configuration.view`, checked on each request and live event,
-and is framed-capable. Each page is a mounted state over the facade; every
-write-shaped event checks `…configuration.manage` again before the facade does,
-and the facade a third time.
+Every route under `factory/inventory.pages` requires `factory.inventory.configuration.view` and supports framing. Each write event submits its [shared operation](#agent-operations) through `PageContracts`. The operation and its owner check write access when the event runs.
 
 | Route | Operation | What it does |
 | --- | --- | --- |

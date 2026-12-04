@@ -161,9 +161,8 @@ inventory::submit! { Contribution::new(
     }
 ) }
 
-// Production order lifecycle and operation completion events call their shared
-// operation contracts through PageContracts. Remaining shop-floor capture and
-// configuration code events stay on the facade pending their own contracts.
+// Every Production Execution write event calls its shared operation. A page
+// event that names several contracts picks the one that matches the record.
 inventory::submit! { Contribution::new(
     bilibi_module_registry::contributions::PAGE_WRITES,crate::PAGES,
     Provenance {module:"factory/production_execution",source:file!(),line:line!()},
@@ -175,7 +174,27 @@ inventory::submit! { Contribution::new(
             ("confirm_start", "factory.production_execution.order.start"),
             ("confirm_end", "factory.production_execution.order.end"),
             ("save_execution", "factory.production_execution.operation.complete"),
+            ("save_wastage", "factory.production_execution.wastage.record"),
+            ("save_wastage_correction", "factory.production_execution.wastage.correct"),
+            ("save_measurement", "factory.production_execution.measurement.record"),
+            ("save_measurement_correction", "factory.production_execution.measurement.correct"),
+            ("clock_in", "factory.production_execution.labour.clock_in"),
+            ("clock_in", "factory.production_execution.labour.clock_in_for"),
+            ("clock_out", "factory.production_execution.labour.clock_out"),
+            ("clock_out", "factory.production_execution.labour.clock_out_for"),
+            ("save_labour_entry", "factory.production_execution.labour.record"),
+            ("save_labour_entry", "factory.production_execution.labour.record_for"),
+            ("save_labour_correction", "factory.production_execution.labour.correct"),
+            ("save_entry", "factory.production_execution.wastage_reason.create"),
+            ("save_entry", "factory.production_execution.wastage_reason.update"),
+            ("save_entry", "factory.production_execution.labour_role.create"),
+            ("save_entry", "factory.production_execution.labour_role.update"),
+            ("save_entry", "factory.production_execution.measurement_type.create"),
+            ("save_entry", "factory.production_execution.measurement_type.update"),
+            ("toggle_active", "factory.production_execution.wastage_reason.update"),
+            ("toggle_active", "factory.production_execution.labour_role.update"),
+            ("toggle_active", "factory.production_execution.measurement_type.update"),
         ],
-        pending:bilibi_module_registry::contributions::Pending::Every {reason:"Labour, wastage and measurement capture and their corrections, and wastage reason, labour role and measurement type configuration, write through the Production Execution facade; no contract yet."},
+        pending:bilibi_module_registry::contributions::Pending::None,
     }
 ) }

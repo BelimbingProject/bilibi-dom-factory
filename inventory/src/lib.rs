@@ -28,6 +28,7 @@ mod agent_operations;
 mod agent_valuation;
 mod authority;
 mod balance;
+mod catalog_agent;
 mod closing;
 mod closing_read;
 mod contributions;
@@ -78,6 +79,8 @@ pub const SERVICE: &str = "factory/inventory.inventory";
 const DEFAULT_LIMIT: i64 = 100;
 const MAXIMUM_LIMIT: i64 = 500;
 
+const CATALOG_ROWS: Option<i64> = Some(MAXIMUM_LIMIT);
+
 /// A list's row cap: 100 by default, 500 at most.
 fn limit(requested: Option<i64>) -> Result<i64> {
     match requested.unwrap_or(DEFAULT_LIMIT) {
@@ -88,7 +91,7 @@ fn limit(requested: Option<i64>) -> Result<i64> {
 
 pub struct Inventory {
     mutations: Arc<MutationBoundary>,
-    settings: Arc<Settings>,
+    pub(crate) settings: Arc<Settings>,
     /// The production posting authorities contributed at link time.
     authorities: Vec<&'static PostingAuthority>,
 }

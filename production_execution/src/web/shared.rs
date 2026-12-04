@@ -82,17 +82,6 @@ pub(super) fn limits(value: &Value) -> String {
         .collect::<Vec<_>>()
         .join(" · ")
 }
-pub(super) fn typed(kind: &str, value: &str) -> Value {
-    match kind {
-        "integer" => value
-            .trim()
-            .parse::<i64>()
-            .map(Value::from)
-            .unwrap_or_else(|_| Value::from(value)),
-        "boolean" if value == "true" || value == "false" => Value::from(value == "true"),
-        _ => Value::from(value),
-    }
-}
 pub(super) fn request() -> String {
     format!("floor:{}", jiff::Timestamp::now().as_nanosecond())
 }

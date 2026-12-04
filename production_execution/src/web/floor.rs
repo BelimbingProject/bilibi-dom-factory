@@ -1,5 +1,5 @@
 //! Selection and capture intents of Bilimbi `FloorLive`; SQL stays in facades.
-use super::{shared as s, Pages};
+use super::{order_shared as os, shared as s, Pages};
 use crate::{contributions as caps, Execution, Order, RunYield};
 use bilibi_database::{Db, Error, Result};
 use bilibi_datetime::DisplayContext;
@@ -348,13 +348,19 @@ impl Floor {
             .await?;
         Ok(())
     }
-    pub(super) async fn event(&mut self, db: &mut Db, scope: &Scope, p: &Value) -> Result<()> {
+    pub(super) async fn event(
+        &mut self,
+        db: &mut Db,
+        scope: &Scope,
+        credential: &str,
+        p: &Value,
+    ) -> Result<()> {
         self.success = None;
         // Shared flashes emit this on dismissal, including the success timer.
         if s::text(p, "type") == "clear-flash" {
             return Ok(());
         }
-        if self.labour_event(db, scope, p).await? {
+        if self.labour_event(db, scope, credential, p).await? {
             return Ok(());
         }
         let kind = s::text(p, "type");
@@ -474,7 +480,7 @@ impl Floor {
                     self.error = Some("Measurement not found.".into());
                 }
             }
-            _ => self.save(db, scope, kind, p).await?,
+            _ => self.save(db, scope, credential, kind, p).await?,
         }
         Ok(())
     }
@@ -482,6 +488,7 @@ impl Floor {
         &mut self,
         db: &mut bilibi_database::Db,
         scope: &Scope,
+        credential: &str,
         kind: &str,
         p: &Value,
     ) -> Result<()> {
@@ -493,7 +500,6 @@ impl Floor {
             self.error = Some("Execution not found".into());
             return Ok(());
         };
-        let pe = &self.pages.execution;
         let (result, message) = match kind {
             "save_wastage" => {
                 self.waste_draft.extend(s::form(p, "wastage")?);
@@ -507,9 +513,18 @@ impl Floor {
                     self.error = Some("Choose a wastage reason.".into());
                     return Ok(());
                 };
-                let attrs = json!({"request_id":s::get(d,"request_id"),"reason_id":reason,"item_id":line.item,"identity_id":line.identity,"location_id":bilibi_ui::params::positive_id(Some(s::get(d,"location_id"))).or(line.location),"quantity":s::get(d,"quantity"),"observation":s::get(d,"observation"),"note":s::get(d,"note")});
+                let input = json!({"company_id":company,"execution_id":run,"request_id":s::get(d,"request_id"),"reason_id":reason,"item_id":line.item,"identity_id":line.identity,"location_id":bilibi_ui::params::positive_id(Some(s::get(d,"location_id"))).or(line.location),"quantity":s::get(d,"quantity"),"observation":s::get(d,"observation"),"note":s::get(d,"note")});
                 (
-                    pe.record_wastage(db, scope, company, run, &attrs).await,
+                    os::submit_contract(
+                        &self.pages.contracts,
+                        db,
+                        scope,
+                        credential,
+                        "save_wastage",
+                        "factory.production_execution.wastage.record",
+                        &input,
+                    )
+                    .await,
                     "Wastage recorded.",
                 )
             }
@@ -520,9 +535,18 @@ impl Floor {
                     self.error = Some("Wastage record not found.".into());
                     return Ok(());
                 };
-                let attrs = json!({"request_id":s::get(d,"request_id"),"quantity":s::get(d,"quantity"),"extended_cost":s::get(d,"extended_cost"),"reason_id":bilibi_ui::params::positive_id(Some(s::get(d,"reason_id"))),"note":s::get(d,"note"),"correction_reason":s::get(d,"correction_reason")});
+                let input = json!({"company_id":company,"wastage_id":id,"request_id":s::get(d,"request_id"),"quantity":s::get(d,"quantity"),"extended_cost":s::get(d,"extended_cost"),"reason_id":bilibi_ui::params::positive_id(Some(s::get(d,"reason_id"))),"note":s::get(d,"note"),"correction_reason":s::get(d,"correction_reason")});
                 (
-                    pe.correct_wastage(db, scope, company, id, &attrs).await,
+                    os::submit_contract(
+                        &self.pages.contracts,
+                        db,
+                        scope,
+                        credential,
+                        "save_wastage_correction",
+                        "factory.production_execution.wastage.correct",
+                        &input,
+                    )
+                    .await,
                     "Wastage corrected.",
                 )
             }
@@ -536,9 +560,18 @@ impl Floor {
                     self.error = Some("Choose what was measured.".into());
                     return Ok(());
                 };
-                let attrs = json!({"request_id":s::get(d,"request_id"),"measurement_type_id":ty["id"],"identity_id":bilibi_ui::params::positive_id(Some(s::get(d,"identity_id"))),"value":s::typed(s::text(ty,"value_type"),s::get(d,"value")),"note":s::get(d,"note")});
+                let input = json!({"company_id":company,"execution_id":run,"request_id":s::get(d,"request_id"),"measurement_type_id":ty["id"],"identity_id":bilibi_ui::params::positive_id(Some(s::get(d,"identity_id"))),"value":s::get(d,"value"),"note":s::get(d,"note")});
                 (
-                    pe.record_measurement(db, scope, company, run, &attrs).await,
+                    os::submit_contract(
+                        &self.pages.contracts,
+                        db,
+                        scope,
+                        credential,
+                        "save_measurement",
+                        "factory.production_execution.measurement.record",
+                        &input,
+                    )
+                    .await,
                     "Measurement recorded.",
                 )
             }
@@ -550,21 +583,24 @@ impl Floor {
                     self.error = Some("Measurement not found.".into());
                     return Ok(());
                 };
-                let attrs = json!({"request_id":s::get(d,"request_id"),"value":s::typed(s::text(row,"value_type"),s::get(d,"value")),"note":s::get(d,"note"),"correction_reason":s::get(d,"correction_reason")});
+                let measurement_id = s::id(row, "id").ok_or(Error::Invalid)?;
+                let input = json!({"company_id":company,"measurement_id":measurement_id,"request_id":s::get(d,"request_id"),"value":s::get(d,"value"),"note":s::get(d,"note"),"correction_reason":s::get(d,"correction_reason")});
                 (
-                    pe.correct_measurement(
+                    os::submit_contract(
+                        &self.pages.contracts,
                         db,
                         scope,
-                        company,
-                        s::id(row, "id").ok_or(Error::Invalid)?,
-                        &attrs,
+                        credential,
+                        "save_measurement_correction",
+                        "factory.production_execution.measurement.correct",
+                        &input,
                     )
                     .await,
                     "Measurement corrected.",
                 )
             }
         };
-        match result {
+        match result? {
             Ok(_) => {
                 self.success = Some(message.into());
                 self.correction = None;
@@ -573,7 +609,7 @@ impl Floor {
                 self.measure_draft = Self::measure_draft();
                 self.load(db, scope).await?;
             }
-            Err(e) => self.error = Some(e.to_string()),
+            Err(message) => self.error = Some(message),
         }
         Ok(())
     }

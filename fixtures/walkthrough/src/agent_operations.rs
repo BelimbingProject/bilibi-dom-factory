@@ -4,7 +4,9 @@
 //! safe-write plan service as signed-in accounts. Run once on a freshly
 //! migrated disposable database; it checks each runtime outcome and exits
 //! nonzero on an unexpected one. Plan codes are never printed.
-use bilibi_agent::{AgentAccess, Decision, CLIENT_ID};
+mod agent_http;
+
+use agent_http::{connect, curl};
 use bilibi_agent_api::{
     plans::{PlanAuthority, PlanIdentity, PlannedOperation, Plans},
     Registry, SearchOptions,
@@ -743,39 +745,6 @@ async fn main() -> Result<(), Error> {
     Ok(())
 }
 
-fn curl(
-    api: &str,
-    token: &str,
-    method: &str,
-    path: &str,
-    body: Option<&Value>,
-) -> Result<Value, Error> {
-    let mut command = std::process::Command::new("curl");
-    command
-        .args([
-            "-sS",
-            "-X",
-            method,
-            "-H",
-            &format!("Authorization: Bearer {token}"),
-        ])
-        .args([
-            "-H",
-            "Content-Type: application/json",
-            "-w",
-            "\n%{http_code}",
-        ]);
-    if let Some(body) = body {
-        command.args(["-d", &body.to_string()]);
-    }
-    let output = command.arg(format!("{api}{path}")).output()?;
-    let text = String::from_utf8(output.stdout)?;
-    let (body, status) = text.rsplit_once('\n').ok_or("no status")?;
-    let mut value: Value = serde_json::from_str(body).unwrap_or(Value::Null);
-    value["http_status"] = json!(status);
-    Ok(value)
-}
-
 /// The same operations through the running app's `/api/v1` edge, with a real
 /// OAuth device grant approved by the manager and redeemed for a bearer.
 async fn over_http(
@@ -789,23 +758,7 @@ async fn over_http(
     lot_id: i64,
 ) -> Result<(), Error> {
     println!("== over HTTP at {api}");
-    let access = app.services.get::<AgentAccess>("core/agent.grants")?;
-    let start = access.start_device(db, CLIENT_ID, "H5 walkthrough").await?;
-    access
-        .decide(db, &manager.scope, &start.user_code, Decision::Approve)
-        .await?;
-    // Time travel on the disposable row: the client may poll now.
-    bilibi_walkthrough_fixture::checking()
-        .await?
-        .execute(
-            "UPDATE core_agent_devices SET next_poll_at=now() WHERE status='approved'",
-            &[],
-        )
-        .await?;
-    let token = access
-        .exchange(db, CLIENT_ID, &start.device_code)
-        .await?
-        .access_token;
+    let (token, _) = connect(db, app, &manager.scope, "H5 walkthrough").await?;
     let found = curl(api, &token, "GET", "/api/v1/search?q=transfer", None)?;
     println!("search: status {}", found["http_status"]);
     verify(

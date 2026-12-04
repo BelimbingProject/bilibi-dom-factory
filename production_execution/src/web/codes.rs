@@ -1,5 +1,5 @@
 //! Bilimbi CodeList and MeasurementTypesLive share this private page adapter.
-use super::{shared as s, Pages};
+use super::{order_shared as os, shared as s, Pages};
 use crate::contributions as caps;
 use bilibi_database::{Db, Error, Result};
 use bilibi_tenancy::Scope;
@@ -83,6 +83,23 @@ impl Kind {
     fn measurement(self) -> bool {
         matches!(self, Self::Measurement)
     }
+    fn id_field(self) -> &'static str {
+        match self {
+            Self::Wastage => "reason_id",
+            Self::Labour => "role_id",
+            Self::Measurement => "measurement_type_id",
+        }
+    }
+    fn contract(self, creating: bool) -> &'static str {
+        match (self, creating) {
+            (Self::Wastage, true) => "factory.production_execution.wastage_reason.create",
+            (Self::Wastage, false) => "factory.production_execution.wastage_reason.update",
+            (Self::Labour, true) => "factory.production_execution.labour_role.create",
+            (Self::Labour, false) => "factory.production_execution.labour_role.update",
+            (Self::Measurement, true) => "factory.production_execution.measurement_type.create",
+            (Self::Measurement, false) => "factory.production_execution.measurement_type.update",
+        }
+    }
     fn form(self) -> &'static str {
         if self.measurement() {
             "type"
@@ -153,7 +170,13 @@ impl Codes {
         self.columns.load(&self.rows, |v| v["id"].to_string());
         Ok(())
     }
-    pub(super) async fn event(&mut self, db: &mut Db, scope: &Scope, p: &Value) -> Result<()> {
+    pub(super) async fn event(
+        &mut self,
+        db: &mut Db,
+        scope: &Scope,
+        credential: &str,
+        p: &Value,
+    ) -> Result<()> {
         self.success = None;
         let event = s::text(p, "type");
         if event == "clear-flash" {
@@ -227,22 +250,34 @@ impl Codes {
                         }
                     }
                 }
-                let result = self.write(db, scope, self.editing, &attrs).await;
-                match result {
+                match self
+                    .write(db, scope, credential, "save_entry", self.editing, &attrs)
+                    .await?
+                {
                     Ok(_) => {
                         self.editing = None;
                         self.success = Some(format!("{} saved.", self.kind.noun()));
                         self.load(db, scope).await?;
                     }
-                    Err(e) => self.error = Some(e.to_string()),
+                    Err(message) => self.error = Some(message),
                 }
             }
             "toggle_active" => {
                 if let Some(row) = self.rows.iter().find(|v| s::id(v, "id") == s::id(p, "id")) {
                     let attrs = json!({"active":row["active"]!=true});
-                    match self.write(db, scope, Some(s::id(row, "id")), &attrs).await {
+                    match self
+                        .write(
+                            db,
+                            scope,
+                            credential,
+                            "toggle_active",
+                            Some(s::id(row, "id")),
+                            &attrs,
+                        )
+                        .await?
+                    {
                         Ok(_) => self.load(db, scope).await?,
-                        Err(e) => self.error = Some(e.to_string()),
+                        Err(message) => self.error = Some(message),
                     }
                 } else {
                     self.error = Some(format!("{} not found.", self.kind.noun()));
@@ -256,32 +291,31 @@ impl Codes {
         &self,
         db: &mut bilibi_database::Db,
         scope: &Scope,
+        credential: &str,
+        event: &str,
         editing: Option<Option<i64>>,
         attrs: &Value,
-    ) -> crate::Result<Value> {
+    ) -> Result<std::result::Result<Value, String>> {
         let company = s::company(scope)?;
-        let pe = &self.pages.execution;
-        match (self.kind, editing) {
-            (Kind::Wastage, Some(None)) => {
-                pe.create_wastage_reason(db, scope, company, attrs).await
-            }
-            (Kind::Wastage, Some(Some(id))) => {
-                pe.update_wastage_reason(db, scope, company, id, attrs)
-                    .await
-            }
-            (Kind::Labour, Some(None)) => pe.create_labour_role(db, scope, company, attrs).await,
-            (Kind::Labour, Some(Some(id))) => {
-                pe.update_labour_role(db, scope, company, id, attrs).await
-            }
-            (Kind::Measurement, Some(None)) => {
-                pe.create_measurement_type(db, scope, company, attrs).await
-            }
-            (Kind::Measurement, Some(Some(id))) => {
-                pe.update_measurement_type(db, scope, company, id, attrs)
-                    .await
-            }
-            _ => Err(crate::Error::Capture("Entry not found")),
+        let Some(editing) = editing else {
+            return Ok(Err("Entry not found".into()));
+        };
+        let creating = editing.is_none();
+        let mut input = attrs.clone();
+        input["company_id"] = json!(company);
+        if let Some(id) = editing {
+            input[self.kind.id_field()] = json!(id);
         }
+        os::submit_contract(
+            &self.pages.contracts,
+            db,
+            scope,
+            credential,
+            event,
+            self.kind.contract(creating),
+            &input,
+        )
+        .await
     }
     fn editor(&self) -> Result<Html> {
         let name = self.kind.form();

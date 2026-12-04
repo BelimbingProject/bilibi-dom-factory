@@ -5,8 +5,8 @@
 //!
 //! Every page is a mounted state over the [`Inventory`] facade. The route guard
 //! checks `factory.inventory.configuration.view` on each request and live event;
-//! each write-shaped event checks `…configuration.manage` again before the
-//! facade does. Lists are the shared `FlexTable` over built-in `ListColumns`
+//! each write-shaped event checks `…configuration.manage`, then calls the shared
+//! operation. The owner rechecks that capability inside the transaction. Lists are the shared `FlexTable` over built-in `ListColumns`
 //! (Bilimbi's tables have no sort, filter or pager, so neither do these), and a
 //! retirement waits for a `ConfirmDialog`, which replaces `data-confirm`.
 use crate::{
@@ -14,6 +14,7 @@ use crate::{
     Error as InventoryError, Inventory,
 };
 use askama::Template;
+use bilibi_agent_api::page::{Call, PageContracts};
 use bilibi_database::{Db, Error, Result};
 use bilibi_tenancy::Scope;
 use bilibi_ui::{
@@ -42,13 +43,13 @@ mod valuation_view;
 pub(crate) const SERVICE: &str = "factory/inventory.pages";
 
 /// The rows a list loads: Bilimbi asks for the facade's maximum.
-const ROWS: Option<i64> = Some(500);
+use crate::CATALOG_ROWS as ROWS;
 
 /// The module's page adapter; every field is shared by mounted states.
 #[derive(Clone)]
 pub(crate) struct Pages {
     pub(crate) inventory: Arc<Inventory>,
-    pub(crate) contracts: Arc<bilibi_agent_api::page::PageContracts>,
+    pub(crate) contracts: Arc<PageContracts>,
     pub(crate) display: Arc<bilibi_datetime::DisplayPolicy>,
     pub(crate) locales: Arc<bilibi_locale::Locales>,
 }
@@ -88,6 +89,45 @@ impl<'a> Ctx<'a> {
 
     async fn can_manage(&self, db: &bilibi_database::Db) -> Result<bool> {
         self.can(db, CONFIGURATION_MANAGE).await
+    }
+}
+
+/// The page write and the agent write. The contract rechecks the capability
+/// inside the owner transaction; a lapsed session or a required step-up
+/// leaves the page so the host can send the person back.
+async fn submit(
+    ctx: &Ctx<'_>,
+    db: &mut Db,
+    credential: &str,
+    event: &str,
+    contract: &'static str,
+    input: &Value,
+) -> Result<std::result::Result<Value, String>> {
+    let call = Call {
+        scope: ctx.scope,
+        credential,
+        service: SERVICE,
+        event,
+        contract,
+    };
+    match ctx.pages.contracts.submit(db, &call, input.clone()).await {
+        Ok(value) => Ok(Ok(value)),
+        Err(bilibi_agent_api::Error::Backend(Error::Unauthorized)) => Err(Error::Unauthorized),
+        Err(bilibi_agent_api::Error::Backend(error @ Error::StepUpRequired { .. })) => Err(error),
+        Err(bilibi_agent_api::Error::Forbidden) => Ok(Err("Access denied".into())),
+        Err(bilibi_agent_api::Error::InvalidInput(fields)) => {
+            let message = fields
+                .into_values()
+                .flatten()
+                .collect::<Vec<_>>()
+                .join("; ");
+            Ok(Err(if message.is_empty() {
+                "Invalid input".into()
+            } else {
+                message
+            }))
+        }
+        Err(error) => Ok(Err(error.to_string())),
     }
 }
 
@@ -316,14 +356,20 @@ fn grid(columns: &mut ListColumns, value: &Value) -> Result<()> {
     Ok(())
 }
 
-fn confirm(id: &str, consequence: &str, confirm: &str, working: &str) -> Result<Html> {
+fn confirm(
+    id: &str,
+    consequence: &str,
+    confirm: &str,
+    working: &str,
+    confirm_event: &'static str,
+) -> Result<Html> {
     render(ConfirmDialog {
         id,
         consequence,
         detail: "",
         confirm,
         working,
-        confirm_event: "retire_confirmed",
+        confirm_event,
         cancel_event: "cancel_retire",
     })
 }
@@ -431,11 +477,11 @@ impl Screen {
         value: &Value,
     ) -> Result<()> {
         match self {
-            Self::Units(page) => page.event(db, ctx, value).await,
-            Self::MaterialTypes(page) => page.event(db, ctx, value).await,
-            Self::Materials(page) => page.event(db, ctx, value).await,
-            Self::Conversions(page) => page.event(db, ctx, value).await,
-            Self::ItemSettings(page) => page.event(db, ctx, value).await,
+            Self::Units(page) => page.event(db, ctx, credential, value).await,
+            Self::MaterialTypes(page) => page.event(db, ctx, credential, value).await,
+            Self::Materials(page) => page.event(db, ctx, credential, value).await,
+            Self::Conversions(page) => page.event(db, ctx, credential, value).await,
+            Self::ItemSettings(page) => page.event(db, ctx, credential, value).await,
             Self::Valuation(page) => page.event(db, ctx, credential, value).await,
             Self::Closings(page) => page.event(db, ctx, credential, value).await,
         }

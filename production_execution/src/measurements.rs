@@ -18,6 +18,15 @@ fn value(kind: &Value, raw: &Value) -> Result<String> {
         unit: kind["unit"].as_str().map(str::to_owned),
         required: true,
     };
+    let raw = match (definition.value_type.as_str(), raw.as_str()) {
+        ("integer", Some(text)) => text
+            .trim()
+            .parse::<i64>()
+            .map(Value::from)
+            .unwrap_or_else(|_| raw.clone()),
+        ("boolean", Some(text @ ("true" | "false"))) => Value::Bool(text == "true"),
+        _ => raw.clone(),
+    };
     let values = Inventory::validate_property_values(
         &[definition],
         json!({"value":raw}).as_object().unwrap(),
@@ -58,8 +67,7 @@ impl ProductionExecution {
         company: i64,
         execution: i64,
     ) -> Result<Vec<Value>> {
-        let c = self.read_client(db, scope, company).await?;
-        orders::get_execution(&**c, scope, company, execution).await?;
+        let c = db.get().await.map_err(bilibi_database::Error::from)?;
         capture::list(
             &**c,
             scope,
@@ -79,13 +87,6 @@ impl ProductionExecution {
         correction: Option<i64>,
         attrs: &Value,
     ) -> Result<Value> {
-        let cap = if correction.is_some() {
-            MEASUREMENT_CORRECT
-        } else {
-            MEASUREMENT_RECORD
-        };
-        let recorder = self.capture_authorize(db, scope, company, cap).await?;
-        let request = capture::request(attrs)?.to_owned();
         let c = db.get_mut().await.map_err(bilibi_database::Error::from)?;
         let mut tx = self
             .mutations
@@ -98,15 +99,41 @@ impl ProductionExecution {
                 }),
             )
             .await?;
+        let result = self
+            .measurement_on(&mut tx, scope, company, target, correction, attrs)
+            .await;
+        capture::finish(tx, result).await
+    }
+    /// The measurement write on the caller's transaction. See [`crate::ProductionExecution::wastage_on`].
+    pub(crate) async fn measurement_on(
+        &self,
+        tx: &mut bilibi_database::MutationTransaction<'_>,
+        scope: &Scope,
+        company: i64,
+        target: i64,
+        correction: Option<i64>,
+        attrs: &Value,
+    ) -> Result<(Value, bool)> {
+        let cap = if correction.is_some() {
+            MEASUREMENT_CORRECT
+        } else {
+            MEASUREMENT_RECORD
+        };
+        let recorder = capture::recorded(scope)?;
+        bilibi_company::authorize_work_target(tx.sql(), scope, company, cap)
+            .await
+            .map_err(|_| Error::Capture("Capture not authorized"))?;
+        let request = capture::request(attrs)?.to_owned();
         let result=async {
             capture::writable(tx.sql(),scope,company,cap).await?;
+            let mut type_active = true;
             let mut row=if let Some(id)=correction {
                 capture::get(tx.sql(),scope,company,Table::Measurements,id).await?
             }else{
                 let execution=orders::get_execution(tx.sql(),scope,company,target).await?;
                 let type_id=capture::id(attrs,"measurement_type_id")?;
                 let kind=capture::get(tx.sql(),scope,company,Table::Types,type_id).await?;
-                if kind["active"]!=true{return Err(Error::Capture("Measurement type inactive"));}
+                type_active = kind["active"] == true;
                 let identity=capture::optional_id(attrs,"identity_id")?;
                 if let Some(id)=identity {
                     let posting=self.completer.inventory.get_transaction_on(tx.sql(),scope,company,execution.inventory_transaction_id).await?;
@@ -132,10 +159,11 @@ impl ProductionExecution {
             }
             let fp=capture::fingerprint(tx.sql(),if correction.is_some(){"measurement_correction"}else{"measurement"},target,&command).await?;
             if let Some(v)=capture::replay(tx.sql(),scope,company,Table::Measurements,&request,&fp).await?{return Ok((v,false));}
+            if !type_active {return Err(Error::Capture("Measurement type inactive"));}
             if !row["corrected_by_id"].is_null(){return Err(Error::Capture("Measurement already corrected"));}
             row["request_fingerprint"]=json!(fp);capture::merge(&mut row,recorder);
-            Ok((capture::insert(&mut tx,scope,company,Table::Measurements,row).await?,true))
+            Ok((capture::insert(tx,scope,company,Table::Measurements,row).await?,true))
         }.await;
-        capture::finish(tx, result).await
+        result
     }
 }

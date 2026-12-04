@@ -1,7 +1,8 @@
 //! `/factory/units` (Bilimbi `Web.UnitsLive`): company units of measure.
 use super::*;
-use crate::{NewUnit, Unit};
+use crate::Unit;
 use bilibi_ui::{BuiltinColumn, Cell, Field};
+use serde_json::json;
 
 #[derive(Clone, Default)]
 struct Form {
@@ -60,6 +61,7 @@ impl Units {
         &mut self,
         db: &mut bilibi_database::Db,
         ctx: &Ctx<'_>,
+        credential: &str,
         value: &Value,
     ) -> Result<()> {
         match event(value)? {
@@ -70,7 +72,7 @@ impl Units {
                 self.notice.error = None;
             }
             "cancel_retire" => self.confirming = None,
-            kind @ ("new" | "edit" | "save_unit" | "retire" | "retire_confirmed") => {
+            kind @ ("new" | "edit" | "save_unit" | "retire" | "retire_unit") => {
                 if !ctx.can_manage(db).await? {
                     self.confirming = None;
                     self.notice.denied("manage units");
@@ -83,12 +85,12 @@ impl Units {
                         self.notice.error = None;
                     }
                     "edit" => self.start_edit(db, ctx, value).await?,
-                    "save_unit" => self.save(db, ctx, value).await?,
+                    "save_unit" => self.save(db, ctx, credential, value).await?,
                     "retire" => match record_id(value) {
                         Some(id) => self.confirming = Some(id),
                         None => self.notice.say("Unit not found."),
                     },
-                    _ => self.retire(db, ctx).await?,
+                    _ => self.retire(db, ctx, credential).await?,
                 }
             }
             _ => return Err(Error::Invalid),
@@ -125,6 +127,7 @@ impl Units {
         &mut self,
         db: &mut bilibi_database::Db,
         ctx: &Ctx<'_>,
+        credential: &str,
         value: &Value,
     ) -> Result<()> {
         let posted = params::form_values_checked(value, "unit", params::FIELD_LIMIT)
@@ -133,44 +136,58 @@ impl Units {
             code: posted.get("code").cloned().unwrap_or_default(),
             name: posted.get("name").cloned().unwrap_or_default(),
         };
-        let saved = match self.edit {
-            Edit::New => {
-                let new = NewUnit {
-                    code: form.code.clone(),
-                    name: form.name.clone(),
-                };
-                ctx.inventory()
-                    .create_unit(db, ctx.scope, ctx.company, &new)
-                    .await
+        let (contract, input) = match self.edit {
+            Edit::New => (
+                "factory.inventory.unit.create",
+                json!({"company_id": ctx.company, "code": form.code, "name": form.name}),
+            ),
+            Edit::Record(id) => (
+                "factory.inventory.unit.rename",
+                json!({"company_id": ctx.company, "unit_id": id, "name": form.name}),
+            ),
+            Edit::Closed => {
+                self.notice.say("Unit not found.");
+                return Ok(());
             }
-            Edit::Record(id) => {
-                ctx.inventory()
-                    .rename_unit(db, ctx.scope, ctx.company, id, &form.name)
-                    .await
-            }
-            Edit::Closed => Err(crate::Error::UnitNotFound),
         };
-        if self.notice.take(saved)?.is_some() {
-            self.edit = Edit::Closed;
-            self.load(db, ctx).await?;
-            self.notice.saved("Unit saved.");
-        } else {
-            self.form = form;
+        match submit(ctx, db, credential, "save_unit", contract, &input).await? {
+            Ok(_) => {
+                self.edit = Edit::Closed;
+                self.load(db, ctx).await?;
+                self.notice.saved("Unit saved.");
+            }
+            Err(message) => {
+                self.form = form;
+                self.notice.say(&message);
+            }
         }
         Ok(())
     }
 
-    async fn retire(&mut self, db: &mut bilibi_database::Db, ctx: &Ctx<'_>) -> Result<()> {
+    async fn retire(
+        &mut self,
+        db: &mut bilibi_database::Db,
+        ctx: &Ctx<'_>,
+        credential: &str,
+    ) -> Result<()> {
         let Some(id) = self.confirming.take() else {
             return Ok(());
         };
-        let retired = ctx
-            .inventory()
-            .retire_unit(db, ctx.scope, ctx.company, id)
-            .await;
-        if self.notice.take(retired)?.is_some() {
-            self.load(db, ctx).await?;
-            self.notice.saved("Unit retired.");
+        match submit(
+            ctx,
+            db,
+            credential,
+            "retire_unit",
+            "factory.inventory.unit.retire",
+            &json!({"company_id": ctx.company, "unit_id": id}),
+        )
+        .await?
+        {
+            Ok(_) => {
+                self.load(db, ctx).await?;
+                self.notice.saved("Unit retired.");
+            }
+            Err(message) => self.notice.say(&message),
         }
         Ok(())
     }
@@ -239,6 +256,7 @@ impl Units {
                 "Retire this unit?",
                 "Retire",
                 "Retiring…",
+                "retire_unit",
             )?);
         }
         layout(
