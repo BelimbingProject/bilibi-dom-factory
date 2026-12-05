@@ -224,7 +224,7 @@ impl Stock {
             name if posting::is_post_event(name) => {
                 if let Some(message) = posting::open_refused(
                     name,
-                    ctx.company,
+                    ctx.company(),
                     self.catalog.materials.len(),
                     self.catalog.locations.len(),
                 ) {

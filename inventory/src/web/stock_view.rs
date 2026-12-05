@@ -103,7 +103,7 @@ pub(super) async fn render(page: &mut Stock, db: &Db, ctx: &Ctx<'_>) -> Result<S
     let materials = page.catalog.materials.len();
     let locations = page.catalog.locations.len();
     let allowed = |name: &str| {
-        manage && super::posting::open_refused(name, ctx.company, materials, locations).is_none()
+        manage && super::posting::open_refused(name, ctx.company(), materials, locations).is_none()
     };
     let empty = if page.list.search.trim().is_empty()
         && form
