@@ -598,6 +598,36 @@ pub(super) async fn commit_location(
     }
 }
 
+/// Why an open button cannot run, using a sentence the forms already show.
+/// `None` means the action has what it needs, or this event is not an open.
+pub(super) fn open_refused(
+    name: &str,
+    company: i64,
+    materials: usize,
+    locations: usize,
+) -> Option<&'static str> {
+    if !matches!(
+        name,
+        "open_receipt" | "open_transfer" | "open_issue" | "open_count" | "open_location"
+    ) {
+        return None;
+    }
+    if company <= 0 {
+        return Some("Company not found");
+    }
+    if name == "open_location" {
+        return None;
+    }
+    if materials == 0 {
+        return Some("Choose a material.");
+    }
+    let needed = if name == "open_transfer" { 2 } else { 1 };
+    if locations < needed {
+        return Some("Choose a location.");
+    }
+    None
+}
+
 pub(super) fn handled_open(name: &str) -> Option<PostAction> {
     match name {
         "open_receipt" => Some(PostAction::Receipt),
@@ -709,4 +739,41 @@ pub(super) fn observation_choices() -> Vec<Choice> {
         ("Declared", "declared"),
         ("Counted", "counted"),
     ])
+}
+
+#[cfg(test)]
+mod tests {
+    use super::open_refused;
+
+    #[test]
+    fn stock_actions_need_a_company_and_a_catalog() {
+        assert_eq!(
+            open_refused("open_location", 0, 0, 0),
+            Some("Company not found")
+        );
+        assert_eq!(
+            open_refused("open_receipt", 0, 1, 1),
+            Some("Company not found")
+        );
+        assert_eq!(open_refused("open_location", 1, 0, 0), None);
+        assert_eq!(
+            open_refused("open_receipt", 1, 0, 1),
+            Some("Choose a material.")
+        );
+        assert_eq!(
+            open_refused("open_issue", 1, 1, 0),
+            Some("Choose a location.")
+        );
+        assert_eq!(
+            open_refused("open_count", 1, 1, 0),
+            Some("Choose a location.")
+        );
+        assert_eq!(open_refused("open_receipt", 1, 1, 1), None);
+        assert_eq!(
+            open_refused("open_transfer", 1, 1, 1),
+            Some("Choose a location.")
+        );
+        assert_eq!(open_refused("open_transfer", 1, 1, 2), None);
+        assert_eq!(open_refused("record_receipt", 0, 0, 0), None);
+    }
 }
