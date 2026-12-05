@@ -88,15 +88,17 @@ impl Materials {
             let loaded = async {
                 Ok::<_, crate::Error>((
                     inventory
-                        .list_materials(db, ctx.scope, ctx.company, ROWS)
+                        .list_materials(db, ctx.scope, ctx.company(), ROWS)
                         .await?,
                     inventory
-                        .list_units(db, ctx.scope, ctx.company, ROWS)
+                        .list_units(db, ctx.scope, ctx.company(), ROWS)
                         .await?,
                     inventory
-                        .list_material_types(db, ctx.scope, ctx.company, ROWS)
+                        .list_material_types(db, ctx.scope, ctx.company(), ROWS)
                         .await?,
-                    inventory.item_settings(db, ctx.scope, ctx.company).await?,
+                    inventory
+                        .item_settings(db, ctx.scope, ctx.company())
+                        .await?,
                 ))
             }
             .await;
@@ -170,9 +172,9 @@ impl Materials {
         let found = async {
             Ok::<_, crate::Error>((
                 inventory
-                    .get_material(db, ctx.scope, ctx.company, id)
+                    .get_material(db, ctx.scope, ctx.company(), id)
                     .await?,
-                inventory.get_item(db, ctx.scope, ctx.company, id).await?,
+                inventory.get_item(db, ctx.scope, ctx.company(), id).await?,
             ))
         }
         .await;
@@ -243,7 +245,7 @@ impl Materials {
                 (
                     "factory.inventory.material.create",
                     json!({
-                        "company_id": ctx.company,
+                        "company_id": ctx.company(),
                         "sku": form.sku,
                         "title": form.title,
                         "status": optional(&form.status),
@@ -258,7 +260,7 @@ impl Materials {
             Edit::Record(id) => (
                 "factory.inventory.material.update",
                 json!({
-                    "company_id": ctx.company,
+                    "company_id": ctx.company(),
                     "item_id": id,
                     "title": form.title,
                     "description": form.description,
@@ -301,7 +303,7 @@ impl Materials {
             credential,
             "retire_material",
             "factory.inventory.material.retire",
-            &json!({"company_id": ctx.company, "item_id": id}),
+            &json!({"company_id": ctx.company(), "item_id": id}),
         )
         .await?
         {

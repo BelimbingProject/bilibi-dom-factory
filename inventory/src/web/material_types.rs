@@ -58,7 +58,7 @@ impl MaterialTypes {
         if ctx.can_view(db).await? {
             let listed = ctx
                 .inventory()
-                .list_material_types(db, ctx.scope, ctx.company, ROWS)
+                .list_material_types(db, ctx.scope, ctx.company(), ROWS)
                 .await;
             self.types = self.notice.take(listed)?.unwrap_or_default();
         } else {
@@ -123,7 +123,7 @@ impl MaterialTypes {
         };
         let found = ctx
             .inventory()
-            .get_material_type(db, ctx.scope, ctx.company, id)
+            .get_material_type(db, ctx.scope, ctx.company(), id)
             .await;
         if let Some(kind) = self.notice.take(found)? {
             self.form = Form {
@@ -165,11 +165,11 @@ impl MaterialTypes {
         let (contract, input) = match self.edit {
             Edit::New => (
                 "factory.inventory.material_type.create",
-                json!({"company_id": ctx.company, "code": form.code, "name": form.name, "property_definitions": definitions}),
+                json!({"company_id": ctx.company(), "code": form.code, "name": form.name, "property_definitions": definitions}),
             ),
             Edit::Record(id) => (
                 "factory.inventory.material_type.update",
-                json!({"company_id": ctx.company, "material_type_id": id, "code": form.code, "name": form.name, "property_definitions": definitions}),
+                json!({"company_id": ctx.company(), "material_type_id": id, "code": form.code, "name": form.name, "property_definitions": definitions}),
             ),
             Edit::Closed => {
                 self.notice.say("Material type not found.");
@@ -205,7 +205,7 @@ impl MaterialTypes {
             credential,
             "retire_type",
             "factory.inventory.material_type.retire",
-            &json!({"company_id": ctx.company, "material_type_id": id}),
+            &json!({"company_id": ctx.company(), "material_type_id": id}),
         )
         .await?
         {

@@ -59,7 +59,7 @@ impl Lot {
             .unwrap_or_else(Catalog::empty);
         self.identity = self.notice.take(
             ctx.inventory()
-                .get_identity(db, ctx.scope, ctx.company, self.id)
+                .get_identity(db, ctx.scope, ctx.company(), self.id)
                 .await,
         )?;
         if self.identity.is_none() {
@@ -73,7 +73,7 @@ impl Lot {
             .notice
             .take(
                 ctx.inventory()
-                    .get_identity_positions(db, ctx.scope, ctx.company, self.id)
+                    .get_identity_positions(db, ctx.scope, ctx.company(), self.id)
                     .await,
             )?
             .unwrap_or_default();
@@ -81,18 +81,18 @@ impl Lot {
             .notice
             .take(
                 ctx.inventory()
-                    .list_identity_draws(db, ctx.scope, ctx.company, self.id)
+                    .list_identity_draws(db, ctx.scope, ctx.company(), self.id)
                     .await,
             )?
             .unwrap_or_default();
         self.backward = self.notice.take(
             ctx.inventory()
-                .trace_backward(db, ctx.scope, ctx.company, self.id)
+                .trace_backward(db, ctx.scope, ctx.company(), self.id)
                 .await,
         )?;
         self.forward = self.notice.take(
             ctx.inventory()
-                .trace_forward(db, ctx.scope, ctx.company, self.id)
+                .trace_forward(db, ctx.scope, ctx.company(), self.id)
                 .await,
         )?;
         Ok(())

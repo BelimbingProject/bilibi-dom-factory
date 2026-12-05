@@ -242,7 +242,7 @@ async fn load_book(
     let inventory = ctx.inventory();
     if let Some(identity_id) = params::positive_id(Some(form.identity_id.as_str())) {
         match inventory
-            .get_identity_positions(db, ctx.scope, ctx.company, identity_id)
+            .get_identity_positions(db, ctx.scope, ctx.company(), identity_id)
             .await
         {
             Ok(positions) => {
@@ -262,7 +262,7 @@ async fn load_book(
         return Ok(());
     }
     match inventory
-        .get_unidentified_stock_position(db, ctx.scope, ctx.company, item_id, location_id)
+        .get_unidentified_stock_position(db, ctx.scope, ctx.company(), item_id, location_id)
         .await
     {
         Ok(position) => {
@@ -422,12 +422,12 @@ async fn build_payload(form: &mut PostForm, db: &Db, ctx: &Ctx<'_>) -> Result<Op
             } else if clear && !book.is_empty() {
                 match ctx
                     .inventory()
-                    .quantity_delta(db, ctx.scope, ctx.company, counted.trim(), book.trim())
+                    .quantity_delta(db, ctx.scope, ctx.company(), counted.trim(), book.trim())
                     .await
                 {
                     Ok(delta) => match ctx
                         .inventory()
-                        .same_quantity(db, ctx.scope, ctx.company, delta.trim(), "0")
+                        .same_quantity(db, ctx.scope, ctx.company(), delta.trim(), "0")
                         .await
                     {
                         Ok(true) => {
@@ -486,7 +486,7 @@ async fn build_payload(form: &mut PostForm, db: &Db, ctx: &Ctx<'_>) -> Result<Op
     };
     let _ = item_ready;
     let mut payload = Map::new();
-    payload.insert("company_id".into(), json!(ctx.company));
+    payload.insert("company_id".into(), json!(ctx.company()));
     payload.insert(
         "request_id".into(),
         json!(next_request_id(form.action.event())),
@@ -579,7 +579,7 @@ pub(super) async fn commit_location(
             db,
             &call,
             json!({
-                "company_id": ctx.company,
+                "company_id": ctx.company(),
                 "code": form.code.trim(),
                 "name": form.name.trim(),
             }),

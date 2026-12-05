@@ -124,13 +124,16 @@ fn fields(errors: &[FieldError]) -> String {
         .join("; ")
 }
 
-/// A company the caller cannot reach is not found, whatever the reason.
+/// A company the caller cannot reach is not found. Company proof answers
+/// `Invalid` for an id below 1, which is a missing company, not a form error:
+/// leaving it as `Access(Invalid)` shows "Invalid input" on the page.
 pub(crate) fn company(error: DatabaseError) -> Error {
     match error {
-        DatabaseError::NotFound => Error::CompanyNotFound,
+        DatabaseError::NotFound | DatabaseError::Invalid => Error::CompanyNotFound,
         other => Error::Access(other),
     }
 }
+
 impl From<WriteError> for Error {
     fn from(error: WriteError) -> Self {
         match error {
@@ -141,5 +144,27 @@ impl From<WriteError> for Error {
                 Self::Access(DatabaseError::Invalid)
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{company, Error};
+    use bilibi_database::Error as DatabaseError;
+
+    #[test]
+    fn missing_company_is_not_found_rather_than_invalid_input() {
+        assert_eq!(
+            company(DatabaseError::Invalid).to_string(),
+            "Company not found"
+        );
+        assert_eq!(
+            company(DatabaseError::NotFound).to_string(),
+            "Company not found"
+        );
+        assert!(matches!(
+            company(DatabaseError::Forbidden),
+            Error::Access(DatabaseError::Forbidden)
+        ));
     }
 }
