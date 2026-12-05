@@ -564,13 +564,15 @@ impl Floor {
                             "",
                             d,
                             l.roles(s::id(row, "role_id")),
-                        ),
+                        )
+                        .required(),
                         self.labour_time(
                             "labour_correction",
                             "started_at",
                             format!("Start ({zone})"),
                             d,
-                        ),
+                        )
+                        .required(),
                         self.labour_time(
                             "labour_correction",
                             "stopped_at",
@@ -582,7 +584,8 @@ impl Floor {
                             "correction_reason",
                             "Why is this corrected?",
                             d,
-                        ),
+                        )
+                        .required(),
                     ],
                     choices: Html::EMPTY,
                     after: vec![],
@@ -613,9 +616,12 @@ impl Floor {
                         "Choose a role",
                         d,
                         l.roles(None),
-                    ),
-                    self.labour_time("entry", "started_at", format!("Start ({zone})"), d),
-                    self.labour_time("entry", "stopped_at", format!("Stop ({zone})"), d),
+                    )
+                    .required(),
+                    self.labour_time("entry", "started_at", format!("Start ({zone})"), d)
+                        .required(),
+                    self.labour_time("entry", "stopped_at", format!("Stop ({zone})"), d)
+                        .required(),
                     s::field("entry", "note", "Note (optional)", d),
                 ],
                 choices: Html::EMPTY,

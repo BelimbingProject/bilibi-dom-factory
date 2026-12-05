@@ -257,7 +257,8 @@ impl Floor {
                         )
                     })
                     .collect(),
-            ),
+            )
+            .required(),
             s::select(
                 "wastage",
                 "location_id",
@@ -270,7 +271,7 @@ impl Floor {
                     .collect(),
             ),
             numeric(
-                s::field("wastage", "quantity", "Quantity (native unit)", d),
+                s::field("wastage", "quantity", "Quantity (native unit)", d).required(),
                 "decimal",
             ),
             s::select(
@@ -288,7 +289,8 @@ impl Floor {
                 .into_iter()
                 .map(|(label, value)| Choice::new(label, value))
                 .collect(),
-            ),
+            )
+            .required(),
         ];
         let choices = self.choices(
             &self.reasons,
@@ -323,7 +325,8 @@ impl Floor {
                         "quantity",
                         "Corrected quantity (0 voids it)",
                         d,
-                    ),
+                    )
+                    .required(),
                     "decimal",
                 ),
                 numeric(
@@ -342,14 +345,16 @@ impl Floor {
                     "",
                     d,
                     self.reason_choices(true),
-                ),
+                )
+                .required(),
                 s::field("correction", "note", "Note", d),
                 s::field(
                     "correction",
                     "correction_reason",
                     "Why is this corrected?",
                     d,
-                ),
+                )
+                .required(),
             ],
             choices: Html::EMPTY,
             after: vec![],
@@ -385,6 +390,7 @@ impl Floor {
             ),
             _ => s::field(form, "value", label, d),
         }
+        .required()
     }
     fn measure_editor(&self) -> Result<Html> {
         let d = &self.measure_draft;
@@ -468,7 +474,8 @@ impl Floor {
                     "correction_reason",
                     "Why is this corrected?",
                     d,
-                ),
+                )
+                .required(),
             ],
             choices: Html::EMPTY,
             after: vec![],

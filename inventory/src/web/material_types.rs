@@ -239,19 +239,22 @@ impl MaterialTypes {
                     render(
                         Field::in_form("type", "code")
                             .label("Code")
-                            .value(&self.form.code),
+                            .value(&self.form.code)
+                            .required(),
                     )?,
                     render(
                         Field::in_form("type", "name")
                             .label("Name")
-                            .value(&self.form.name),
+                            .value(&self.form.name)
+                            .required(),
                     )?,
                     render(
                         Field::in_form("type", "property_definitions")
                             .kind(InputKind::Textarea)
                             .label("Property definitions (JSON)")
                             .hint("Each definition has key, label, value_type, required, and optional unit.")
-                            .value(&self.form.property_definitions),
+                            .value(&self.form.property_definitions)
+                            .required(),
                     )?,
                 ],
             )?);

@@ -462,7 +462,8 @@ impl RoutingEditor {
                 "step[sequence]".into(),
                 "Sequence",
                 &step.sequence,
-            );
+            )
+            .required();
             seq.attrs.extra.push(("inputmode".into(), "numeric".into()));
             seq.errors = errors_for(&self.errors, &format!("{dom}-seq"));
             let mut code = grid_field(
@@ -471,7 +472,8 @@ impl RoutingEditor {
                 "Operation code",
                 &step.code,
             )
-            .placeholder("Example: MIX, COAT, PACK");
+            .placeholder("Example: MIX, COAT, PACK")
+            .required();
             code.errors = errors_for(&self.errors, &format!("{dom}-code"));
             body.push(&render(Grid2 {
                 parts: vec![render(seq)?, render(code)?],

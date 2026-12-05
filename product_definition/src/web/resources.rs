@@ -367,8 +367,8 @@ impl Resources {
             form_id: "resource-form",
             event: "save_resource",
             fields: vec![
-                s::text_field(FORM, "code", "Code", &self.draft.code),
-                s::text_field(FORM, "name", "Name", &self.draft.name),
+                s::text_field(FORM, "code", "Code", &self.draft.code).required(),
+                s::text_field(FORM, "name", "Name", &self.draft.name).required(),
                 kind,
                 s::textarea_field(
                     FORM,
@@ -376,7 +376,8 @@ impl Resources {
                     "Property values (JSON)",
                     "Keys and value types are defined by the selected resource type.",
                     &self.draft.properties,
-                ),
+                )
+                .required(),
             ],
             submit: "Save",
             cancel: true,

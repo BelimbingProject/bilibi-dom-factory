@@ -329,15 +329,16 @@ impl Types {
             form_id: "resource-type-form",
             event: "save_type",
             fields: vec![
-                s::text_field(FORM, "code", "Code", &self.draft.code),
-                s::text_field(FORM, "name", "Name", &self.draft.name),
+                s::text_field(FORM, "code", "Code", &self.draft.code).required(),
+                s::text_field(FORM, "name", "Name", &self.draft.name).required(),
                 s::textarea_field(
                     FORM,
                     "property_definitions",
                     "Property definitions (JSON)",
                     "Each definition has key, label, value_type, required, and optional unit.",
                     &self.draft.property_definitions,
-                ),
+                )
+                .required(),
             ],
             submit: "Save",
             cancel: true,
