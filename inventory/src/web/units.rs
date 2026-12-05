@@ -217,7 +217,8 @@ impl Units {
                     render(
                         Field::in_form("unit", "name")
                             .label("Name")
-                            .value(&self.form.name),
+                            .value(&self.form.name)
+                            .required(),
                     )?,
                 ],
             )?);

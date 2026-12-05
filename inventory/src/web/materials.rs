@@ -360,7 +360,8 @@ impl Materials {
             render(
                 Field::in_form("material", "title")
                     .label("Title")
-                    .value(&self.form.title),
+                    .value(&self.form.title)
+                    .required(),
             )?,
             render(
                 Field::in_form("material", "description")
@@ -400,7 +401,8 @@ impl Materials {
                     .kind(InputKind::Textarea)
                     .label("Property values (JSON)")
                     .hint("Keys and value types are defined by the selected material type.")
-                    .value(&self.form.properties),
+                    .value(&self.form.properties)
+                    .required(),
             )?,
         ])
     }

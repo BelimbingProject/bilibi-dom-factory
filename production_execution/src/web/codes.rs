@@ -323,7 +323,7 @@ impl Codes {
         let existing = self.editing.flatten().is_some();
         let mut fields = vec![
             s::field(name, "code", "Code", d),
-            s::field(name, "label", "Label", d),
+            s::field(name, "label", "Label", d).required(),
         ];
         let hint = if self.kind.measurement() {
             fields.push(s::select(

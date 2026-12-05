@@ -119,7 +119,8 @@ impl ExecutionDraft {
             "Started at",
             &self.started_at,
         )
-        .kind(InputKind::DatetimeLocal);
+        .kind(InputKind::DatetimeLocal)
+        .required();
         started.errors = errors_for(&self.errors, "exec-started-at");
         let mut completed = grid_field(
             "exec-completed-at".into(),
@@ -127,7 +128,8 @@ impl ExecutionDraft {
             "Completed at",
             &self.completed_at,
         )
-        .kind(InputKind::DatetimeLocal);
+        .kind(InputKind::DatetimeLocal)
+        .required();
         completed.errors = errors_for(&self.errors, "exec-completed-at");
         head.push(&s::render(Grid2 {
             parts: vec![s::render(started)?, s::render(completed)?],

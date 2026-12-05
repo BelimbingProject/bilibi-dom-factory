@@ -310,12 +310,14 @@ impl Conversions {
                         .label("Unit")
                         .prompt("Choose a unit")
                         .options(choices(&units))
-                        .value(&self.form.unit_id),
+                        .value(&self.form.unit_id)
+                        .required(),
                 )?,
                 render(
                     Field::in_form("conversion", "factor")
                         .label("Native units per one selected unit")
-                        .value(&self.form.factor),
+                        .value(&self.form.factor)
+                        .required(),
                 )?,
             ])?);
         }
