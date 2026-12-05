@@ -77,6 +77,11 @@ pub(super) async fn render(page: &mut Stock, db: &Db, ctx: &Ctx<'_>) -> Result<S
             ],
         )
     })?;
+    let materials = page.catalog.materials.len();
+    let locations = page.catalog.locations.len();
+    let allowed = |name: &str| {
+        manage && super::posting::open_refused(name, ctx.company, materials, locations).is_none()
+    };
     let empty = if page.list.search.trim().is_empty()
         && form
             .get("kind")
@@ -88,16 +93,16 @@ pub(super) async fn render(page: &mut Stock, db: &Db, ctx: &Ctx<'_>) -> Result<S
             "No stock movements yet",
             "A receipt is the first movement. Counts, transfers and issues follow it on this list.",
         );
-        empty.action = if manage && page.catalog.locations.is_empty() {
+        empty.action = if locations == 0 && allowed("open_location") {
             action(
                 "stock-add-location-empty",
                 "Add a location",
                 "open_location",
                 None,
             )?
-        } else if manage && page.catalog.materials.is_empty() {
+        } else if manage && materials == 0 {
             link("Open materials", "/factory/materials")?
-        } else if manage {
+        } else if allowed("open_receipt") {
             action("stock-receive-empty", "Receive stock", "open_receipt", None)?
         } else {
             Html::EMPTY
@@ -145,16 +150,31 @@ pub(super) async fn render(page: &mut Stock, db: &Db, ctx: &Ctx<'_>) -> Result<S
     if let Some(form) = &page.location {
         body.push(&posting_view::location_modal(form)?);
     }
-    let actions = if manage {
-        super::buttons(vec![
-            action("stock-receive", "Receive", "open_receipt", None)?,
-            action("stock-transfer", "Transfer", "open_transfer", None)?,
-            action("stock-issue", "Issue", "open_issue", None)?,
-            action("stock-count", "Count", "open_count", None)?,
-            action("stock-location", "Add location", "open_location", None)?,
-        ])?
-    } else {
+    let mut buttons = Vec::new();
+    if allowed("open_receipt") {
+        buttons.push(action("stock-receive", "Receive", "open_receipt", None)?);
+    }
+    if allowed("open_transfer") {
+        buttons.push(action("stock-transfer", "Transfer", "open_transfer", None)?);
+    }
+    if allowed("open_issue") {
+        buttons.push(action("stock-issue", "Issue", "open_issue", None)?);
+    }
+    if allowed("open_count") {
+        buttons.push(action("stock-count", "Count", "open_count", None)?);
+    }
+    if allowed("open_location") {
+        buttons.push(action(
+            "stock-location",
+            "Add location",
+            "open_location",
+            None,
+        )?);
+    }
+    let actions = if buttons.is_empty() {
         Html::EMPTY
+    } else {
+        super::buttons(buttons)?
     };
     posting_view::shell(
         "stock-index",

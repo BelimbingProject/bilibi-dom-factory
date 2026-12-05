@@ -189,6 +189,15 @@ impl Stock {
                 self.load(db, ctx).await?;
             }
             name if posting::is_post_event(name) => {
+                if let Some(message) = posting::open_refused(
+                    name,
+                    ctx.company,
+                    self.catalog.materials.len(),
+                    self.catalog.locations.len(),
+                ) {
+                    self.notice.say(message);
+                    return Ok(());
+                }
                 let preset = Preset::default();
                 if posting::on_event(
                     &mut self.posting,

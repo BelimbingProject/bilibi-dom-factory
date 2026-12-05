@@ -238,6 +238,39 @@ async fn main() -> Result<(), Error> {
         .await?;
 
     let mut stock = mount(db, &pages, &manager, "stock", HashMap::new()).await?;
+    let bare = stock
+        .update(LiveRequest {
+            db,
+            scope: &manager.scope,
+            credential: &manager.token,
+            input: LiveInput::Refresh,
+        })
+        .await?
+        .html;
+    verify(
+        "an empty stock list can add a location",
+        bare.contains("open_location"),
+    )?;
+    verify(
+        "an empty stock list cannot move stock",
+        !bare.contains("open_receipt")
+            && !bare.contains("open_issue")
+            && !bare.contains("open_count")
+            && !bare.contains("open_transfer"),
+    )?;
+    let refused = fire(
+        db,
+        &app,
+        &mut stock,
+        &manager,
+        json!({"type": "open_receipt"}),
+    )
+    .await?;
+    has("a receipt needs a location", &refused, "Choose a location.")?;
+    verify(
+        "the receipt form stayed closed",
+        !refused.contains("record_receipt"),
+    )?;
     fire(
         db,
         &app,
@@ -263,6 +296,33 @@ async fn main() -> Result<(), Error> {
         &created,
         "Location added.",
     )?;
+    verify(
+        "one location can receive, issue and count",
+        created.contains("open_receipt")
+            && created.contains("open_issue")
+            && created.contains("open_count"),
+    )?;
+    verify(
+        "one location cannot transfer",
+        !created.contains("open_transfer"),
+    )?;
+    let no_transfer = fire(
+        db,
+        &app,
+        &mut stock,
+        &manager,
+        json!({"type": "open_transfer"}),
+    )
+    .await?;
+    has(
+        "a transfer needs two locations",
+        &no_transfer,
+        "Choose a location.",
+    )?;
+    verify(
+        "the transfer form stayed closed",
+        !no_transfer.contains("record_transfer"),
+    )?;
     fire(
         db,
         &app,
@@ -271,7 +331,7 @@ async fn main() -> Result<(), Error> {
         json!({"type": "open_location"}),
     )
     .await?;
-    fire(
+    let two = fire(
         db,
         &app,
         &mut stock,
@@ -283,6 +343,7 @@ async fn main() -> Result<(), Error> {
         ),
     )
     .await?;
+    has("two locations can transfer", &two, "open_transfer")?;
     let locations = inventory
         .list_locations(db, &manager.scope, company, None)
         .await?;
