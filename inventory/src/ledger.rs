@@ -197,6 +197,49 @@ pub(crate) async fn list(
     Ok(result)
 }
 
+/// Movements in every positive `companies` id, newest first. An empty slice
+/// reads nothing. Company 0 is never queried. The role is proved per company
+/// without a current desk.
+pub(crate) async fn list_in(
+    client: &(impl GenericClient + Sync),
+    scope: &Scope,
+    companies: &[i64],
+    item: Option<i64>,
+    kind: Option<&str>,
+    limit: Option<i64>,
+) -> Result<Vec<MaterialTransaction>, Error> {
+    if companies.iter().any(|company| *company < 1) {
+        return Err(Error::CompanyNotFound);
+    }
+    for company in companies {
+        if !access::holds_without_desk(
+            client,
+            scope,
+            *company,
+            crate::contributions::CONFIGURATION_VIEW,
+        )
+        .await?
+        {
+            return Err(Error::CompanyNotFound);
+        }
+    }
+    if companies.is_empty() {
+        return Ok(Vec::new());
+    }
+    let limit = crate::limit(limit)?;
+    let kind = crate::ledger_math::movement_kind(kind)?;
+    let rows = client.query("SELECT t.id, t.company_id FROM factory_inventory_transactions t WHERE t.tenant_id=$1 AND t.company_id = ANY($2) AND t.company_id > 0 AND ($3::bigint IS NULL OR EXISTS(SELECT 1 FROM factory_inventory_transaction_entries e JOIN factory_inventory_materials m ON m.company_id=e.company_id AND m.id=e.material_id WHERE e.tenant_id=t.tenant_id AND e.company_id=t.company_id AND e.transaction_id=t.id AND m.item_id=$3)) AND ($5::text IS NULL OR ($5 <> 'count' AND t.kind = $5) OR ($5 = 'count' AND t.kind = 'correction' AND EXISTS (SELECT 1 FROM factory_inventory_transaction_entries ce WHERE ce.tenant_id=t.tenant_id AND ce.company_id=t.company_id AND ce.transaction_id=t.id AND ce.observation='counted'))) ORDER BY t.id DESC LIMIT $4", &[&scope.tenant(),&companies,&item,&limit,&kind]).await?;
+    let mut result = Vec::new();
+    for row in rows {
+        let company: i64 = row.get(1);
+        if company < 1 {
+            return Err(Error::CompanyNotFound);
+        }
+        result.push(read(client, scope.tenant(), company, row.get(0)).await?);
+    }
+    Ok(result)
+}
+
 pub(crate) async fn position(
     client: &(impl GenericClient + Sync),
     scope: &Scope,

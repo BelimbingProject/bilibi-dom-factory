@@ -91,7 +91,7 @@ impl Lots {
                 .list_identities(
                     db,
                     ctx.scope,
-                    ctx.company,
+                    ctx.company(),
                     None,
                     self.filter("kind"),
                     self.filter("status"),

@@ -727,6 +727,21 @@ impl Inventory {
             .await
     }
 
+    /// Movements across the companies the role allows. An empty slice returns
+    /// no rows. Company 0 is never queried, and a desk is not required.
+    pub async fn list_transactions_in(
+        &self,
+        db: &Db,
+        scope: &Scope,
+        companies: &[i64],
+        item_id: Option<i64>,
+        kind: Option<&str>,
+        limit: Option<i64>,
+    ) -> Result<Vec<MaterialTransaction>> {
+        connection!(db, client);
+        ledger::list_in(client, scope, companies, item_id, kind, limit).await
+    }
+
     async fn list_transactions_on(
         &self,
         client: &tokio_postgres::Client,

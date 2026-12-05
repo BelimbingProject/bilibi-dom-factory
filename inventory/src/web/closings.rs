@@ -317,7 +317,7 @@ impl Closings {
             inv.list_period_closings_page_on(
                 &**client,
                 ctx.scope,
-                ctx.company,
+                ctx.company(),
                 self.list.page_size as i64,
                 self.list.offset() as i64,
             )
@@ -332,7 +332,7 @@ impl Closings {
 
         let periods = {
             let client = db.get().await?;
-            inv.default_closing_period_on(&**client, ctx.scope, ctx.company)
+            inv.default_closing_period_on(&**client, ctx.scope, ctx.company())
                 .await
         };
         if let Some((period, latest)) = self.notice.take(periods)? {
@@ -352,7 +352,7 @@ impl Closings {
             .preview_period_closing(
                 db,
                 ctx.scope,
-                ctx.company,
+                ctx.company(),
                 self.period_year,
                 self.period_month,
             )
@@ -375,7 +375,7 @@ impl Closings {
 
         if let Some(closing_id) = self.selected_closing_id {
             match inv
-                .get_period_closing(db, ctx.scope, ctx.company, closing_id)
+                .get_period_closing(db, ctx.scope, ctx.company(), closing_id)
                 .await
             {
                 Ok(closing) => self.inspected = Some(closing),
@@ -530,7 +530,7 @@ impl Closings {
         };
 
         let mut payload = Map::new();
-        payload.insert("company_id".into(), Value::from(ctx.company));
+        payload.insert("company_id".into(), Value::from(ctx.company()));
         payload.insert("request_id".into(), Value::from(draft.request_id.clone()));
         payload.insert("period_year".into(), Value::from(draft.period_year));
         payload.insert("period_month".into(), Value::from(draft.period_month));

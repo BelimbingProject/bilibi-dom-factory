@@ -17,6 +17,45 @@ use bilibi_company::{authorize_work_target, require_writable};
 use bilibi_tenancy::Scope;
 use tokio_postgres::GenericClient;
 
+/// Whether `scope` holds `capability` in `company` without a current desk.
+/// Company 0 is never held. Impersonation is intersected the same way as
+/// `effective_grants`.
+pub(crate) async fn holds_without_desk(
+    client: &(impl GenericClient + Sync),
+    scope: &Scope,
+    company: i64,
+    capability: &str,
+) -> Result<bool, Error> {
+    if company < 1 {
+        return Ok(false);
+    }
+    let effective = if let Some(principal) = scope.principal() {
+        bilibi_authz::effective_system(client, scope.tenant(), principal).await?
+    } else {
+        let mut effective = bilibi_authz::effective_capabilities_in_company(
+            client,
+            scope,
+            scope.user(),
+            Some(company),
+        )
+        .await?;
+        if let Some(impersonator) = scope.impersonator() {
+            let operator = bilibi_authz::effective_capabilities_in_company(
+                client,
+                scope,
+                impersonator.user(),
+                Some(company),
+            )
+            .await?;
+            effective
+                .allowed
+                .retain(|key| operator.reach_of(key) == Some(bilibi_authz::Reach::All));
+        }
+        effective
+    };
+    Ok(effective.allowed.contains(capability))
+}
+
 pub(crate) async fn readable(
     client: &(impl GenericClient + Sync),
     scope: &Scope,
@@ -31,6 +70,9 @@ pub(crate) async fn readable_for(
     company_id: i64,
     capability: &str,
 ) -> Result<(), Error> {
+    if company_id < 1 {
+        return Err(Error::CompanyNotFound);
+    }
     authorize_work_target(client, scope, company_id, capability)
         .await
         .map_err(company)?;
@@ -51,6 +93,9 @@ pub(crate) async fn writable_for(
     company_id: i64,
     capability: &str,
 ) -> Result<(), Error> {
+    if company_id < 1 {
+        return Err(Error::CompanyNotFound);
+    }
     authorize_work_target(client, scope, company_id, capability)
         .await
         .map_err(company)?;

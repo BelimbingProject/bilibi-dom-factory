@@ -32,7 +32,14 @@ pub(super) async fn render(page: &mut Stock, db: &Db, ctx: &Ctx<'_>) -> Result<S
                 body: text(&format!("#{}", row.id)),
             })?;
             let label = super::posting::movement_label(row);
+            let company = page
+                .companies
+                .iter()
+                .find(|(id, _)| *id == row.company_id)
+                .map(|(_, name)| name.as_str())
+                .unwrap_or("");
             let mut flex = FlexRow::new(&id)
+                .slot("company", text(company))
                 .slot("movement", link)
                 .cell("when", instant_cell(&display, row.effective_at))
                 .slot("kind", status_badge(kind_tone(label), label))
@@ -57,6 +64,22 @@ pub(super) async fn render(page: &mut Stock, db: &Db, ctx: &Ctx<'_>) -> Result<S
                     "Search movements",
                     &form["search"],
                     "Search by source, material or movement number",
+                ),
+                ToolbarControl::select(
+                    "stock-company",
+                    "company",
+                    "Company",
+                    page.company_query.as_deref().unwrap_or(""),
+                    {
+                        let mut choices = vec![bilibi_ui::Choice::new("All", "")];
+                        choices.extend(
+                            page.companies
+                                .iter()
+                                .filter(|(id, _)| *id > 0)
+                                .map(|(id, name)| bilibi_ui::Choice::new(name, id.to_string())),
+                        );
+                        choices
+                    },
                 ),
                 ToolbarControl::select(
                     "stock-kind",

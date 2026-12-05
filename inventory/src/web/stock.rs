@@ -52,6 +52,10 @@ pub(super) struct Stock {
     pub(super) list: ListState,
     pub(super) columns: ListColumns,
     pub(super) rows: Vec<MaterialTransaction>,
+    pub(super) companies: Vec<(i64, String)>,
+    /// `None` when the request did not name `company`. `Some("")` lists every
+    /// allowed company.
+    pub(super) company_query: Option<String>,
     pub(super) total: u64,
     pub(super) catalog: Catalog,
     pub(super) posting: Option<PostForm>,
@@ -74,6 +78,7 @@ impl Stock {
             columns: ListColumns::mount(
                 "stock-movements",
                 vec![
+                    BuiltinColumn::new("company", "Company"),
                     BuiltinColumn::new("movement", "Movement"),
                     {
                         let mut column = BuiltinColumn::new("when", "When");
@@ -87,6 +92,8 @@ impl Stock {
             )
             .map_err(|_| Error::Internal)?,
             rows: Vec::new(),
+            companies: Vec::new(),
+            company_query: query.get("company").cloned(),
             total: 0,
             catalog: Catalog::empty(),
             posting: None,
@@ -98,22 +105,43 @@ impl Stock {
     }
 
     pub(super) fn query(&self) -> HashMap<String, String> {
-        self.list.to_params()
+        let mut query = self.list.to_params();
+        if let Some(company) = &self.company_query {
+            query.insert("company".into(), company.clone());
+        }
+        query
     }
 
     pub(super) async fn load(&mut self, db: &Db, ctx: &Ctx<'_>) -> Result<()> {
-        self.catalog = Catalog::load(db, ctx, &mut self.notice)
-            .await?
-            .unwrap_or_else(Catalog::empty);
+        self.companies = allowed_companies(db, ctx.scope).await?;
+        let allowed: Vec<i64> = self.companies.iter().map(|(id, _)| *id).collect();
+        let selected = super::pick_company(
+            self.company_query.is_some(),
+            self.company_query.as_deref().unwrap_or(""),
+            ctx.desk,
+            &allowed,
+        );
+        self.company_query = Some(selected.map(|id| id.to_string()).unwrap_or_default());
+        self.catalog = if ctx.desk.is_some() {
+            Catalog::load(db, ctx, &mut self.notice)
+                .await?
+                .unwrap_or_else(Catalog::empty)
+        } else {
+            Catalog::empty()
+        };
         let kind = self
             .list
             .filters
             .get("kind")
             .map(String::as_str)
             .filter(|kind| !kind.is_empty());
+        let listed = match selected {
+            Some(id) => vec![id],
+            None => allowed,
+        };
         let Some(mut rows) = self.notice.take(
             ctx.inventory()
-                .list_transactions(db, ctx.scope, ctx.company, None, kind, Some(500))
+                .list_transactions_in(db, ctx.scope, &listed, None, kind, Some(500))
                 .await,
         )?
         else {
@@ -149,6 +177,7 @@ impl Stock {
         ctx: &Ctx<'_>,
         query: &HashMap<String, String>,
     ) -> Result<()> {
+        self.company_query = query.get("company").cloned();
         self.list = ListState::parse(query, SPEC.clone()).map_err(|_| Error::Internal)?;
         self.notice.error = None;
         self.load(db, ctx).await
@@ -171,11 +200,15 @@ impl Stock {
                     params::FIELD_LIMIT,
                 )
                 .map_err(Error::refused)?;
+                if let Some(value) = posted.get("company") {
+                    self.company_query = Some(value.clone());
+                }
                 self.list.apply_filters(&posted);
                 self.notice.error = None;
                 self.load(db, ctx).await?;
             }
             "clear_filters" => {
+                self.company_query = Some(String::new());
                 self.list.apply_filters(&HashMap::from([
                     ("search".into(), String::new()),
                     ("kind".into(), String::new()),
@@ -219,4 +252,62 @@ impl Stock {
 
 pub(super) fn page_sizes() -> &'static [u64] {
     &PAGE_SIZES
+}
+
+async fn allowed_companies(db: &Db, scope: &bilibi_tenancy::Scope) -> Result<Vec<(i64, String)>> {
+    let client = db.get().await?;
+    let rows = client
+        .query(
+            "SELECT id, name FROM companies WHERE tenant_id=$1 AND deleted_at IS NULL AND id > 0 ORDER BY name, id",
+            &[&scope.tenant()],
+        )
+        .await?;
+    let mut companies = Vec::new();
+    for row in rows {
+        let id: i64 = row.get(0);
+        if id < 1 {
+            continue;
+        }
+        if holds_view(&**client, scope, id).await? {
+            companies.push((id, row.get(1)));
+        }
+    }
+    Ok(companies)
+}
+
+async fn holds_view(
+    client: &(impl tokio_postgres::GenericClient + Sync),
+    scope: &bilibi_tenancy::Scope,
+    company: i64,
+) -> Result<bool> {
+    if company < 1 {
+        return Ok(false);
+    }
+    let effective = if let Some(principal) = scope.principal() {
+        bilibi_authz::effective_system(client, scope.tenant(), principal).await?
+    } else {
+        let mut effective = bilibi_authz::effective_capabilities_in_company(
+            client,
+            scope,
+            scope.user(),
+            Some(company),
+        )
+        .await?;
+        if let Some(impersonator) = scope.impersonator() {
+            let operator = bilibi_authz::effective_capabilities_in_company(
+                client,
+                scope,
+                impersonator.user(),
+                Some(company),
+            )
+            .await?;
+            effective
+                .allowed
+                .retain(|key| operator.reach_of(key) == Some(bilibi_authz::Reach::All));
+        }
+        effective
+    };
+    Ok(effective
+        .allowed
+        .contains(crate::contributions::CONFIGURATION_VIEW))
 }

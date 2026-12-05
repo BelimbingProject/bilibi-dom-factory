@@ -70,12 +70,13 @@ pub(crate) struct Pages {
 }
 
 /// What one update works with: the adapter, the freshly guarded scope and the
-/// company the actor belongs to (Bilimbi's `current_scope.user["company_id"]`);
-/// an actor with no company reaches the facade's "Company not found".
+/// session's current company. A missing desk is not company 0: that id fails
+/// company proof as invalid input and the page says "Invalid input".
 struct Ctx<'a> {
     pages: &'a Pages,
     scope: &'a Scope,
-    company: i64,
+    /// The current desk when there is one. Never 0.
+    desk: Option<i64>,
 }
 
 impl<'a> Ctx<'a> {
@@ -83,8 +84,17 @@ impl<'a> Ctx<'a> {
         Self {
             pages,
             scope,
-            company: scope.current_company().map_or(0, |company| company.get()),
+            desk: scope
+                .current_company()
+                .map(|company| company.get())
+                .filter(|id| *id > 0),
         }
+    }
+
+    /// The desk's company. `-1` is not a company: callers that still require a
+    /// desk fail company proof as not found instead of querying company 0.
+    fn company(&self) -> i64 {
+        self.desk.unwrap_or(-1)
     }
 
     fn inventory(&self) -> &Inventory {
@@ -583,6 +593,9 @@ impl LiveState<Scope, Error> for Mounted {
     fn update<'a>(&'a mut self, request: LiveRequest<'a, Scope>) -> LiveFuture<'a, Error> {
         Box::pin(async move {
             let ctx = Ctx::new(&self.pages, request.scope);
+            if ctx.desk.is_none() && !matches!(self.screen, Screen::Stock(_)) {
+                return Err(Error::NotFound);
+            }
             match request.input {
                 LiveInput::Refresh => self.screen.refresh(request.db, &ctx).await?,
                 LiveInput::Params(query) => self.screen.params(request.db, &ctx, query).await?,
@@ -635,7 +648,13 @@ impl Page<Scope, Error> for Pages {
     fn render<'a>(&'a self, request: PageRequest<'a, Scope>) -> PageFuture<'a, Error> {
         Box::pin(async move {
             let scope = request.scope.ok_or(Error::Unauthorized)?;
+            if self.title(request.operation).is_none() {
+                return Err(Error::NotFound);
+            }
             let ctx = Ctx::new(self, scope);
+            if ctx.desk.is_none() && request.operation != "stock" {
+                return Err(Error::NotFound);
+            }
             let mut screen = Screen::open(
                 self,
                 request.db,
@@ -658,7 +677,13 @@ impl Page<Scope, Error> for Pages {
     fn mount<'a>(&'a self, request: PageRequest<'a, Scope>) -> MountFuture<'a, Scope, Error> {
         Box::pin(async move {
             let scope = request.scope.ok_or(Error::Unauthorized)?;
+            if self.title(request.operation).is_none() {
+                return Err(Error::NotFound);
+            }
             let ctx = Ctx::new(self, scope);
+            if ctx.desk.is_none() && request.operation != "stock" {
+                return Err(Error::NotFound);
+            }
             let screen = Screen::open(
                 self,
                 request.db,
@@ -675,5 +700,44 @@ impl Page<Scope, Error> for Pages {
             });
             Ok(Some(state))
         })
+    }
+}
+
+/// Which company the stock list is narrowed to. A missing query key
+/// pre-selects the current desk. An explicit empty value lists every allowed
+/// company. The result is never 0.
+pub(super) fn pick_company(
+    query_has_company: bool,
+    raw: &str,
+    current: Option<i64>,
+    allowed: &[i64],
+) -> Option<i64> {
+    let allowed_id = |id: i64| id > 0 && allowed.contains(&id);
+    if query_has_company {
+        raw.parse().ok().filter(|id| allowed_id(*id))
+    } else {
+        current.filter(|id| allowed_id(*id))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::pick_company;
+
+    #[test]
+    fn no_desk_lists_every_allowed_company() {
+        assert_eq!(pick_company(false, "", None, &[3, 4]), None);
+    }
+
+    #[test]
+    fn a_desk_is_preselected_until_the_query_names_a_company() {
+        assert_eq!(pick_company(false, "", Some(4), &[3, 4]), Some(4));
+        assert_eq!(pick_company(true, "", Some(4), &[3, 4]), None);
+    }
+
+    #[test]
+    fn company_zero_is_not_a_filter() {
+        assert_eq!(pick_company(true, "0", Some(4), &[3, 4]), None);
+        assert_eq!(pick_company(false, "", Some(0), &[3, 4]), None);
     }
 }

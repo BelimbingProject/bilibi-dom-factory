@@ -62,10 +62,10 @@ impl Conversions {
             let loaded = async {
                 Ok::<_, crate::Error>((
                     inventory
-                        .list_materials(db, ctx.scope, ctx.company, ROWS)
+                        .list_materials(db, ctx.scope, ctx.company(), ROWS)
                         .await?,
                     inventory
-                        .list_units(db, ctx.scope, ctx.company, ROWS)
+                        .list_units(db, ctx.scope, ctx.company(), ROWS)
                         .await?,
                 ))
             }
@@ -109,7 +109,7 @@ impl Conversions {
     ) -> Result<()> {
         let listed = ctx
             .inventory()
-            .list_conversions(db, ctx.scope, ctx.company, material.item_id)
+            .list_conversions(db, ctx.scope, ctx.company(), material.item_id)
             .await;
         if let Some(conversions) = self.notice.take(listed)? {
             self.conversions = conversions;
@@ -182,7 +182,7 @@ impl Conversions {
             return Ok(());
         };
         let input = json!({
-            "company_id": ctx.company,
+            "company_id": ctx.company(),
             "item_id": material.item_id,
             "unit_id": unit_id,
             "factor": form.factor,

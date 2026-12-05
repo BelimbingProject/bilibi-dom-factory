@@ -54,7 +54,7 @@ impl Movement {
             .unwrap_or_else(Catalog::empty);
         self.transaction = self.notice.take(
             ctx.inventory()
-                .get_transaction(db, ctx.scope, ctx.company, self.id)
+                .get_transaction(db, ctx.scope, ctx.company(), self.id)
                 .await,
         )?;
         if self.transaction.is_some() {
@@ -62,13 +62,13 @@ impl Movement {
                 .notice
                 .take(
                     ctx.inventory()
-                        .list_corrections(db, ctx.scope, ctx.company, self.id)
+                        .list_corrections(db, ctx.scope, ctx.company(), self.id)
                         .await,
                 )?
                 .unwrap_or_default();
             self.balance = self.notice.take(
                 ctx.inventory()
-                    .get_transaction_balance(db, ctx.scope, ctx.company, self.id)
+                    .get_transaction_balance(db, ctx.scope, ctx.company(), self.id)
                     .await,
             )?;
         }

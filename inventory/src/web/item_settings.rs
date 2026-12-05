@@ -41,9 +41,11 @@ impl ItemSettings {
         let inventory = ctx.inventory();
         let loaded = async {
             Ok::<_, crate::Error>((
-                inventory.item_settings(db, ctx.scope, ctx.company).await?,
                 inventory
-                    .item_setting_overrides(db, ctx.scope, ctx.company)
+                    .item_settings(db, ctx.scope, ctx.company())
+                    .await?,
+                inventory
+                    .item_setting_overrides(db, ctx.scope, ctx.company())
                     .await?,
             ))
         }
@@ -107,7 +109,7 @@ impl ItemSettings {
         };
         // Omit statuses to clear the override. An array schema cannot be nullable.
         let mut input = json!({
-            "company_id": ctx.company,
+            "company_id": ctx.company(),
             "default_currency_code": currency,
         });
         if !statuses.is_empty() {

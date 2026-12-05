@@ -46,7 +46,7 @@ impl Units {
         if ctx.can_view(db).await? {
             let listed = ctx
                 .inventory()
-                .list_units(db, ctx.scope, ctx.company, ROWS)
+                .list_units(db, ctx.scope, ctx.company(), ROWS)
                 .await;
             self.units = self.notice.take(listed)?.unwrap_or_default();
         } else {
@@ -110,7 +110,7 @@ impl Units {
         };
         let found = ctx
             .inventory()
-            .get_unit(db, ctx.scope, ctx.company, id)
+            .get_unit(db, ctx.scope, ctx.company(), id)
             .await;
         if let Some(unit) = self.notice.take(found)? {
             self.form = Form {
@@ -139,11 +139,11 @@ impl Units {
         let (contract, input) = match self.edit {
             Edit::New => (
                 "factory.inventory.unit.create",
-                json!({"company_id": ctx.company, "code": form.code, "name": form.name}),
+                json!({"company_id": ctx.company(), "code": form.code, "name": form.name}),
             ),
             Edit::Record(id) => (
                 "factory.inventory.unit.rename",
-                json!({"company_id": ctx.company, "unit_id": id, "name": form.name}),
+                json!({"company_id": ctx.company(), "unit_id": id, "name": form.name}),
             ),
             Edit::Closed => {
                 self.notice.say("Unit not found.");
@@ -179,7 +179,7 @@ impl Units {
             credential,
             "retire_unit",
             "factory.inventory.unit.retire",
-            &json!({"company_id": ctx.company, "unit_id": id}),
+            &json!({"company_id": ctx.company(), "unit_id": id}),
         )
         .await?
         {

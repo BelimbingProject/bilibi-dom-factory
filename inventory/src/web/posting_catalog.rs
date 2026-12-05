@@ -35,14 +35,14 @@ impl Catalog {
         let inventory = ctx.inventory();
         let Some(materials) = notice.take(
             inventory
-                .list_materials(db, ctx.scope, ctx.company, Some(500))
+                .list_materials(db, ctx.scope, ctx.company(), Some(500))
                 .await,
         )?
         else {
             return Ok(None);
         };
         let titles = match inventory
-            .list_items(db, ctx.scope, ctx.company, None, Some(500))
+            .list_items(db, ctx.scope, ctx.company(), None, Some(500))
             .await
         {
             Ok(rows) => rows
@@ -57,7 +57,7 @@ impl Catalog {
         };
         let Some(locations) = notice.take(
             inventory
-                .list_locations(db, ctx.scope, ctx.company, Some(500))
+                .list_locations(db, ctx.scope, ctx.company(), Some(500))
                 .await,
         )?
         else {
@@ -65,7 +65,7 @@ impl Catalog {
         };
         let Some(identities) = notice.take(
             inventory
-                .list_identities(db, ctx.scope, ctx.company, None, None, None, Some(500))
+                .list_identities(db, ctx.scope, ctx.company(), None, None, None, Some(500))
                 .await,
         )?
         else {
@@ -73,7 +73,7 @@ impl Catalog {
         };
         let Some(transactions) = notice.take(
             inventory
-                .list_transactions(db, ctx.scope, ctx.company, None, None, Some(100))
+                .list_transactions(db, ctx.scope, ctx.company(), None, None, Some(100))
                 .await,
         )?
         else {

@@ -267,7 +267,7 @@ impl Valuation {
             };
             let client = db.get().await?;
             if let Some((entries, total)) = self.notice.take(
-                inv.list_entries_on(&**client, ctx.scope, ctx.company, &filter, page)
+                inv.list_entries_on(&**client, ctx.scope, ctx.company(), &filter, page)
                     .await,
             )? {
                 self.ledger_entries = entries;
@@ -280,7 +280,7 @@ impl Valuation {
                 inv.list_valuations_on(
                     &**client,
                     ctx.scope,
-                    ctx.company,
+                    ctx.company(),
                     as_of.as_deref(),
                     limit,
                     page,
@@ -293,7 +293,7 @@ impl Valuation {
             }
             if let Some(item_id) = self.selected_item_id() {
                 let loaded_detail = inv
-                    .get_material_valuation(db, ctx.scope, ctx.company, item_id, as_of.as_deref())
+                    .get_material_valuation(db, ctx.scope, ctx.company(), item_id, as_of.as_deref())
                     .await;
                 if let Ok(detail) = loaded_detail {
                     let filter = CostEntryFilter {
@@ -303,7 +303,7 @@ impl Valuation {
                         ..CostEntryFilter::default()
                     };
                     if let Ok(entries) = inv
-                        .list_cost_entries(db, ctx.scope, ctx.company, &filter)
+                        .list_cost_entries(db, ctx.scope, ctx.company(), &filter)
                         .await
                     {
                         self.detail_entries = entries;
@@ -429,7 +429,7 @@ impl Valuation {
         }
 
         let mut payload = Map::new();
-        payload.insert("company_id".into(), Value::from(ctx.company));
+        payload.insert("company_id".into(), Value::from(ctx.company()));
         payload.insert("request_id".into(), Value::from(draft.request_id.clone()));
         payload.insert(
             "transaction_entry_id".into(),
