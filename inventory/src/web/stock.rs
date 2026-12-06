@@ -145,14 +145,18 @@ impl Stock {
             &allowed,
         );
         self.company_query = Some(selected.map(|id| id.to_string()).unwrap_or_default());
-        self.catalog = if ctx.desk.is_some() {
-            Catalog::load(db, ctx, &mut self.notice)
-                .await?
-                .unwrap_or_else(Catalog::empty)
-        } else {
-            Catalog::empty()
-        };
         let active_company = selected.or(ctx.desk);
+        let catalog_company = if self.is_exceptions_tab() {
+            active_company
+        } else {
+            ctx.desk
+        };
+        self.catalog = match catalog_company {
+            Some(company_id) => Catalog::load_for(db, ctx, company_id, &mut self.notice)
+                .await?
+                .unwrap_or_else(Catalog::empty),
+            None => Catalog::empty(),
+        };
         if self.is_exceptions_tab() {
             let status_filter = self
                 .list

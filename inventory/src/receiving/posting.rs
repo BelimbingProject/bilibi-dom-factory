@@ -47,13 +47,37 @@ impl Handler for ReceivingWorker {
             };
 
             let tenant = scope.tenant();
+            let company_id: i64 = match tx
+                .sql()
+                .query_opt(
+                    &format!("SELECT company_id FROM {TABLE} WHERE tenant_id=$1 AND id=$2"),
+                    &[&tenant, &id],
+                )
+                .await
+            {
+                Ok(Some(row)) => row.get(0),
+                Ok(None) => {
+                    let _ = tx.rollback().await;
+                    return Outcome::Cancel("purchase_receipt_missing");
+                }
+                Err(_) => {
+                    let _ = tx.rollback().await;
+                    return Outcome::Retry("receiving_posting_unavailable");
+                }
+            };
+
+            if let Err(error) = access::writable(tx.sql(), scope, company_id).await {
+                let _ = tx.rollback().await;
+                return worker_outcome(error);
+            }
+
             let row = match tx
                 .sql()
                 .query_opt(
                     &format!(
-                        "SELECT {COLUMNS} FROM {TABLE} WHERE tenant_id=$1 AND id=$2 FOR UPDATE"
+                        "SELECT {COLUMNS} FROM {TABLE} WHERE tenant_id=$1 AND company_id=$2 AND id=$3 FOR UPDATE"
                     ),
-                    &[&tenant, &id],
+                    &[&tenant, &company_id, &id],
                 )
                 .await
             {
@@ -82,11 +106,6 @@ impl Handler for ReceivingWorker {
             ) {
                 let _ = tx.rollback().await;
                 return Outcome::Completed;
-            }
-
-            if let Err(error) = access::writable(tx.sql(), scope, row.company_id).await {
-                let _ = tx.rollback().await;
-                return worker_outcome(error);
             }
 
             match resolve::settle_in_worker(&mut tx, &self.0, scope, &row).await {

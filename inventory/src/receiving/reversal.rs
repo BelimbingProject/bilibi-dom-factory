@@ -97,6 +97,29 @@ async fn execute_reversal(
                     .await
                     .map_err(Blocker::Fatal);
             }
+            let already_reversed = tx
+                .sql()
+                .query_opt(
+                    &format!(
+                        "SELECT 1 FROM {TABLE} \
+                         WHERE tenant_id=$1 AND company_id=$2 \
+                           AND reverses_purchase_receipt_id=$3 AND status='posted' AND id <> $4 \
+                         LIMIT 1"
+                    ),
+                    &[&tenant, &company_id, &orig.id, &row.id],
+                )
+                .await?
+                .is_some();
+            if already_reversed {
+                return Err(Blocker::Exception {
+                    code: "already_reversed",
+                    field: "purchase_receipt",
+                    message: format!(
+                        "Original goods receipt #{} line {} has already been reversed.",
+                        orig.receipt_number, orig.line_number
+                    ),
+                });
+            }
             let orig_tx_id = orig
                 .transaction_id
                 .ok_or_else(|| Blocker::Fatal(Error::TransactionNotFound))?;
@@ -354,8 +377,8 @@ pub(super) async fn record_exception(
     let code_owned = code.to_owned();
     let msg_owned = message.to_owned();
     let port_item_ref = port.and_then(|p| p.item_ref.clone());
-    let port_cost = port.and_then(|p| p.unit_cost.map(|d| d.to_string()));
-    let port_cur = port.and_then(|p| p.currency_code.clone());
+    let port_cost = port.and_then(|p| p.matching_unit_cost(&row.unit_code).map(|d| d.to_string()));
+    let port_cur = port.and_then(|p| p.matching_currency_code(&row.unit_code).map(str::to_owned));
     let old = json!({
         "status": row.status.as_str(),
         "exception_code": row.exception_code,

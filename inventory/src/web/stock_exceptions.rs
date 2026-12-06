@@ -375,6 +375,17 @@ impl ReceivingExceptions {
                             .map(|mat| mat.item_id)
                     })
                 });
+                let prefill_lot_tracked = prefill_item.is_some_and(|item_id| {
+                    catalog
+                        .materials
+                        .iter()
+                        .find(|mat| mat.item_id == item_id)
+                        .is_some_and(|mat| mat.lot_tracked)
+                });
+                let lot_code = row
+                    .resolved_lot_code
+                    .or_else(|| prefill_lot_tracked.then_some(row.event_lot_code).flatten())
+                    .unwrap_or_default();
                 self.resolve_modal = Some(ResolveForm {
                     id: row.id,
                     receipt_number: row.receipt_number,
@@ -390,10 +401,7 @@ impl ReceivingExceptions {
                         .resolved_unit_id
                         .map(|id| id.to_string())
                         .unwrap_or_default(),
-                    lot_code: row
-                        .resolved_lot_code
-                        .or(row.event_lot_code)
-                        .unwrap_or_default(),
+                    lot_code,
                     unit_cost: row.resolved_unit_cost.unwrap_or_default(),
                     errors: ModalErrors::default(),
                 });

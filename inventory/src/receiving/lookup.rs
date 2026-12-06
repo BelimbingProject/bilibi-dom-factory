@@ -322,8 +322,25 @@ pub(super) async fn resolve_cost(
         .as_deref()
         .and_then(|s| Decimal::from_str(s.trim()).ok())
         .map(|d| d.normalize())
-        .or(port.unit_cost);
+        .or_else(|| port.matching_unit_cost(&row.unit_code));
     let Some(po_unit_price) = event_cost else {
+        if port.unit_cost.is_some() && !port.unit_matches(&row.unit_code) {
+            let message = match port.unit_code.as_deref() {
+                Some(po_unit) => format!(
+                    "Purchase order line unit {po_unit} differs from receipt unit {}. Enter a unit cost in {item_currency} per native unit to post.",
+                    row.unit_code
+                ),
+                None => format!(
+                    "Purchase order line unit is missing and cannot be matched to receipt unit {}. Enter a unit cost in {item_currency} per native unit to post.",
+                    row.unit_code
+                ),
+            };
+            return Err(Blocker::Exception {
+                code: "cost_unit_mismatch",
+                field: "unit_cost",
+                message,
+            });
+        }
         if let Some((code, msg)) = &port.unavailable {
             return Err(Blocker::Exception {
                 code,
@@ -341,7 +358,7 @@ pub(super) async fn resolve_cost(
     let po_currency = row
         .event_currency_code
         .as_deref()
-        .or(port.currency_code.as_deref());
+        .or_else(|| port.matching_currency_code(&row.unit_code));
     if let Some(po_cur) = po_currency {
         if po_cur != item_currency {
             return Err(Blocker::Exception {

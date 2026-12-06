@@ -43,6 +43,26 @@ pub(super) struct PortFacts {
     pub(super) unavailable: Option<(&'static str, String)>,
 }
 
+impl PortFacts {
+    pub(super) fn unit_matches(&self, receipt_unit_code: &str) -> bool {
+        self.unit_code
+            .as_deref()
+            .is_some_and(|code| code.trim().eq_ignore_ascii_case(receipt_unit_code.trim()))
+    }
+
+    pub(super) fn matching_unit_cost(&self, receipt_unit_code: &str) -> Option<Decimal> {
+        self.unit_matches(receipt_unit_code)
+            .then_some(self.unit_cost)
+            .flatten()
+    }
+
+    pub(super) fn matching_currency_code(&self, receipt_unit_code: &str) -> Option<&str> {
+        self.unit_matches(receipt_unit_code)
+            .then_some(self.currency_code.as_deref())
+            .flatten()
+    }
+}
+
 pub(super) enum Blocker {
     Retry(&'static str),
     Exception {
@@ -301,13 +321,12 @@ async fn execute_receipt_posting(
     let (item_id, item_sku, item_currency, material_id, material) =
         lookup::resolve_material(tx, scope, row, resolution, port).await?;
     let location_id = lookup::resolve_location(tx, inventory, scope, row, resolution).await?;
-    let unit_code = port.unit_code.as_deref().unwrap_or(&row.unit_code);
     let unit_id = lookup::resolve_unit(
         tx,
         tenant,
         company_id,
         material_id,
-        unit_code,
+        &row.unit_code,
         resolution,
         row,
     )
@@ -369,12 +388,12 @@ async fn execute_receipt_posting(
     let transaction_id = posted.id;
     let saved_port_item_ref = port.item_ref.clone().or_else(|| row.event_item_ref.clone());
     let saved_port_cost = port
-        .unit_cost
+        .matching_unit_cost(&row.unit_code)
         .map(|d| d.to_string())
         .or_else(|| row.event_unit_cost.clone());
     let saved_port_cur = port
-        .currency_code
-        .clone()
+        .matching_currency_code(&row.unit_code)
+        .map(str::to_owned)
         .or_else(|| row.event_currency_code.clone());
     let resolved_cost_str = saved_unit_cost.map(|d| d.to_string());
     let id = row.id;

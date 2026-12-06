@@ -11,6 +11,7 @@ pub(super) struct MaterialChoice {
     pub(super) sku: String,
     pub(super) title: String,
     pub(super) unit_code: String,
+    pub(super) lot_tracked: bool,
 }
 
 #[derive(Clone, Debug)]
@@ -34,17 +35,26 @@ impl Catalog {
     }
 
     pub(super) async fn load(db: &Db, ctx: &Ctx<'_>, notice: &mut Notice) -> Result<Option<Self>> {
+        Self::load_for(db, ctx, ctx.company(), notice).await
+    }
+
+    pub(super) async fn load_for(
+        db: &Db,
+        ctx: &Ctx<'_>,
+        company_id: i64,
+        notice: &mut Notice,
+    ) -> Result<Option<Self>> {
         let inventory = ctx.inventory();
         let Some(materials) = notice.take(
             inventory
-                .list_materials(db, ctx.scope, ctx.company(), Some(500))
+                .list_materials(db, ctx.scope, company_id, Some(500))
                 .await,
         )?
         else {
             return Ok(None);
         };
         let titles = match inventory
-            .list_items(db, ctx.scope, ctx.company(), None, Some(500))
+            .list_items(db, ctx.scope, company_id, None, Some(500))
             .await
         {
             Ok(rows) => rows
@@ -59,7 +69,7 @@ impl Catalog {
         };
         let Some(locations) = notice.take(
             inventory
-                .list_locations(db, ctx.scope, ctx.company(), Some(500))
+                .list_locations(db, ctx.scope, company_id, Some(500))
                 .await,
         )?
         else {
@@ -67,7 +77,7 @@ impl Catalog {
         };
         let Some(units) = notice.take(
             inventory
-                .list_units(db, ctx.scope, ctx.company(), Some(500))
+                .list_units(db, ctx.scope, company_id, Some(500))
                 .await,
         )?
         else {
@@ -75,7 +85,7 @@ impl Catalog {
         };
         let Some(identities) = notice.take(
             inventory
-                .list_identities(db, ctx.scope, ctx.company(), None, None, None, Some(500))
+                .list_identities(db, ctx.scope, company_id, None, None, None, Some(500))
                 .await,
         )?
         else {
@@ -83,7 +93,7 @@ impl Catalog {
         };
         let Some(transactions) = notice.take(
             inventory
-                .list_transactions(db, ctx.scope, ctx.company(), None, None, Some(100))
+                .list_transactions(db, ctx.scope, company_id, None, None, Some(100))
                 .await,
         )?
         else {
@@ -100,6 +110,7 @@ impl Catalog {
                         .cloned()
                         .unwrap_or(material.sku),
                     unit_code: material.native_unit.code,
+                    lot_tracked: material.lot_tracked,
                 })
                 .collect(),
             locations,
