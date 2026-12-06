@@ -72,8 +72,9 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         .batch_execute(
             "WITH p AS (
              INSERT INTO persons(tenant_id,name,code,kind,email)
-             SELECT tenant_id,name,'factory_viewer','human',email FROM users
-             WHERE tenant_id=1 AND id=2 AND person_id IS NULL
+             SELECT u.tenant_id,u.name,'factory_viewer','human',i.email
+             FROM users u JOIN user_identities i ON i.id=u.identity_id
+             WHERE u.tenant_id=1 AND u.id=2 AND u.person_id IS NULL
              RETURNING id,tenant_id
          ), u AS (
              UPDATE users u SET person_id=p.id FROM p WHERE u.tenant_id=p.tenant_id AND u.id=2

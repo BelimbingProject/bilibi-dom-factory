@@ -1,5 +1,7 @@
-//! Private persistence for orders, executions and hold overrides. Every
-//! statement carries tenant and company predicates.
+//! Private persistence for orders, executions, hold overrides, and the
+//! Workflow order subject adapter. Direct queries carry tenant and company
+//! predicates; `OrderSubject` scopes SQL by tenant and `id` and authorizes the
+//! order's `company_id` from `Subject.facts`.
 use crate::{
     model::{
         Approver, Execution, HoldOverride, Order, OrderKind, OrderListFilter, OrderPage,
