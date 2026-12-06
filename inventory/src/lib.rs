@@ -28,6 +28,7 @@ mod accounting_events;
 mod agent_identity;
 mod agent_operations;
 mod agent_receiving;
+mod agent_transfer;
 mod agent_valuation;
 mod authority;
 mod balance;
@@ -52,6 +53,7 @@ mod property;
 mod receiving;
 mod revaluation;
 mod settings;
+mod transfer;
 mod units;
 mod valuation;
 mod valuation_model;
@@ -82,6 +84,10 @@ pub use receiving::{
 pub use rust_decimal::Decimal;
 pub use serde_json::{Map, Value};
 pub use settings::ItemSettings;
+pub use transfer::{
+    ResolveWarehouseTransfer, WarehouseTransfer, WarehouseTransferKind, WarehouseTransferStatus,
+    SUBSCRIBER as TRANSFER_SUBSCRIBER, WORKER_ID as TRANSFER_WORKER,
+};
 pub use units::{NewUnit, Unit};
 pub use valuation_model::*;
 
@@ -1403,6 +1409,10 @@ inventory::submit! {
                 "factory-inventory-008-accounting-events",
                 include_str!("../migrations/008-accounting-events.sql"),
             ),
+            (
+                "factory-inventory-009-warehouse-transfers",
+                include_str!("../migrations/009-warehouse-transfers.sql"),
+            ),
         ],
         services: &[Service {
             id: SERVICE,
@@ -1440,6 +1450,9 @@ inventory::submit! {
         }, Service {
             id: receiving::WORKER_SERVICE,
             factory: |services| Ok(receiving::worker_service(services.get(SERVICE)?)),
+        }, Service {
+            id: transfer::WORKER_SERVICE,
+            factory: |services| Ok(transfer::worker_service(services.get(SERVICE)?)),
         }],
     }
 }

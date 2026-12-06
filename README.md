@@ -86,6 +86,11 @@ nonzero when a check fails.
 optional `supply_chain/purchasing.order_line` port lookup, lot-tracked
 identities, reversals, receiving exceptions, agent plans, and the Stock
 exceptions tab. It exits nonzero when a check fails.
+`BILIBI_FACTORY_FIXTURE=disposable cargo run --bin warehouse-transfers` publishes
+`supply_chain/warehouse.shipment_shipped`, `receipt_received` and `order_closed`,
+verifies in-transit stock, lot preservation, WACD valuation, per-leg and
+variance cost events, held exceptions, retries, agent plans, and the Stock
+transfer exceptions tab. It exits nonzero when a check fails.
 
 For XI3, use a separate freshly migrated disposable database and run
 `BILIBI_FACTORY_FIXTURE=disposable cargo run --bin genealogy`. It registers a

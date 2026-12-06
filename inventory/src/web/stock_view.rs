@@ -17,19 +17,28 @@ use std::collections::HashMap;
 pub(super) async fn render(page: &mut Stock, db: &Db, ctx: &Ctx<'_>) -> Result<String> {
     let manage = ctx.can_manage(db).await?;
     let exceptions_tab = page.is_exceptions_tab();
+    let transfers_tab = page.is_transfer_exceptions_tab();
 
     let mut movements_query = HashMap::new();
     let mut exceptions_query = HashMap::from([("tab".into(), "exceptions".into())]);
+    let mut transfers_query = HashMap::from([("tab".into(), "transfer_exceptions".into())]);
     if let Some(company) = page.company_query.as_deref().filter(|c| !c.is_empty()) {
         movements_query.insert("company".into(), company.to_owned());
         exceptions_query.insert("company".into(), company.to_owned());
+        transfers_query.insert("company".into(), company.to_owned());
     }
     let movements_href = params::address("/factory/stock", &movements_query);
     let exceptions_href = params::address("/factory/stock", &exceptions_query);
+    let transfers_href = params::address("/factory/stock", &transfers_query);
     let exceptions_label = if page.exceptions.open_count > 0 {
         format!("Receiving exceptions ({})", page.exceptions.open_count)
     } else {
         "Receiving exceptions".into()
+    };
+    let transfers_label = if page.transfers.open_count > 0 {
+        format!("Transfer exceptions ({})", page.transfers.open_count)
+    } else {
+        "Transfer exceptions".into()
     };
 
     let mut body = super::render(Tabs {
@@ -39,11 +48,19 @@ pub(super) async fn render(page: &mut Stock, db: &Db, ctx: &Ctx<'_>) -> Result<S
         tabs: vec![
             Tab {
                 id: "stock-tab-movements",
-                ..Tab::patch(&movements_href, "Movements", !exceptions_tab)
+                ..Tab::patch(
+                    &movements_href,
+                    "Movements",
+                    !exceptions_tab && !transfers_tab,
+                )
             },
             Tab {
                 id: "stock-tab-exceptions",
                 ..Tab::patch(&exceptions_href, &exceptions_label, exceptions_tab)
+            },
+            Tab {
+                id: "stock-tab-transfer-exceptions",
+                ..Tab::patch(&transfers_href, &transfers_label, transfers_tab)
             },
         ],
     })?;
@@ -79,6 +96,32 @@ pub(super) async fn render(page: &mut Stock, db: &Db, ctx: &Ctx<'_>) -> Result<S
             DESCRIPTION,
             Html::EMPTY,
             actions,
+            &page.notice,
+            body,
+        );
+    }
+
+    if transfers_tab {
+        body.push(
+            &super::stock_transfers_view::render_tab(
+                &mut page.transfers,
+                &page.pages,
+                db,
+                ctx,
+                &page.list,
+                &page.catalog,
+                page.framed,
+                manage,
+            )
+            .await?,
+        );
+        return posting_view::shell(
+            "stock-index",
+            PageVariant::List,
+            "Stock",
+            DESCRIPTION,
+            Html::EMPTY,
+            Html::EMPTY,
             &page.notice,
             body,
         );

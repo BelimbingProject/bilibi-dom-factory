@@ -77,6 +77,42 @@ pub(crate) async fn ensure_period_open(
     Ok(())
 }
 
+/// Effective-date WACD unit cost (per native unit) of `material_id` at
+/// `requested_effective_at` (or current time when `None`).
+pub(crate) async fn material_wacd_unit_cost(
+    client: &(impl GenericClient + Sync),
+    settings: &bilibi_settings::Settings,
+    scope: &Scope,
+    company: i64,
+    material_id: i64,
+    requested_effective_at: Option<SystemTime>,
+) -> Result<Decimal, Error> {
+    let tenant = scope.tenant();
+    let timezone = crate::settings::valuation_timezone(client, settings, scope, company).await?;
+    let eff_row = client
+        .query_one(
+            "WITH eff AS (SELECT LEAST(COALESCE($1::timestamptz, clock_timestamp()), clock_timestamp()) AS ts) SELECT ts, (ts AT TIME ZONE $2)::date::text FROM eff",
+            &[&requested_effective_at, &timezone],
+        )
+        .await?;
+    let (effective_at, effective_date): (SystemTime, String) = (eff_row.get(0), eff_row.get(1));
+    let (_, _, uc_str) = material_pool(
+        client,
+        tenant,
+        company,
+        material_id,
+        &effective_date,
+        effective_at,
+        &timezone,
+    )
+    .await?;
+    Ok(uc_str
+        .trim()
+        .parse::<Decimal>()
+        .map(|d| d.normalize())
+        .unwrap_or(Decimal::ZERO))
+}
+
 /// Effective-date WACD pool `(qty, val, unit_cost)` of `material_id` in
 /// PostgreSQL as of `(effective_date, effective_at)` — never all-time remaining
 /// stock, so a back-dated draw evaluates exhaustion and unit cost against the

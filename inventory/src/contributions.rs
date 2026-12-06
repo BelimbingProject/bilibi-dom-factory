@@ -251,6 +251,9 @@ inventory::submit! { Contribution::new(bilibi_module_registry::contributions::PA
         ("retry_purchase_receipt", crate::agent_receiving::PURCHASE_RECEIPT_RETRY),
         ("resolve_purchase_receipt", crate::agent_receiving::PURCHASE_RECEIPT_RETRY),
         ("acknowledge_purchase_receipt", crate::agent_receiving::PURCHASE_RECEIPT_ACKNOWLEDGE),
+        ("retry_warehouse_transfer", crate::agent_transfer::WAREHOUSE_TRANSFER_RETRY),
+        ("resolve_warehouse_transfer", crate::agent_transfer::WAREHOUSE_TRANSFER_RETRY),
+        ("acknowledge_warehouse_transfer", crate::agent_transfer::WAREHOUSE_TRANSFER_ACKNOWLEDGE),
     ],
     pending: bilibi_module_registry::contributions::Pending::None,
 }) }
