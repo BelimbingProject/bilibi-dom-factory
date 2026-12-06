@@ -156,6 +156,62 @@ pub(crate) async fn configure(
     effective(tx.sql(), settings, scope, company_id).await
 }
 
+pub(crate) async fn read_location_setting(
+    client: &(impl GenericClient + Sync),
+    settings: &Settings,
+    scope: &Scope,
+    company_id: i64,
+    key: &str,
+) -> Result<Option<String>, Error> {
+    let resolved = settings
+        .get(client, scope, target(company_id)?, key)
+        .await
+        .map_err(Error::Access)?;
+    Ok(resolved
+        .value
+        .as_str()
+        .map(str::trim)
+        .filter(|code| !code.is_empty())
+        .map(str::to_owned))
+}
+
+pub(crate) async fn configure_location_setting_on(
+    tx: &mut MutationTransaction<'_>,
+    settings: &Settings,
+    scope: &Scope,
+    company_id: i64,
+    key: &str,
+    code: Option<&str>,
+) -> Result<Option<String>, Error> {
+    writable(tx.sql(), scope, company_id).await?;
+    let target = target(company_id)?;
+    let normalized = code
+        .map(|value| value.trim().to_uppercase())
+        .filter(|value| !value.is_empty());
+    let value = match &normalized {
+        Some(code) => Value::String(code.clone()),
+        None => Value::Null,
+    };
+    if !crate::contributions::delivery_location_valid(&value) {
+        return Err(Error::Invalid(vec![crate::FieldError {
+            field: "location_code",
+            message: "must be 1 to 64 uppercase characters without control characters".into(),
+        }]));
+    }
+    if value.is_null() {
+        settings
+            .delete(tx, scope, target, key)
+            .await
+            .map_err(Error::Access)?;
+    } else {
+        settings
+            .put(tx, scope, target, key, value)
+            .await
+            .map_err(Error::Access)?;
+    }
+    read_location_setting(tx.sql(), settings, scope, company_id, key).await
+}
+
 pub(crate) async fn valuation_timezone(
     client: &(impl GenericClient + Sync),
     settings: &Settings,

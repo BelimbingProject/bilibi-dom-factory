@@ -3,6 +3,7 @@
 use super::{
     event, grid,
     posting::{self, Catalog, LocationForm, PostForm, Preset},
+    stock_exceptions::ReceivingExceptions,
     Ctx, Notice, Pages,
 };
 use crate::MaterialTransaction;
@@ -22,23 +23,36 @@ static SPEC: LazyLock<Arc<ListSpec>> = LazyLock::new(|| {
     ListSpec {
         page_sizes: PAGE_SIZES.to_vec(),
         default_page_size: 25,
-        filters: BTreeMap::from([(
-            "kind".into(),
-            Filter::one_of(
-                &[
-                    "",
-                    "receipt",
-                    "transfer",
-                    "consumption",
-                    "correction",
-                    "count",
-                    "output",
-                    "transform",
-                ],
-                "",
+        filters: BTreeMap::from([
+            (
+                "tab".into(),
+                Filter::one_of(&["movements", "exceptions"], "movements"),
             ),
-        )]),
-        omit_blank: vec!["search".into(), "kind".into()],
+            (
+                "kind".into(),
+                Filter::one_of(
+                    &[
+                        "",
+                        "receipt",
+                        "transfer",
+                        "consumption",
+                        "correction",
+                        "count",
+                        "output",
+                        "transform",
+                    ],
+                    "",
+                ),
+            ),
+            (
+                "receipt_status".into(),
+                Filter::one_of(
+                    &["", "all", "posted", "pending", "acknowledged", "cancelled"],
+                    "",
+                ),
+            ),
+        ]),
+        omit_blank: vec!["search".into(), "kind".into(), "receipt_status".into()],
         omit_defaults: true,
         ..ListSpec::default()
     }
@@ -60,6 +74,7 @@ pub(super) struct Stock {
     pub(super) catalog: Catalog,
     pub(super) posting: Option<PostForm>,
     pub(super) location: Option<LocationForm>,
+    pub(super) exceptions: ReceivingExceptions,
     pub(super) notice: Notice,
 }
 
@@ -98,10 +113,18 @@ impl Stock {
             catalog: Catalog::empty(),
             posting: None,
             location: None,
+            exceptions: ReceivingExceptions::new()?,
             notice: Notice::default(),
         };
         page.load(db, ctx).await?;
         Ok(page)
+    }
+
+    pub(super) fn is_exceptions_tab(&self) -> bool {
+        self.list
+            .filters
+            .get("tab")
+            .is_some_and(|tab| tab == "exceptions")
     }
 
     pub(super) fn query(&self) -> HashMap<String, String> {
@@ -129,6 +152,36 @@ impl Stock {
         } else {
             Catalog::empty()
         };
+        let active_company = selected.or(ctx.desk);
+        if self.is_exceptions_tab() {
+            let status_filter = self
+                .list
+                .filters
+                .get("receipt_status")
+                .map(String::as_str)
+                .unwrap_or("");
+            let search = self.list.search.clone();
+            self.exceptions
+                .load(
+                    db,
+                    ctx,
+                    &mut self.notice,
+                    active_company,
+                    status_filter,
+                    &search,
+                    self.list.page,
+                    self.list.page_size,
+                )
+                .await?;
+            self.list.clamp_to_last_page(
+                self.exceptions.total.div_ceil(self.list.page_size.max(1)),
+                true,
+            );
+            self.rows.clear();
+            self.total = 0;
+            return Ok(());
+        }
+        self.exceptions.load_counts(db, ctx, active_company).await?;
         let kind = self
             .list
             .filters
@@ -208,10 +261,13 @@ impl Stock {
                 self.load(db, ctx).await?;
             }
             "clear_filters" => {
-                self.company_query = Some(String::new());
+                if !self.is_exceptions_tab() {
+                    self.company_query = Some(String::new());
+                }
                 self.list.apply_filters(&HashMap::from([
                     ("search".into(), String::new()),
                     ("kind".into(), String::new()),
+                    ("receipt_status".into(), String::new()),
                 ]));
                 self.notice.error = None;
                 self.load(db, ctx).await?;
@@ -220,6 +276,15 @@ impl Stock {
                 self.list
                     .put_page(value.get("page").and_then(Value::as_str));
                 self.load(db, ctx).await?;
+            }
+            name if ReceivingExceptions::handles_event(name) => {
+                if self
+                    .exceptions
+                    .on_event(db, ctx, &self.catalog, &mut self.notice, credential, value)
+                    .await?
+                {
+                    self.load(db, ctx).await?;
+                }
             }
             name if posting::is_post_event(name) => {
                 if let Some(message) = posting::open_refused(

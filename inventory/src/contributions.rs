@@ -3,8 +3,8 @@
 //! capabilities under their durable keys, the Factory menu, and the company
 //! settings the item master reads.
 use bilibi_authz::{
-    CapabilityDefinition as C, RoleDefinition, SystemPrincipalDefinition, VocabularyContribution,
-    VOCABULARY,
+    CapabilityDefinition as C, OptionalCapabilities, RoleDefinition, SystemPrincipalDefinition,
+    VocabularyContribution, OPTIONAL_CAPABILITIES, VOCABULARY,
 };
 use bilibi_menu::{MenuItem, Requirement};
 use bilibi_module_registry::{
@@ -38,7 +38,9 @@ pub(crate) const ITEM_STATUSES_KEY: &str = "factory.inventory.item_statuses";
 pub(crate) const DEFAULT_CURRENCY_KEY: &str = "factory.inventory.default_currency_code";
 /// Location code stock leaves when a tracked finished good is delivered.
 pub(crate) const DELIVERY_LOCATION_KEY: &str = "factory.inventory.delivery_location_code";
-/// Posts that delivery deduction. The declaration grants nothing by itself.
+/// Default location code where received purchase order goods are stocked.
+pub(crate) const RECEIVING_LOCATION_KEY: &str = "factory.inventory.receiving_location_code";
+/// Posts delivery deductions and purchase receipt stock movements. The declaration grants nothing by itself.
 pub(crate) const DELIVERY_PRINCIPAL: &str = "factory-inventory";
 
 macro_rules! provenance {
@@ -58,6 +60,12 @@ inventory::submit! { Contribution::new(VOCABULARY, "factory/inventory", provenan
     capabilities: &[C::tenant(ITEM_CREATE), C::tenant(ITEM_LIST), C::tenant(ITEM_UPDATE), C::tenant(ITEM_VIEW), C::tenant(MANAGE_ALL), C::tenant(CONFIGURATION_VIEW), C::tenant(CONFIGURATION_MANAGE)],
     roles: &[RoleDefinition { code: "tenant_owner", name: "Tenant Owner", description: "Contributed system role; reconciled explicitly", grant_all: false, capabilities: &CAPABILITIES }, RoleDefinition::staff(&CAPABILITIES)],
     system_principals: &[SystemPrincipalDefinition { name: DELIVERY_PRINCIPAL, capabilities: &[CONFIGURATION_MANAGE] }],
+}) }
+inventory::submit! { Contribution::new(OPTIONAL_CAPABILITIES, "factory-inventory:supply_chain_purchasing", provenance!(), &OptionalCapabilities {
+    principal: DELIVERY_PRINCIPAL,
+    module: "supply_chain/purchasing",
+    capabilities: &["supply-chain.purchasing.view"],
+    standing: true,
 }) }
 
 bilibi_menu::contribute!(
@@ -160,6 +168,11 @@ inventory::submit! { Contribution::new(DEFINITIONS, DELIVERY_LOCATION_KEY, prove
     validator: Some(Validator { accepts: delivery_location_valid, message: "Enter a location code in uppercase, or leave this empty" }),
     editor: Some(Editor { group: "Factory", label: "Finished goods issue location", help: "Enter the location code stock should leave when a tracked finished good is delivered. Example: MAIN. Leave this empty and deliveries of those goods wait until you set it.", capability: Some(CONFIGURATION_MANAGE), reveal_duration_ms: 5_000 }),
 })) }
+inventory::submit! { Contribution::new(DEFINITIONS, RECEIVING_LOCATION_KEY, provenance!(), &Setting::Definition(Definition {
+    value_type: ValueType::String, scopes: TENANT_OR_COMPANY, default: || json!(null), nullable: true, encrypted: false, minimum: None, maximum: None,
+    validator: Some(Validator { accepts: delivery_location_valid, message: "Enter a location code in uppercase, or leave this empty" }),
+    editor: Some(Editor { group: "Factory", label: "Purchase receiving location", help: "Enter the default location code where received purchase order goods are stocked when a receipt does not name one. Example: RECEIVING. Leave empty to send receipts without a location to receiving exceptions.", capability: Some(CONFIGURATION_MANAGE), reveal_duration_ms: 5_000 }),
+})) }
 
 // Bilimbi `priv/web_routes.exs`: five pages behind the configuration view
 // capability. Each is checked again on every live event.
@@ -234,6 +247,10 @@ inventory::submit! { Contribution::new(bilibi_module_registry::contributions::PA
         ("record_consumption", "factory.inventory.consumption.record"),
         ("record_count", "factory.inventory.correction.record"),
         ("create_location", "factory.inventory.location.create"),
+        ("save_receiving_location", crate::agent_receiving::RECEIVING_LOCATION_CONFIGURE),
+        ("retry_purchase_receipt", crate::agent_receiving::PURCHASE_RECEIPT_RETRY),
+        ("resolve_purchase_receipt", crate::agent_receiving::PURCHASE_RECEIPT_RETRY),
+        ("acknowledge_purchase_receipt", crate::agent_receiving::PURCHASE_RECEIPT_ACKNOWLEDGE),
     ],
     pending: bilibi_module_registry::contributions::Pending::None,
 }) }

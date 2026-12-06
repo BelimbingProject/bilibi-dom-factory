@@ -32,6 +32,7 @@ pub struct Material {
     pub native_unit: Unit,
     pub material_type_id: Option<i64>,
     pub properties: Map<String, Value>,
+    pub lot_tracked: bool,
     pub retired: bool,
 }
 
@@ -42,10 +43,11 @@ pub struct Material {
 pub struct MaterialTyping {
     pub material_type_id: Option<i64>,
     pub properties: Map<String, Value>,
+    pub lot_tracked: bool,
 }
 
 /// Columns of a material joined with its item (`i`) and native unit (`u`).
-const COLUMNS: &str = "m.id,m.item_id,m.company_id,i.sku,m.material_type_id,m.properties,m.retired_at IS NOT NULL AS retired,u.id AS unit_id,u.code AS unit_code,u.name AS unit_name,u.retired_at IS NOT NULL AS unit_retired";
+const COLUMNS: &str = "m.id,m.item_id,m.company_id,i.sku,m.material_type_id,m.properties,m.lot_tracked,m.retired_at IS NOT NULL AS retired,u.id AS unit_id,u.code AS unit_code,u.name AS unit_name,u.retired_at IS NOT NULL AS unit_retired";
 const FROM: &str = "factory_inventory_materials m JOIN commerce_inventory_items i ON i.company_id=m.company_id AND i.id=m.item_id JOIN factory_inventory_units u ON u.company_id=m.company_id AND u.id=m.native_unit_id";
 fn read(row: &Row) -> (i64, Material) {
     let company_id = row.get("company_id");
@@ -68,6 +70,7 @@ fn read(row: &Row) -> (i64, Material) {
             },
             material_type_id: row.get("material_type_id"),
             properties,
+            lot_tracked: row.get("lot_tracked"),
             retired: row.get("retired"),
         },
     )
@@ -76,7 +79,8 @@ fn audited(material: &Material) -> Value {
     json!({
         "company_id": material.company_id, "item_id": material.item_id,
         "native_unit_id": material.native_unit.id, "material_type_id": material.material_type_id,
-        "properties": material.properties, "retired": material.retired,
+        "properties": material.properties, "lot_tracked": material.lot_tracked,
+        "retired": material.retired,
     })
 }
 
@@ -206,11 +210,12 @@ async fn insert(
     unit: Unit,
     type_id: Option<i64>,
     properties: Map<String, Value>,
+    lot_tracked: bool,
 ) -> Result<(Material, Change), bilibi_database::Error> {
     let row = sql
         .query_one(
-            "INSERT INTO factory_inventory_materials(tenant_id,company_id,item_id,native_unit_id,material_type_id,properties) VALUES($1,$2,$3,$4,$5,$6) RETURNING id",
-            &[&tenant, &item.company_id, &item.id, &unit.id, &type_id, &Value::Object(properties.clone())],
+            "INSERT INTO factory_inventory_materials(tenant_id,company_id,item_id,native_unit_id,material_type_id,properties,lot_tracked) VALUES($1,$2,$3,$4,$5,$6,$7) RETURNING id",
+            &[&tenant, &item.company_id, &item.id, &unit.id, &type_id, &Value::Object(properties.clone()), &lot_tracked],
         )
         .await?;
     let material = Material {
@@ -220,6 +225,7 @@ async fn insert(
         native_unit: unit,
         material_type_id: type_id,
         properties,
+        lot_tracked,
         retired: false,
     };
     let change = Change {
@@ -251,12 +257,13 @@ pub(crate) async fn register(
         typing,
     )
     .await?;
+    let lot_tracked = typing.lot_tracked;
     let tenant = scope.tenant();
     Ok(tx
         .mutate(move |sql| {
             Box::pin(async move {
                 let (material, change) =
-                    insert(sql, tenant, &item, unit, type_id, properties).await?;
+                    insert(sql, tenant, &item, unit, type_id, properties, lot_tracked).await?;
                 Ok((material, vec![change]))
             })
         })
@@ -277,13 +284,14 @@ pub(crate) async fn create(
     let new = items::validate_new(tx, store, scope, company_id, new).await?;
     let (unit, type_id, properties) =
         accept(tx.sql(), scope, company_id, None, native_unit_id, typing).await?;
+    let lot_tracked = typing.lot_tracked;
     let tenant = scope.tenant();
     Ok(tx
         .mutate(move |sql| {
             Box::pin(async move {
                 let (item, item_change) = items::insert(sql, tenant, company_id, &new).await?;
                 let (material, change) =
-                    insert(sql, tenant, &item, unit, type_id, properties).await?;
+                    insert(sql, tenant, &item, unit, type_id, properties, lot_tracked).await?;
                 Ok((material, vec![item_change, change]))
             })
         })
@@ -301,6 +309,22 @@ pub(crate) async fn update(
     item_id: i64,
     update: &ItemUpdate,
     properties: &Map<String, Value>,
+) -> Result<Material, Error> {
+    update_with_tracking(
+        tx, store, scope, company_id, item_id, update, properties, None,
+    )
+    .await
+}
+
+pub(crate) async fn update_with_tracking(
+    tx: &mut MutationTransaction<'_>,
+    store: &Settings,
+    scope: &Scope,
+    company_id: i64,
+    item_id: i64,
+    update: &ItemUpdate,
+    properties: &Map<String, Value>,
+    lot_tracked: Option<bool>,
 ) -> Result<Material, Error> {
     writable(tx.sql(), scope, company_id).await?;
     writable_for(tx.sql(), scope, company_id, ITEM_UPDATE).await?;
@@ -336,17 +360,19 @@ pub(crate) async fn update(
             }]));
         }
     }
+    let next_lot_tracked = lot_tracked.unwrap_or(before.lot_tracked);
     Ok(tx
         .mutate(move |sql| {
             Box::pin(async move {
                 let (_, item_change) = items::write_update(sql, &item_before, &item).await?;
                 sql.execute(
-                    "UPDATE factory_inventory_materials SET properties=$2,updated_at=now() WHERE id=$1",
-                    &[&id, &Value::Object(properties.clone())],
+                    "UPDATE factory_inventory_materials SET properties=$2,lot_tracked=$3,updated_at=now() WHERE id=$1",
+                    &[&id, &Value::Object(properties.clone()), &next_lot_tracked],
                 )
                 .await?;
                 let material = Material {
                     properties,
+                    lot_tracked: next_lot_tracked,
                     ..before.clone()
                 };
                 let change = Change {
@@ -356,6 +382,43 @@ pub(crate) async fn update(
                     new: audited(&material),
                 };
                 Ok((material, vec![item_change, change]))
+            })
+        })
+        .await?)
+}
+
+/// Toggles whether a material requires a lot identity on purchase receipts.
+pub(crate) async fn set_lot_tracked(
+    tx: &mut MutationTransaction<'_>,
+    scope: &Scope,
+    company_id: i64,
+    item_id: i64,
+    lot_tracked: bool,
+) -> Result<Material, Error> {
+    writable(tx.sql(), scope, company_id).await?;
+    let (id, before) = fetch(tx.sql(), scope, company_id, item_id, "FOR UPDATE").await?;
+    if before.retired {
+        return Err(Error::MaterialRetired);
+    }
+    Ok(tx
+        .mutate(move |sql| {
+            Box::pin(async move {
+                sql.execute(
+                    "UPDATE factory_inventory_materials SET lot_tracked=$2,updated_at=now() WHERE id=$1",
+                    &[&id, &lot_tracked],
+                )
+                .await?;
+                let material = Material {
+                    lot_tracked,
+                    ..before.clone()
+                };
+                let change = Change {
+                    kind: "factory_inventory_materials".into(),
+                    id,
+                    old: audited(&before),
+                    new: audited(&material),
+                };
+                Ok((material, vec![change]))
             })
         })
         .await?)

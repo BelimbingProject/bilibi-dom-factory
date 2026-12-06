@@ -543,6 +543,7 @@ async fn main() -> Result<(), Error> {
     let typed = |properties| MaterialTyping {
         material_type_id: Some(sheet_type),
         properties,
+        ..MaterialTyping::default()
     };
     let new_item = |sku: &str| NewItem {
         sku: sku.into(),
@@ -617,6 +618,7 @@ async fn main() -> Result<(), Error> {
                 &MaterialTyping {
                     material_type_id: None,
                     properties: values(&[("width", Value::from(5))]),
+                    ..MaterialTyping::default()
                 },
             )
             .await,
@@ -633,6 +635,7 @@ async fn main() -> Result<(), Error> {
                 &MaterialTyping {
                     material_type_id: Some(spare_type),
                     properties: Map::new(),
+                    ..MaterialTyping::default()
                 },
             )
             .await,

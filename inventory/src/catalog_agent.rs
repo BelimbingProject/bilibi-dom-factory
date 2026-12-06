@@ -233,6 +233,10 @@ impl Write {
                         _ => Some(id(input, "material_type_id")?),
                     },
                     properties: properties(input)?,
+                    lot_tracked: input
+                        .get("lot_tracked")
+                        .and_then(Value::as_bool)
+                        .unwrap_or(false),
                 };
                 let item = NewItem {
                     sku: text(input, "sku"),
@@ -266,7 +270,17 @@ impl Write {
                     notes: None,
                     currency_code: optional_text(input, "currency_code"),
                 };
-                let material = materials::update(
+                let lot_tracked = match input.get("lot_tracked") {
+                    None | Some(Value::Null) => None,
+                    Some(Value::Bool(flag)) => Some(*flag),
+                    _ => {
+                        return Err(bilibi_agent_api::invalid(
+                            "lot_tracked",
+                            "must be a boolean",
+                        ))
+                    }
+                };
+                let material = materials::update_with_tracking(
                     tx,
                     &owner.settings,
                     scope,
@@ -274,6 +288,7 @@ impl Write {
                     id(input, "item_id")?,
                     &item,
                     &properties(input)?,
+                    lot_tracked,
                 )
                 .await
                 .map_err(refuse)?;
@@ -358,6 +373,7 @@ fn material_body(material: &crate::Material) -> Value {
         "native_unit_id": material.native_unit.id,
         "material_type_id": material.material_type_id,
         "properties": material.properties,
+        "lot_tracked": material.lot_tracked,
         "retired": material.retired,
     })
 }
@@ -459,13 +475,13 @@ fn type_retire_input() -> Value {
 fn material_create_input() -> Value {
     object(
         &["company_id", "sku", "title", "native_unit_id"],
-        json!({"company_id":ident(),"sku":{"type":"string"},"title":{"type":"string"},"status":{"type":"string","nullable":true},"description":{"type":"string","nullable":true},"currency_code":{"type":"string","nullable":true},"native_unit_id":ident(),"material_type_id":{"type":"integer","minimum":1,"nullable":true},"properties":{"type":"object","additionalProperties":true}}),
+        json!({"company_id":ident(),"sku":{"type":"string"},"title":{"type":"string"},"status":{"type":"string","nullable":true},"description":{"type":"string","nullable":true},"currency_code":{"type":"string","nullable":true},"native_unit_id":ident(),"material_type_id":{"type":"integer","minimum":1,"nullable":true},"properties":{"type":"object","additionalProperties":true},"lot_tracked":{"type":"boolean","description":"Require a lot identity on purchase receipts."}}),
     )
 }
 fn material_update_input() -> Value {
     object(
         &["company_id", "item_id", "properties"],
-        json!({"company_id":ident(),"item_id":ident(),"title":{"type":"string"},"description":{"type":"string"},"status":{"type":"string","nullable":true},"currency_code":{"type":"string","nullable":true},"properties":{"type":"object","additionalProperties":true}}),
+        json!({"company_id":ident(),"item_id":ident(),"title":{"type":"string"},"description":{"type":"string"},"status":{"type":"string","nullable":true},"currency_code":{"type":"string","nullable":true},"properties":{"type":"object","additionalProperties":true},"lot_tracked":{"type":"boolean","nullable":true,"description":"Whether purchase receipts require a lot identity."}}),
     )
 }
 fn material_retire_input() -> Value {
@@ -524,7 +540,7 @@ impl ReadHandler for Read {
                     .await.map_err(refuse)?.iter().map(|row| json!({
                         "item_id": row.item_id, "sku": row.sku, "native_unit_id": row.native_unit.id,
                         "native_unit_code": row.native_unit.code, "material_type_id": row.material_type_id,
-                        "retired": row.retired,
+                        "lot_tracked": row.lot_tracked, "retired": row.retired,
                     })).collect()),
                 Self::Conversions => Value::Array(conversions::list(conn, scope, company, id(input, "item_id")?)
                     .await.map_err(refuse)?.iter().map(|row| json!({

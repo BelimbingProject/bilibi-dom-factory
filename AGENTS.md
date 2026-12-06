@@ -19,11 +19,14 @@ confirmations verbatim.
   later page in the same crate uses the facade like any caller. `pub` is for
   what the facade's signatures need and nothing else.
 - Keep this Domain free of every other Domain: never add a Cargo dependency, a
-  descriptor edge, a port call or a SQL reference (a table or column name) to
+  descriptor edge, or a SQL reference (a table or column name) to
   another Domain container, because the containers must mount and build alone.
-  A cross-domain flow uses Base domain events (`apps/base/events/README.md`).
-  Factory Inventory subscribes to `commerce/sales.delivery_delivered` version 1
-  and deducts tracked finished goods (`inventory/README.md`, Delivery issues).
+  Cross-domain async flows use Base domain events (`apps/base/events/README.md`)
+  and optional synchronous reads when mounted use Base ports (`apps/base/ports/README.md`,
+  handling `Unavailable`). Factory Inventory subscribes to
+  `commerce/sales.delivery_delivered` version 1 (`inventory/README.md`, Delivery issues)
+  and `supply_chain/receiving.goods_received` / `receipt_reversed` version 1
+  (`inventory/README.md`, Purchase receiving).
 - Between modules of this Domain, depend only on a facade, declared in the
   module's descriptor and `Cargo.toml`, only where Bilimbi has the same edge
   (Product Definition → Inventory; Production Execution → Inventory and Product

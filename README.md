@@ -80,6 +80,11 @@ migrated disposable database to drive those pages through the same contracts.
 `commerce/sales.delivery_delivered`, runs the subscriber and its handoff, and
 opens the finished-goods issue location setting and the stock page. It exits
 nonzero when a check fails.
+`BILIBI_FACTORY_FIXTURE=disposable cargo run --bin purchase-receipts` publishes
+`supply_chain/receiving.goods_received` and `receipt_reversed`, exercises
+optional `supply_chain/purchasing.order_line` port lookup, lot-tracked
+identities, reversals, receiving exceptions, agent plans, and the Stock
+exceptions tab. It exits nonzero when a check fails.
 
 For XI3, use a separate freshly migrated disposable database and run
 `BILIBI_FACTORY_FIXTURE=disposable cargo run --bin genealogy`. It registers a

@@ -34,6 +34,7 @@ and a company ID; the company must be live and inside the scope's tenant.
 | `register_material` | `…configuration.manage` | an existing item, once, in an active native unit, with an optional active type and its values |
 | `create_material` | `…configuration.manage` and `commerce.inventory.item.create` | the item and its material in one write |
 | `update_material` | `…configuration.manage` and `commerce.inventory.item.update` | the item's title, description, status, notes and currency (locked once transactions exist), and the values for its type, replaced whole |
+| `set_material_lot_tracked` | `…configuration.manage` | toggles whether incoming purchase receipts require a lot identity for the material |
 | `retire_material` | `…configuration.manage` | keeps its history readable |
 | `define_conversion` | `…configuration.manage` | the next version of one unit's factor to the native unit |
 | `list_conversions`, `get_conversion` | `…configuration.view` | every version by unit code then version; the current one, or a named version |
@@ -46,6 +47,9 @@ and a company ID; the company must be live and inside the scope's tenant.
 | `record_cost_basis` | `…configuration.manage` | append-only inflow cost-basis settlement or revision on a receipt, production output or transform output stock entry (requires `reason` when the month is closed; also `_on` transaction variant) |
 | `preview_period_closing`, `list_period_closings`, `get_period_closing` | `…configuration.view` | deterministic dry-run monthly WACD closing preview and immutable closing runs with material summary lines and posted period adjustments (also `_on` connection variants) |
 | `close_period` | `…configuration.manage` | closes an open completed calendar month or posts a superseding recalculation run (`preview_digest` required; `note` required on recalculation), recording append-only `period_adjustment` cost entries (also `_on` transaction variant) |
+| `receiving_location`, `configure_receiving_location` | `…configuration.view` / `.manage` | default purchase receiving location code for receipts that do not name one |
+| `list_purchase_receipts`, `get_purchase_receipt` | `…configuration.view` | incoming Supply Chain purchase receipt lines and exceptions, newest first |
+| `retry_purchase_receipt`, `acknowledge_purchase_receipt` | `…configuration.manage` | retries or resolves a receiving exception (optionally overriding item, location, unit, lot code or unit cost) or dismisses it with a reason |
 | `posting_authority_registered` | none | whether a reference is a contributed authority |
 
 Every read and write needs an explicit desk in the target company and a company that is not
@@ -63,7 +67,7 @@ button calls the same agent contract an agent calls. Production output and
 transforms stay on the shop floor and appear in the stock list. A fresh
 install also reaches the contracts through Bilibi's agent API
 (`/api/v1`, `/mcp`), contributed from `src/agent_operations.rs`,
-`src/agent_identity.rs` and `src/agent_valuation.rs` as `factory.inventory.*`
+`src/agent_identity.rs`, `src/agent_valuation.rs` and `src/agent_receiving.rs` as `factory.inventory.*`
 operations. Every input names a `company_id`; quantities
 and conversion factors are decimal strings and results carry exact decimal
 strings, never floats. Reads need `factory.inventory.configuration.view`,
@@ -85,6 +89,9 @@ none.
 | `closing.preview`, `closing.list`, `closing.get` | read | `preview_period_closing`, `list_period_closings` and `get_period_closing` |
 | `cost_basis.record` | safe write | `record_cost_basis`: settles or revises the inflow cost basis of a receipt, production output or transform output stock entry |
 | `closing.record` | safe write | `close_period`: verifies `preview_digest` under material locks, records a monthly WACD closing or recalculation run and posts append-only `period_adjustment` cost entries |
+| `receiving_location.read`, `.configure` | read / safe write | `receiving_location`, `configure_receiving_location`: reads or sets the company's default receiving location code |
+| `purchase_receipt.list`, `.get` | read | `list_purchase_receipts`, `get_purchase_receipt`: lists or reads incoming purchase receipt lines and exceptions |
+| `purchase_receipt.retry`, `.acknowledge` | reviewed safe write | `retry_purchase_receipt`, `acknowledge_purchase_receipt`: resolves and posts a receiving exception or dismisses it with an audit reason |
 
 A write is a reviewed safe write: `preview` and `commit` through
 `base/agent_api.plans`, never a direct call. The preview runs the real code
@@ -238,6 +245,14 @@ A missing location or a unit the material cannot post is refused. Delivery tries
 
 The queue worker `factory/inventory/delivery-deduction` posts the consumption as the `factory-inventory` principal. Grant that principal `factory.inventory.configuration.manage` in the tenant before the deduction can post. The principal declaration grants nothing by itself.
 
+## Purchase receiving
+
+Supply Chain Receiving records `supply_chain/receiving.goods_received` and `supply_chain/receiving.receipt_reversed` (version 1), one event per receipt line. Inventory subscribes as `factory/inventory.purchase_receipts` and enqueues `factory/inventory/purchase-receipt` as the `factory-inventory` principal. It does not depend on Supply Chain crates or read Supply Chain tables.
+
+Accepted quantities (`received_quantity > 0`) post an ordinary `receipt` into the ledger, idempotent by `event_key`. Rejected-only lines (`received_quantity = 0`) are acknowledged without moving stock. The subscriber uses facts carried on the event first and calls the optional `supply_chain/purchasing.order_line` port (`base/ports`) for missing item SKU, unit or unit price (using `OPTIONAL_CAPABILITIES` for `supply-chain.purchasing.view` when Supply Chain Purchasing is mounted). Location resolves from the event's warehouse/location code or falls back to `factory.inventory.receiving_location_code`. Materials flagged `lot_tracked` always create a `lot` identity (using the receipt's lot/batch code when present, otherwise numbered `LOT-<receipt_number>-<line_number>`); non-lot-tracked materials receive unidentified stock.
+
+A reversal event (`receipt_reversed`) posts a signed `correction` against the original stocked receipt and lot identity. Reversing an unposted `exception` receipt cancels that exception and acknowledges the reversal. Any line that cannot be resolved (unknown item/SKU, unconfigured/unknown location, missing conversion, currency mismatch, unavailable purchasing lookup, or reversal with insufficient stock) lands in `exception` status rather than being dropped or posting negative stock, and appears on `/factory/stock?tab=exceptions` and via `factory.inventory.purchase_receipt.list` for resolution and retry.
+
 ## Lot and unit identities
 
 A receipt, production output or transform output line may create an identity with `identity: NewIdentity { kind: Lot | Unit, code, dimensions }`. The code is unique for that material in the company ("Code has already been taken") and never changes. A later transfer, consumption, correction, production output or transform line cites it by `identity_id`. **A production output or transform output citing an existing identity adds its quantity to that identity's stock**; it does not replace a previous posting or change the identity's code, kind, dimensions or original source transaction. Output and transform postings still require a registered production authority. Production Execution cites an existing output identity for an import completion only; a live completion doing so is `Invalid identity`, as before.
@@ -348,6 +363,7 @@ reads.
 | `factory.inventory.item_statuses` | tenant, company | none: any non-blank status is accepted |
 | `factory.inventory.default_currency_code` | tenant, company | none: each item names its own currency |
 | `factory.inventory.delivery_location_code` | tenant, company | none: deliveries of tracked finished goods wait until you set a location code |
+| `factory.inventory.receiving_location_code` | tenant, company | none: purchase receipts without a named location land in receiving exceptions until set |
 
 The vocabulary and the currency are a company's configuration, never
 Inventory's. Statuses are an ordered list of distinct, unpadded, non-blank
@@ -373,12 +389,12 @@ Every route under `factory/inventory.pages` requires `factory.inventory.configur
 | --- | --- | --- |
 | `/factory/units` | `units` | list; New unit, Edit (name only; the code is fixed), Retire |
 | `/factory/material-types` | `material_types` | list; New type, Edit, Retire; property definitions are edited as JSON |
-| `/factory/materials` | `materials` | list; New material (item, native unit, type, JSON values), Edit, Retire |
+| `/factory/materials` | `materials` | list; New material (item, native unit, type, lot-tracked toggle, JSON values), Edit, Retire |
 | `/factory/conversions` | `conversions` | materials table, then the picked material's versions table and the Publish conversion form |
 | `/factory/item-settings` | `item_settings` | the company's own statuses and default currency, beside the effective values |
 | `/factory/valuation` | `valuation` | WACD stock valuation balances (with cut-off date and location breakdown), append-only cost ledger tab, and Settle cost basis modal calling `factory.inventory.cost_basis.record` via `PageContracts` |
 | `/factory/closings` | `closings` | live monthly WACD closing and recalculation preview, Close period / Post recalculation modal calling `factory.inventory.closing.record` via `PageContracts`, and immutable closing-run inspection |
-| `/factory/stock` | `stock` | movement list with search, kind filter and pages of 25, 50 or 100; Receive stock, Transfer stock, Issue stock and Record a count call `receipt.record`, `transfer.record`, `consumption.record` and `correction.record`; a new location calls `location.create`. Production output and transforms are listed and posted on the shop floor. A receipt sends quantity, location, source reference, an optional lot or unit code and an optional unit cost, and does not send a weigh ticket. A count that leaves the lot or unit blank uses the unidentified quantity at that material and location as the book |
+| `/factory/stock` | `stock` | movement list (`Movements` tab) with search, kind filter and pages of 25, 50 or 100, plus the `Receiving exceptions` tab for Supply Chain purchase receipts, default receiving location configuration, retry, manual resolution and dismissal. Receive stock, Transfer stock, Issue stock and Record a count call `receipt.record`, `transfer.record`, `consumption.record` and `correction.record`; a new location calls `location.create`. Production output and transforms are listed and posted on the shop floor. A receipt sends quantity, location, source reference, an optional lot or unit code and an optional unit cost, and does not send a weigh ticket. A count that leaves the lot or unit blank uses the unidentified quantity at that material and location as the book |
 | `/factory/stock/{id}` | `movement` | one movement, its corrections and its balance; Count, transfer and issue use the same contracts. The form presets location and identity from the first positive stock entry, or from the first stock entry when every stock leg is a draw |
 | `/factory/lots` | `lots` | lot and unit list with search, kind and status filters and pages of 25, 50 or 100; status is available or depleted from stock positions. A receipt on Stock can create an identity; production output and transforms create theirs on the shop floor |
 | `/factory/lots/{id}` | `lot` | one identity, its positions, draws and traces; transfer, issue and count use the same contracts as Stock |
@@ -420,3 +436,5 @@ the company's settings or the request.
 Migration `factory-inventory-006-delivery-deductions`: `factory_inventory_finished_yields` (one row per company and product, one row per company and item, append-only) and `factory_inventory_delivery_deductions` (one row per company, delivery and line, and one row per company and event key). A deduction may set `transaction_id` once, from empty to the consumption that posted it, and then changes nothing. The product id is opaque: it is not a foreign key to Core.
 
 Migration `factory-inventory-005-valuation`: `factory_inventory_closings`, `factory_inventory_closing_lines` and `factory_inventory_cost_entries`, plus the in-memory `factory_inventory_calculate_period_wacd` PL/pgSQL function. All three tables carry `tenant_id` and `company_id` with composite foreign keys to `companies(tenant_id, id)` and company-local records, a `BEFORE INSERT` stock-entry ownership trigger on `factory_inventory_cost_entries`, and strictly append-only UPDATE/DELETE/TRUNCATE triggers (`factory_inventory_ledger_refuse_change`); `factory_inventory_closings` links superseding runs through `supersedes_closing_id` and derives `superseded_by_closing_id` on read. A partial unique index enforces at most one `posting` cost entry per stock transaction entry while permitting later `cost_basis`, `revaluation` and `period_adjustment` entries against that same stock entry.
+
+Migration `factory-inventory-007-receiving-receipts`: adds `lot_tracked` to `factory_inventory_materials`, adds `UNIQUE(company_id, id)` on `factory_inventory_identities`, and creates `factory_inventory_purchase_receipts` (keyed by company and `event_key`, and company, `receipt_id`, and `line_number`). Snapshot columns are immutable once inserted and settled rows (`posted`, `acknowledged`, `cancelled`) are frozen by trigger (`factory_inventory_purchase_receipt_freeze`); deletion and truncation are refused.
