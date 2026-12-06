@@ -249,9 +249,9 @@ The queue worker `factory/inventory/delivery-deduction` posts the consumption as
 
 Supply Chain Receiving records `supply_chain/receiving.goods_received` and `supply_chain/receiving.receipt_reversed` (version 1), one event per receipt line. Inventory subscribes as `factory/inventory.purchase_receipts` and enqueues `factory/inventory/purchase-receipt` as the `factory-inventory` principal. It does not depend on Supply Chain crates or read Supply Chain tables.
 
-Accepted quantities (`received_quantity > 0`) post an ordinary `receipt` into the ledger, idempotent by `event_key`. Rejected-only lines (`received_quantity = 0`) are acknowledged without moving stock. The subscriber uses facts carried on the event first and calls the optional `supply_chain/purchasing.order_line` port (`base/ports`) for missing item SKU, unit or unit price (using `OPTIONAL_CAPABILITIES` for `supply-chain.purchasing.view` when Supply Chain Purchasing is mounted). Location resolves from the event's warehouse/location code or falls back to `factory.inventory.receiving_location_code`. Materials flagged `lot_tracked` always create a `lot` identity (using the receipt's lot/batch code when present, otherwise numbered `LOT-<receipt_number>-<line_number>`); non-lot-tracked materials receive unidentified stock.
+Accepted quantities (`received_quantity > 0`) post an ordinary `receipt` into the ledger, idempotent by `event_key`. Rejected-only lines (`received_quantity = 0`) are acknowledged without moving stock. The subscriber uses facts carried on the event first and resolves the posting unit from the event's `line.unit`. When item reference or unit price is missing, it calls the optional `supply_chain/purchasing.order_line` port (`base/ports`, using `OPTIONAL_CAPABILITIES` for `supply-chain.purchasing.view` when Supply Chain Purchasing is mounted), applying the PO line price only when the PO line unit matches the receipt line unit. Location resolves from the event's warehouse/location code or falls back to `factory.inventory.receiving_location_code`. Materials flagged `lot_tracked` always create a `lot` identity (using the receipt's lot/batch code when present, otherwise numbered `LOT-<receipt_number>-<line_number>`); non-lot-tracked materials receive unidentified stock.
 
-A reversal event (`receipt_reversed`) posts a signed `correction` against the original stocked receipt and lot identity. Reversing an unposted `exception` receipt cancels that exception and acknowledges the reversal. Any line that cannot be resolved (unknown item/SKU, unconfigured/unknown location, missing conversion, currency mismatch, unavailable purchasing lookup, or reversal with insufficient stock) lands in `exception` status rather than being dropped or posting negative stock, and appears on `/factory/stock?tab=exceptions` and via `factory.inventory.purchase_receipt.list` for resolution and retry.
+A reversal event (`receipt_reversed`) posts a signed `correction` against the original stocked receipt and lot identity (once per stocked receipt). Reversing an unposted `exception` receipt cancels that exception and acknowledges the reversal. Any line that cannot be resolved (unknown item/SKU, unconfigured/unknown location, missing conversion, PO unit or currency mismatch, unavailable purchasing lookup, duplicate reversal, or reversal with insufficient stock) lands in `exception` status rather than being dropped or posting negative stock, and appears on `/factory/stock?tab=exceptions` and via `factory.inventory.purchase_receipt.list` for resolution and retry.
 
 ## Lot and unit identities
 
@@ -368,8 +368,8 @@ reads.
 The vocabulary and the currency are a company's configuration, never
 Inventory's. Statuses are an ordered list of distinct, unpadded, non-blank
 strings (the first is the default); a currency is three upper-case letters.
-The finished-goods issue location is a location code of 1 to 64 characters,
-unpadded and upper case, or none.
+The finished-goods issue and purchase receiving locations are location codes of
+1 to 64 characters, unpadded and upper case, or none.
 
 ## Menu
 
