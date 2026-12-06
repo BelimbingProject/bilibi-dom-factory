@@ -57,6 +57,7 @@ inventory::submit! { bilibi_module_registry::Contribution::new(
 pub struct ProductionExecution {
     mutations: Arc<MutationBoundary>,
     product_definition: Arc<ProductDefinition>,
+    workflow: Arc<bilibi_workflow::Engine>,
     completer: completion::Completer,
     traveller_layouts: traveller_pdf::TravellerLayouts,
 }
@@ -234,6 +235,9 @@ impl ProductionExecution {
                     })
                 })
                 .await?;
+        self.workflow
+            .adopt_in(tx, scope, orders::ORDER_SUBJECT, id)
+            .await?;
         Ok((
             orders::get_order(tx.sql(), scope, company, id).await?,
             traveller,
@@ -327,6 +331,33 @@ impl ProductionExecution {
     ) -> Result<(Order, traveller::Traveller)> {
         let client = self.read_client(db, scope, company).await?;
         orders::get_traveller(&**client, scope, company, order_id).await
+    }
+
+    /// Append-only status transition history and stage turnaround times for an
+    /// order, oldest first.
+    pub async fn order_history(
+        &self,
+        db: &mut Db,
+        scope: &Scope,
+        company: i64,
+        order_id: i64,
+    ) -> Result<Vec<bilibi_workflow::HistoryFact>> {
+        {
+            let client = self.read_client(db, scope, company).await?;
+            orders::get_order(&**client, scope, company, order_id).await?;
+        }
+        let page = self
+            .workflow
+            .history(
+                db,
+                scope,
+                orders::ORDER_SUBJECT,
+                order_id,
+                None,
+                MAXIMUM_LIMIT,
+            )
+            .await?;
+        Ok(page.entries)
     }
 
     /// Releases a `Created` order to the shop floor (`Created` -> `Released`).
@@ -449,7 +480,44 @@ impl ProductionExecution {
         bilibi_company::authorize_work_target(tx.sql(), scope, company, contributions::MANAGE)
             .await?;
         bilibi_company::require_writable(tx.sql(), scope, company, true).await?;
-        orders::transition_order(tx, scope, company, order_id, from, to, expected_version).await
+        if order_id <= 0 {
+            return Err(Error::OrderNotFound);
+        }
+        let current = orders::get_order(tx.sql(), scope, company, order_id).await?;
+        if expected_version.is_some_and(|v| v <= 0) {
+            return Err(bilibi_database::Error::Conflict.into());
+        }
+        if let Some(expected) = expected_version {
+            if current.version != expected {
+                return Err(bilibi_database::Error::Conflict.into());
+            }
+        }
+        if current.status != from {
+            return Err(Error::InvalidOrderTransition);
+        }
+        let request = bilibi_workflow::Request {
+            expected_version: expected_version.map(i64::from),
+            ..bilibi_workflow::Request::default()
+        };
+        if let Err(error) = self
+            .workflow
+            .transition_in(
+                tx,
+                scope,
+                orders::ORDER_SUBJECT,
+                order_id,
+                to.name(),
+                request,
+            )
+            .await
+        {
+            return Err(match error {
+                bilibi_database::Error::NotFound => Error::OrderNotFound,
+                bilibi_database::Error::Invalid => Error::InvalidOrderTransition,
+                other => Error::Access(other),
+            });
+        }
+        orders::get_order(tx.sql(), scope, company, order_id).await
     }
 
     /// An order's executions (its runs), most recently completed first (100
@@ -624,7 +692,7 @@ impl ProductionExecution {
 
 inventory::submit! { Module {
     id: "factory/production_execution", layer: Layer::Domains,
-    dependencies: &["base/agent_api","base/artifacts","base/branding","base/party_ids","base/settings","base/templates","base/authz","base/database","base/datetime","base/locale","base/menu","base/module_registry","base/tenancy","base/ui","core/company","core/product","core/user","factory/inventory","factory/product_definition"],
+    dependencies: &["base/agent_api","base/artifacts","base/branding","base/party_ids","base/settings","base/templates","base/authz","base/database","base/datetime","base/locale","base/menu","base/module_registry","base/tenancy","base/ui","base/workflow","core/company","core/product","core/user","factory/inventory","factory/product_definition"],
     migrations: &[("factory-production-execution-001-orders-executions",include_str!("../migrations/001-orders-executions.sql")),
         ("factory-production-execution-002-shop-floor-capture",include_str!("../migrations/002-shop-floor-capture.sql")),
         ("factory-production-execution-003-execution-range-index",include_str!("../migrations/003-execution-range-index.sql")),
@@ -634,9 +702,11 @@ inventory::submit! { Module {
         let mutations: Arc<MutationBoundary> = services.get("base/database.mutations")?;
         let inventory: Arc<Inventory> = services.get(bilibi_factory_inventory::SERVICE)?;
         let product_definition: Arc<ProductDefinition> = services.get(bilibi_factory_product_definition::SERVICE)?;
+        let workflow: Arc<bilibi_workflow::Engine> = services.get(bilibi_workflow::SERVICE)?;
         let owner = Arc::new(ProductionExecution {
             mutations: mutations.clone(),
             product_definition: product_definition.clone(),
+            workflow,
             completer: completion::Completer { mutations, inventory, product_definition },
             traveller_layouts: traveller_pdf::TravellerLayouts {
                 branding: services.get(bilibi_branding::SERVICE)?,

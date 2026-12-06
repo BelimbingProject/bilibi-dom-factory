@@ -120,7 +120,10 @@ async fn main() -> Result<(), Error> {
     let mut unit = pool.open();
     let db = &mut unit;
     bilibi_walkthrough_fixture::install(db).await?;
+    bilibi_walkthrough_fixture::set_instance_role(db, "development").await?;
     let app = bilibi_web::App::new(&pool, "http://localhost:35591")?;
+    let modules = bilibi_web::modules()?;
+    bilibi_database::seeds::run(db, &modules, app.services.catalog()?, &app.services).await?;
     app.services
         .get::<Grants>("base/authz.grants")?
         .reconcile(db)
@@ -2268,6 +2271,108 @@ async fn main() -> Result<(), Error> {
         "the reused-identity execution, posting, entries and genealogy are audited",
         audited
             == 2 + addition_posting.entries.len() as i64 + addition_posting.genealogy.len() as i64,
+    )?;
+    // Verify Workflow adoption, history, TAT, and transition outbox across created -> released -> started -> ended.
+    let workflow = app
+        .services
+        .get::<bilibi_workflow::Engine>(bilibi_workflow::SERVICE)?;
+    let wf_order = pe
+        .create_order(
+            db,
+            &manager,
+            1,
+            &NewOrder {
+                work_plan: Default::default(),
+                code: "ORD-WF-LIFECYCLE".into(),
+                ..new_order.clone()
+            },
+        )
+        .await?;
+    let initial_history = workflow
+        .history(
+            db,
+            &manager,
+            "factory.production_order",
+            wf_order.id,
+            None,
+            50,
+        )
+        .await?;
+    verify(
+        "newly adopted order starts with empty Workflow history",
+        initial_history.entries.is_empty(),
+    )?;
+    pe.release_order(db, &manager, 1, wf_order.id, Some(1))
+        .await?;
+    tokio::time::sleep(Duration::from_millis(1100)).await;
+    pe.start_order(db, &manager, 1, wf_order.id, Some(2))
+        .await?;
+    pe.end_order(db, &manager, 1, wf_order.id, Some(3)).await?;
+    let wf_history = workflow
+        .history(
+            db,
+            &manager,
+            "factory.production_order",
+            wf_order.id,
+            None,
+            50,
+        )
+        .await?;
+    let facade_history = pe.order_history(db, &manager, 1, wf_order.id).await?;
+    verify(
+        "Workflow Engine::history records created -> released -> started -> ended with TAT",
+        wf_history.entries.len() == 3
+            && facade_history.len() == 3
+            && wf_history.entries[0].from_status == "created"
+            && wf_history.entries[0].status == "released"
+            && wf_history.entries[0].tat.is_none()
+            && wf_history.entries[1].from_status == "released"
+            && wf_history.entries[1].status == "started"
+            && wf_history.entries[1].tat.is_some_and(|t| t >= 1)
+            && wf_history.entries[2].from_status == "started"
+            && wf_history.entries[2].status == "ended"
+            && wf_history.entries[2].tat.is_some(),
+    )?;
+    let outbox_rows = client
+        .query(
+            "SELECT o.history_id, o.event_key
+             FROM base_workflow_transition_outbox o
+             JOIN base_workflow_status_history h ON h.id = o.history_id
+             JOIN base_workflow_bindings b ON b.id = h.binding_id
+             WHERE b.tenant_id=1 AND b.subject_type='factory.production_order' AND b.subject_id=$1
+             ORDER BY h.id",
+            &[&wf_order.id],
+        )
+        .await?;
+    verify(
+        "Workflow outbox records one entry per transition",
+        outbox_rows.len() == 3
+            && outbox_rows
+                .iter()
+                .zip(wf_history.entries.iter())
+                .all(|(row, fact)| {
+                    row.get::<_, i64>(0) == fact.id
+                        && row.get::<_, String>(1)
+                            == format!("workflow.transition.completed:{}", fact.id)
+                }),
+    )?;
+    let import_binding: Option<i64> = client
+        .query_opt(
+            "SELECT id FROM base_workflow_bindings WHERE tenant_id=1 AND subject_type='factory.production_order' AND subject_id=$1",
+            &[&header.id],
+        )
+        .await?
+        .map(|r| r.get(0));
+    let rolled_back_binding: Option<i64> = client
+        .query_opt(
+            "SELECT id FROM base_workflow_bindings WHERE tenant_id=1 AND subject_type='factory.production_order' AND subject_id=$1",
+            &[&rolled_back_order],
+        )
+        .await?
+        .map(|r| r.get(0));
+    verify(
+        "ImportHandle adopts committed orders and rolls back uncommitted bindings",
+        import_binding.is_some() && rolled_back_binding.is_none(),
     )?;
     drop(client);
     // The import caller holds the only pool slot during each connection check.

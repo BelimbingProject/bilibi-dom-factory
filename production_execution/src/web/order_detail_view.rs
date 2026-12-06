@@ -7,13 +7,14 @@ use super::{
     shared as s,
 };
 use crate::{Order, OrderKind, OrderStatus};
-use bilibi_database::Result;
+use bilibi_database::{Error, Result};
 use bilibi_ui::{
     Alert, BackLink, Button, ButtonVariant, Card, Cell, ConfirmDialog, EmptyState, Fact, Facts,
     FlexRow, FlexTable, Html, PageVariant, SectionHeading, StatItem, StatStrip, StatusKind,
     TableEmpty, NO_FLASH,
 };
 use serde_json::Value;
+use std::time::SystemTime;
 
 impl OrderDetail {
     fn item_sku(&self, id: i64) -> String {
@@ -257,6 +258,67 @@ impl OrderDetail {
                 })?,
                 s::render(Card {
                     id: "order-executions",
+                    inner_class: "p-0",
+                    body: s::render(table)?,
+                    ..Card::default()
+                })?,
+            ],
+        })
+    }
+
+    fn history_card(&self) -> Result<Html> {
+        let mut rows = Vec::with_capacity(self.history.len());
+        let status_slot = |raw: &str| -> Result<Html> {
+            match OrderStatus::parse(raw) {
+                Some(status) => os::status_badge(status),
+                None => Ok(Html::text(raw)),
+            }
+        };
+        for fact in &self.history {
+            let id = fact.id.to_string();
+            let ts = fact
+                .transitioned_at
+                .parse::<jiff::Timestamp>()
+                .map_err(|_| Error::Internal)?;
+            let mut row = FlexRow::new(&id)
+                .slot("from", status_slot(&fact.from_status)?)
+                .slot("to", status_slot(&fact.status)?)
+                .cell("tat", Cell::text(format_tat(fact.tat)))
+                .cell(
+                    "transitioned_at",
+                    os::instant_cell(&self.display, SystemTime::from(ts))?,
+                );
+            row.dom_id = Some(format!("order-history-{id}"));
+            rows.push(row);
+        }
+        let none = rows.is_empty();
+        let mut table = FlexTable::new(
+            "order-history-table",
+            self.history_columns.flex_columns(),
+            rows,
+        );
+        table.zoom = self.history_columns.zoom;
+        table.suggestions = self.history_columns.flex_suggestions();
+        table.add_query = &self.history_columns.add_query;
+        table.framed = false;
+        table.event = "history_grid";
+        table.caption = "Lifecycle status history";
+        if none {
+            table.empty = Some(TableEmpty::State(EmptyState::missing(
+                "No status transitions yet",
+                "Status transitions appear here once the order is released.",
+            )));
+        }
+        s::render(Stack {
+            parts: vec![
+                s::render(SectionHeading {
+                    id: "order-history-heading",
+                    title: "Status history",
+                    count: Some(self.history.len()),
+                    ..SectionHeading::default()
+                })?,
+                s::render(Card {
+                    id: "order-history",
                     inner_class: "p-0",
                     body: s::render(table)?,
                     ..Card::default()
@@ -574,6 +636,7 @@ impl OrderDetail {
             })?);
         }
         parts.push(self.summary_card(order)?);
+        parts.push(self.history_card()?);
         parts.push(self.executions_card(order)?);
         parts.push(self.routing_card()?);
         parts.push(self.formula_card()?);
@@ -600,6 +663,28 @@ impl OrderDetail {
         })?
         .as_str()
         .to_owned())
+    }
+}
+
+fn format_tat(seconds: Option<i64>) -> String {
+    let Some(total) = seconds else {
+        return "—".into();
+    };
+    if total < 60 {
+        return format!("{total}s");
+    }
+    let days = total / 86_400;
+    let hours = (total % 86_400) / 3_600;
+    let minutes = (total % 3_600) / 60;
+    let secs = total % 60;
+    if days > 0 {
+        format!("{days}d {hours}h")
+    } else if hours > 0 {
+        format!("{hours}h {minutes}m")
+    } else if secs > 0 {
+        format!("{minutes}m {secs}s")
+    } else {
+        format!("{minutes}m")
     }
 }
 

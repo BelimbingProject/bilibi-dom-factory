@@ -51,6 +51,7 @@ bilibi-factory-product-definition = { path = "../../product_definition" }
 bilibi-factory-production-execution = { path = "../../production_execution" }
 bilibi-ports = { path = "../../../../base/ports" }
 bilibi-audit = { path = "../../../../base/audit" }
+bilibi-workflow = { path = "../../../../base/workflow" }
 bilibi-walkthrough-fixture = { path = "../../../../../fixtures/walkthrough" }
 bilibi-web = { path = "../../../../web" }
 axum = "0.8"

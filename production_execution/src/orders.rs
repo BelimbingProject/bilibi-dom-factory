@@ -7,9 +7,13 @@ use crate::{
     },
     Error, Result,
 };
-use bilibi_database::{Change, MutationTransaction};
+use bilibi_database::Change;
 use bilibi_tenancy::Scope;
-use tokio_postgres::{GenericClient, Row};
+use bilibi_workflow::{Load, OwnerFuture, SubjectAdapter};
+use tokio_postgres::{GenericClient, Row, Transaction};
+
+pub(crate) const ORDER_SUBJECT: &str = "factory.production_order";
+pub(crate) const ORDER_FLOW: &str = "factory.production_order";
 
 const ORDER_COLUMNS: &str =
     "id,company_id,code,kind,status,version,product_id,formula_version,routing_version,demand_ref,released_at,started_at,ended_at";
@@ -202,69 +206,256 @@ pub(crate) async fn list_orders_filtered(
     Ok(OrderPage { orders, total })
 }
 
-pub(crate) async fn transition_order(
-    tx: &mut MutationTransaction<'_>,
-    scope: &Scope,
-    company: i64,
-    order_id: i64,
-    expected_from: OrderStatus,
-    target: OrderStatus,
-    expected_version: Option<i32>,
-) -> Result<Order> {
-    let lock_sql = format!(
-        "SELECT status, version, {ORDER_AUDIT_PROJECTION} AS old_row
-         FROM factory_production_orders
-         WHERE tenant_id=$1 AND company_id=$2 AND id=$3
-         FOR UPDATE"
-    );
-    let row = tx
-        .sql()
-        .query_opt(&lock_sql, &[&scope.tenant(), &company, &order_id])
-        .await?
-        .ok_or(Error::OrderNotFound)?;
-    let current = OrderStatus::parse(row.get("status")).ok_or(bilibi_database::Error::Invalid)?;
-    let version: i32 = row.get("version");
-    if let Some(expected) = expected_version {
-        if version != expected {
-            return Err(bilibi_database::Error::Conflict.into());
-        }
+fn map_company_write_error(error: bilibi_company::WriteError) -> bilibi_database::Error {
+    match error {
+        bilibi_company::WriteError::NotFound => bilibi_database::Error::NotFound,
+        bilibi_company::WriteError::Archived => bilibi_database::Error::Forbidden,
+        bilibi_company::WriteError::Access(error) => error,
+        _ => bilibi_database::Error::Invalid,
     }
-    if current != expected_from {
-        return Err(Error::InvalidOrderTransition);
-    }
-    let old_row: serde_json::Value = row.get("old_row");
-    let timestamp_col = match target {
-        OrderStatus::Released => "released_at = now()",
-        OrderStatus::Started => "started_at = now()",
-        OrderStatus::Ended => "ended_at = now()",
-        OrderStatus::Created => return Err(Error::InvalidOrderTransition),
-    };
-    let update_sql = format!(
-        "UPDATE factory_production_orders
-         SET status=$4, version=version+1, {timestamp_col}, updated_at=now()
-         WHERE tenant_id=$1 AND company_id=$2 AND id=$3
-         RETURNING {ORDER_AUDIT_PROJECTION} AS saved"
-    );
-    let tenant = scope.tenant();
-    let target_name = target.name();
-    tx.mutate(move |sql| {
+}
+
+pub(crate) struct OrderSubject;
+pub(crate) static ORDER_SUBJECT_ADAPTER: OrderSubject = OrderSubject;
+
+impl SubjectAdapter for OrderSubject {
+    fn load<'a>(
+        &'a self,
+        tx: &'a Transaction<'_>,
+        scope: &'a Scope,
+        id: i64,
+        mode: Load,
+    ) -> OwnerFuture<'a, bilibi_workflow::Subject> {
         Box::pin(async move {
-            let updated = sql
-                .query_one(&update_sql, &[&tenant, &company, &order_id, &target_name])
-                .await?;
-            Ok((
-                (),
-                vec![Change {
-                    kind: "factory_production_orders".into(),
-                    id: order_id,
-                    old: old_row,
-                    new: updated.get("saved"),
-                }],
-            ))
+            let lock = match mode {
+                Load::Read => "",
+                Load::Lock => " FOR UPDATE",
+            };
+            let sql = format!(
+                "SELECT company_id, status, version FROM factory_production_orders WHERE tenant_id=$1 AND id=$2{lock}"
+            );
+            let row = tx
+                .query_opt(&sql, &[&scope.tenant(), &id])
+                .await?
+                .ok_or(bilibi_database::Error::NotFound)?;
+            let company_id: i64 = row.get("company_id");
+            let version: i32 = row.get("version");
+            Ok(bilibi_workflow::Subject {
+                id,
+                tenant: scope.tenant(),
+                status: row.get("status"),
+                version: i64::from(version),
+                facts: serde_json::json!({ "company_id": company_id }),
+            })
         })
-    })
-    .await?;
-    get_order(tx.sql(), scope, company, order_id).await
+    }
+
+    fn authorize<'a>(
+        &'a self,
+        tx: &'a Transaction<'_>,
+        scope: &'a Scope,
+        subject: &'a bilibi_workflow::Subject,
+        operation: bilibi_workflow::Operation,
+    ) -> OwnerFuture<'a, ()> {
+        Box::pin(async move {
+            let company_id = subject
+                .facts
+                .get("company_id")
+                .and_then(serde_json::Value::as_i64)
+                .ok_or(bilibi_database::Error::Internal)?;
+            match operation {
+                bilibi_workflow::Operation::Read => {
+                    bilibi_company::authorize_work_target(
+                        tx,
+                        scope,
+                        company_id,
+                        crate::contributions::FLOOR_VIEW,
+                    )
+                    .await?;
+                    Ok(())
+                }
+                bilibi_workflow::Operation::Adopt => {
+                    let (first, second) = if scope.principal().is_some() {
+                        (crate::contributions::IMPORT, crate::contributions::MANAGE)
+                    } else {
+                        (crate::contributions::MANAGE, crate::contributions::IMPORT)
+                    };
+                    match bilibi_company::authorize_work_target(tx, scope, company_id, first).await
+                    {
+                        Ok(_) => {}
+                        Err(bilibi_database::Error::Forbidden) => {
+                            bilibi_company::authorize_work_target(tx, scope, company_id, second)
+                                .await?;
+                        }
+                        Err(error) => return Err(error),
+                    }
+                    bilibi_company::require_writable(tx, scope, company_id, false)
+                        .await
+                        .map_err(map_company_write_error)?;
+                    Ok(())
+                }
+                bilibi_workflow::Operation::Transition
+                | bilibi_workflow::Operation::RecordInitial
+                | bilibi_workflow::Operation::RecordComment => {
+                    bilibi_company::authorize_work_target(
+                        tx,
+                        scope,
+                        company_id,
+                        crate::contributions::MANAGE,
+                    )
+                    .await?;
+                    bilibi_company::require_writable(tx, scope, company_id, false)
+                        .await
+                        .map_err(map_company_write_error)?;
+                    Ok(())
+                }
+                _ => Err(bilibi_database::Error::Forbidden),
+            }
+        })
+    }
+
+    fn persist<'a>(
+        &'a self,
+        tx: &'a Transaction<'_>,
+        scope: &'a Scope,
+        subject: &'a bilibi_workflow::Subject,
+        to: &'a str,
+        _request: &'a bilibi_workflow::Request,
+    ) -> OwnerFuture<'a, Vec<Change>> {
+        Box::pin(async move {
+            let lock_sql = format!(
+                "SELECT status, version, {ORDER_AUDIT_PROJECTION} AS old_row
+                 FROM factory_production_orders
+                 WHERE tenant_id=$1 AND id=$2
+                 FOR UPDATE"
+            );
+            let row = tx
+                .query_opt(&lock_sql, &[&scope.tenant(), &subject.id])
+                .await?
+                .ok_or(bilibi_database::Error::NotFound)?;
+            let current: String = row.get("status");
+            let version: i32 = row.get("version");
+            if current != subject.status || i64::from(version) != subject.version {
+                return Err(bilibi_database::Error::Conflict);
+            }
+            let timestamp_col = match to {
+                "released" => "released_at = clock_timestamp()",
+                "started" => "started_at = clock_timestamp()",
+                "ended" => "ended_at = clock_timestamp()",
+                _ => return Err(bilibi_database::Error::Invalid),
+            };
+            let old_row: serde_json::Value = row.get("old_row");
+            let update_sql = format!(
+                "UPDATE factory_production_orders
+                 SET status=$3, version=version+1, {timestamp_col}, updated_at=clock_timestamp()
+                 WHERE tenant_id=$1 AND id=$2
+                 RETURNING {ORDER_AUDIT_PROJECTION} AS saved"
+            );
+            let updated = tx
+                .query_one(&update_sql, &[&scope.tenant(), &subject.id, &to])
+                .await?;
+            Ok(vec![Change {
+                kind: "factory_production_orders".into(),
+                id: subject.id,
+                old: old_row,
+                new: updated.get("saved"),
+            }])
+        })
+    }
+}
+
+macro_rules! provenance {
+    () => {
+        bilibi_module_registry::Provenance {
+            module: "factory/production_execution",
+            source: file!(),
+            line: line!(),
+        }
+    };
+}
+
+const fn status(code: &'static str, label: &'static str, position: i32) -> bilibi_workflow::Status {
+    bilibi_workflow::Status {
+        code,
+        label,
+        position,
+        active: true,
+        settings: "{}",
+    }
+}
+
+const fn edge(
+    from: &'static str,
+    to: &'static str,
+    label: &'static str,
+    position: i32,
+) -> bilibi_workflow::Edge {
+    bilibi_workflow::Edge {
+        from,
+        to,
+        label,
+        capability: Some(crate::contributions::MANAGE),
+        guard: None,
+        action: None,
+        position,
+        active: true,
+        sla_seconds: None,
+        metadata: "{}",
+    }
+}
+
+inventory::submit! {
+    bilibi_module_registry::Contribution::new(
+        bilibi_workflow::CONTRIBUTIONS,
+        "factory/production_execution.order.subject",
+        provenance!(),
+        &bilibi_workflow::Contribution::Subject {
+            key: ORDER_SUBJECT,
+            aliases: &[],
+            adapter: &ORDER_SUBJECT_ADAPTER,
+        },
+    )
+}
+
+inventory::submit! {
+    bilibi_module_registry::Contribution::new(
+        bilibi_workflow::CONTRIBUTIONS,
+        "factory/production_execution.order.flow",
+        provenance!(),
+        &bilibi_workflow::Contribution::Flow(bilibi_workflow::Flow {
+            code: ORDER_FLOW,
+            label: "Production order",
+            subject: ORDER_SUBJECT,
+            active: true,
+            statuses: &[
+                status("created", "Created", 0),
+                status("released", "Released", 1),
+                status("started", "Started", 2),
+                status("ended", "Ended", 3),
+            ],
+            edges: &[
+                edge("created", "released", "Release", 0),
+                edge("released", "started", "Start", 1),
+                edge("started", "ended", "End", 2),
+            ],
+        }),
+    )
+}
+
+inventory::submit! {
+    bilibi_module_registry::Contribution::new(
+        bilibi_module_registry::contributions::SEEDS,
+        "factory/production_execution.order.flow.seed",
+        provenance!(),
+        &bilibi_module_registry::contributions::Seed {
+            version: "factory-production-order-flow-v1",
+            mode: bilibi_module_registry::contributions::SeedMode::Production,
+            action: bilibi_module_registry::contributions::SeedAction::Service {
+                service: bilibi_workflow::FLOW_SEEDS,
+                operation: ORDER_FLOW,
+            },
+        },
+    )
 }
 
 pub(crate) async fn get_execution(

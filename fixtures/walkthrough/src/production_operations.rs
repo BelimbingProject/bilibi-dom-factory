@@ -188,10 +188,13 @@ async fn main() -> Result<(), Error> {
         return Err("use a freshly migrated disposable database".into());
     }
     bilibi_walkthrough_fixture::install(db).await?;
+    bilibi_walkthrough_fixture::set_instance_role(db, "development").await?;
     let app: &'static bilibi_web::App = Box::leak(Box::new(bilibi_web::App::new(
         &pool,
         "http://localhost:35762",
     )?));
+    let modules = bilibi_web::modules()?;
+    bilibi_database::seeds::run(db, &modules, app.services.catalog()?, &app.services).await?;
     // Grants ask for Base Step-up and no fixture account enrolls an
     // authenticator: turn enforcement off, as `BILIBI_ENV=development` does.
     app.step_up.set_enforced(false);
@@ -477,6 +480,37 @@ async fn main() -> Result<(), Error> {
     )];
     let start_review = preview(db, &plans, &manager, &start_ops).await?;
     commit(db, &plans, &manager, &start_review, &start_ops).await?;
+    let workflow = app
+        .services
+        .get::<bilibi_workflow::Engine>(bilibi_workflow::SERVICE)?;
+    let wf_history = workflow
+        .history(
+            db,
+            &manager.scope,
+            "factory.production_order",
+            order,
+            None,
+            50,
+        )
+        .await?;
+    verify(
+        "agent release and start append Workflow history and outbox rows",
+        wf_history.entries.len() == 2
+            && wf_history.entries[0].from_status == "created"
+            && wf_history.entries[0].status == "released"
+            && wf_history.entries[1].from_status == "released"
+            && wf_history.entries[1].status == "started"
+            && db
+                .get()
+                .await?
+                .query_one(
+                    "SELECT count(*) FROM base_workflow_transition_outbox o JOIN base_workflow_status_history h ON h.id=o.history_id JOIN base_workflow_bindings b ON b.id=h.binding_id WHERE b.tenant_id=1 AND b.subject_type='factory.production_order' AND b.subject_id=$1",
+                    &[&order],
+                )
+                .await?
+                .get::<_, i64>(0)
+                == 2,
+    )?;
     reject(
         db,
         &plans,
@@ -774,6 +808,7 @@ async fn main() -> Result<(), Error> {
             &PostingRequest {
                 request_id: "h6-replenish".into(),
                 evidence: "source quantity correction".into(),
+                effective_at: Some(SystemTime::now() - Duration::from_secs(120)),
                 reason: Some("additional quantity on the source observation".into()),
                 corrects_transaction_id: Some(receipt.id),
                 lines: vec![StockLine {

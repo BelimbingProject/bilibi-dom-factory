@@ -63,6 +63,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let mut unit = pool.open();
     let db = &mut unit;
     bilibi_walkthrough_fixture::install(db).await?;
+    bilibi_walkthrough_fixture::set_instance_role(db, "development").await?;
     // The Platform fixture leaves the viewer unlinked. Affiliation is proof
     // data only, matching the manager's company. Allocate IDs so the floor
     // walkthrough can still add its workers after an empty-state capture.
@@ -82,6 +83,8 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         )
         .await?;
     let app = bilibi_web::App::new(&pool, &origin)?;
+    let modules = bilibi_web::modules()?;
+    bilibi_database::seeds::run(db, &modules, app.services.catalog()?, &app.services).await?;
     app.services
         .get::<Grants>("base/authz.grants")?
         .reconcile(db)

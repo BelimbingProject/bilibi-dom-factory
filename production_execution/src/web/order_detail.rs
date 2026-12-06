@@ -8,7 +8,8 @@ use bilibi_datetime::DisplayContext;
 use bilibi_factory_inventory::{Item, Location, Material, Unit};
 use bilibi_factory_product_definition::{Resource, SelectedRevisions};
 use bilibi_tenancy::Scope;
-use bilibi_ui::{BuiltinColumn, ListColumns};
+use bilibi_ui::{BuiltinColumn, ColumnType, ListColumns};
+use bilibi_workflow::HistoryFact;
 use serde_json::{json, Value};
 use std::collections::HashMap;
 
@@ -26,6 +27,7 @@ pub(super) struct OrderDetail {
     pub(super) traveller: Option<Traveller>,
     pub(super) selected: Option<SelectedRevisions>,
     pub(super) executions: Vec<Execution>,
+    pub(super) history: Vec<HistoryFact>,
     pub(super) product_names: HashMap<i64, (String, String)>,
     pub(super) items: Vec<Item>,
     pub(super) materials: Vec<Material>,
@@ -33,6 +35,7 @@ pub(super) struct OrderDetail {
     pub(super) locations: Vec<Location>,
     pub(super) resources: Vec<Resource>,
     pub(super) exec_columns: ListColumns,
+    pub(super) history_columns: ListColumns,
     pub(super) routing_columns: ListColumns,
     pub(super) formula_columns: ListColumns,
     pub(super) can_manage: bool,
@@ -55,6 +58,8 @@ impl OrderDetail {
             )
             .map_err(|_| Error::Internal)
         };
+        let mut history_when = BuiltinColumn::new("transitioned_at", "When");
+        history_when.kind = ColumnType::Datetime;
         Ok(Self {
             pages: pages.clone(),
             order_id,
@@ -62,6 +67,7 @@ impl OrderDetail {
             traveller: None,
             selected: None,
             executions: Vec::new(),
+            history: Vec::new(),
             product_names: HashMap::new(),
             items: Vec::new(),
             materials: Vec::new(),
@@ -80,6 +86,16 @@ impl OrderDetail {
                     ("evidence", "Evidence"),
                 ],
             )?,
+            history_columns: ListColumns::mount(
+                "order-history-table",
+                vec![
+                    BuiltinColumn::new("from", "From"),
+                    BuiltinColumn::new("to", "To"),
+                    BuiltinColumn::new("tat", "Stage duration"),
+                    history_when,
+                ],
+            )
+            .map_err(|_| Error::Internal)?,
             routing_columns: mount(
                 "order-routing-table",
                 vec![
@@ -116,12 +132,13 @@ impl OrderDetail {
         self.order.as_ref().map(|o| o.code.clone())
     }
 
-    pub(super) async fn load(&mut self, db: &Db, scope: &Scope) -> Result<()> {
+    pub(super) async fn load(&mut self, db: &mut Db, scope: &Scope) -> Result<()> {
         self.error = None;
         self.order = None;
         self.traveller = None;
         self.selected = None;
         self.executions.clear();
+        self.history.clear();
         self.product_names.clear();
         self.items.clear();
         self.materials.clear();
@@ -196,6 +213,13 @@ impl OrderDetail {
                 .await,
         )?
         .unwrap_or_default();
+        self.history = os::refusal(
+            self.pages
+                .execution
+                .order_history(db, scope, company, order.id)
+                .await,
+        )?
+        .unwrap_or_default();
         self.items = os::refusal(
             self.pages
                 .inventory
@@ -241,6 +265,8 @@ impl OrderDetail {
         self.traveller = Some(traveller);
         self.exec_columns
             .load(&self.executions, |e| e.id.to_string());
+        self.history_columns
+            .load(&self.history, |f| f.id.to_string());
         if let Some(sel) = &self.selected {
             self.routing_columns
                 .load(&sel.routing.operations, |op| op.code.clone());
@@ -263,6 +289,16 @@ impl OrderDetail {
             "clear-flash" => return Ok(()),
             "exec_grid" => {
                 let _ = self.exec_columns.handle(
+                    &bilibi_ui::params::string_values_checked(
+                        payload,
+                        bilibi_ui::params::FIELD_LIMIT,
+                    )
+                    .map_err(Error::refused)?,
+                );
+                return Ok(());
+            }
+            "history_grid" => {
+                let _ = self.history_columns.handle(
                     &bilibi_ui::params::string_values_checked(
                         payload,
                         bilibi_ui::params::FIELD_LIMIT,
