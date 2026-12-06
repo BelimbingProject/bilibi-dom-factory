@@ -288,6 +288,7 @@ async fn main() -> Result<(), Error> {
             &NewLocation {
                 code: "H6".into(),
                 name: "Operation location".into(),
+                cost_center: None,
             },
         )
         .await?

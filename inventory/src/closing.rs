@@ -453,6 +453,7 @@ pub(crate) async fn preview(
 pub(crate) async fn close_on(
     tx: &mut MutationTransaction<'_>,
     settings: &Settings,
+    events: &bilibi_events::Events,
     scope: &Scope,
     company: i64,
     request: &ClosePeriodRequest,
@@ -527,11 +528,12 @@ pub(crate) async fn close_on(
         .collect();
 
     let reviewed_open = preview.open_revaluations;
+    let emit_timezone = preview.timezone.clone();
     let evidence = format!(
         "Period closing {} run {}",
         preview.period, preview.next_run_number
     );
-    let closing_id = tx
+    let (closing_id, cost_entry_ids) = tx
         .mutate(move |sql| {
             Box::pin(async move {
                 let row = sql
@@ -599,6 +601,7 @@ pub(crate) async fn close_on(
                         new: saved.get("saved"),
                     });
                 }
+                let mut cost_entry_ids = Vec::with_capacity(preview.adjustments.len() + open_revaluations.len());
                 for adj in &preview.adjustments {
                     let material_id = adjust_materials[&adj.transaction_entry_id];
                     let saved = sql
@@ -622,20 +625,32 @@ pub(crate) async fn close_on(
                             ],
                         )
                         .await?;
+                    let cost_id: i64 = saved.get("id");
+                    cost_entry_ids.push(cost_id);
                     changes.push(Change {
                         kind: "factory_inventory_cost_entries".into(),
-                        id: saved.get("id"),
+                        id: cost_id,
                         old: json!({}),
                         new: saved.get("saved"),
                     });
                 }
-                revaluation::append_open_revaluations(
+                let rev_ids = revaluation::append_open_revaluations(
                     sql, (tenant, company, actor), &evidence, request.note.as_deref(), &open_revaluations, &mut changes,
                 ).await?;
-                Ok((id, changes))
+                cost_entry_ids.extend(rev_ids);
+                Ok(((id, cost_entry_ids), changes))
             })
         })
         .await?;
+    crate::accounting_events::emit_for_cost_entries(
+        tx,
+        events,
+        tenant,
+        company,
+        &emit_timezone,
+        &cost_entry_ids,
+    )
+    .await?;
 
     Ok((
         closing_read::get_authorized(tx.sql(), tenant, company, closing_id).await?,
@@ -718,9 +733,11 @@ impl Inventory {
         company_id: i64,
         request: &ClosePeriodRequest,
     ) -> Result<PeriodClosing, Error> {
-        Ok(close_on(tx, &self.settings, scope, company_id, request)
-            .await?
-            .0)
+        Ok(
+            close_on(tx, &self.settings, &self.events, scope, company_id, request)
+                .await?
+                .0,
+        )
     }
 
     /// Lists recorded monthly inventory closing runs, newest period and run

@@ -493,10 +493,16 @@ impl WriteHandler for ValuationWrite {
                         .await
                         .map_err(|e| refuse(e.into()))?
                         .is_some();
-                    let (closed, open_revaluations) =
-                        crate::closing::close_on(tx, &inv.settings, scope, company, &request)
-                            .await
-                            .map_err(refuse)?;
+                    let (closed, open_revaluations) = crate::closing::close_on(
+                        tx,
+                        &inv.settings,
+                        &inv.events,
+                        scope,
+                        company,
+                        &request,
+                    )
+                    .await
+                    .map_err(refuse)?;
                     json!({
                         "summary": format!(
                             "Record period closing {} run {} ({} material line(s), {} adjustment(s))",

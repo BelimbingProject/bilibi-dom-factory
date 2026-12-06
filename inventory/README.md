@@ -7,9 +7,11 @@ locations and item settings (X0) and the item catalog: the item master,
 material types with property definitions, materials with a fixed native unit
 and immutable conversion versions (XI1), the Material Transaction ledger
 (XI2), lot and unit genealogy with transforms, balances and the
-production posting authority (XI3), and Weighted Average Date (WACD)
-inventory valuation with append-only monthly period closings. The pages are
-XI4, Stock and Lots, and Valuation and Period Closings (below).
+production posting authority (XI3), Weighted Average Date (WACD)
+inventory valuation with append-only monthly period closings, and durable
+versioned accounting events (`factory/inventory.cost_posted`,
+`factory/inventory.cost_reversed`). The pages are XI4, Stock and Lots, and
+Valuation and Period Closings (below).
 
 ## Owner contract
 
@@ -24,17 +26,18 @@ and a company ID; the company must be live and inside the scope's tenant.
 | `list_units`, `get_unit` | `…configuration.view` | ordered by code; limit 100 by default, 500 at most |
 | `create_unit`, `rename_unit`, `retire_unit` | `…configuration.manage` | a code is unique per company and stable; a retired unit takes no rename or second retirement |
 | `list_locations`, `get_location` | `…configuration.view` | ordered by code |
-| `create_location` | `…configuration.manage` | the code is trimmed and upper-cased |
+| `create_location` | `…configuration.manage` | the code is trimmed and upper-cased; optional default `cost_center` (trimmed, 1–64 characters) |
 | `list_items` | `commerce.inventory.item.list` | ordered by SKU, optionally of one status |
 | `get_item`, `get_item_by_sku` | `commerce.inventory.item.view` | a SKU is looked up trimmed and upper-cased |
 | `create_item` | `commerce.inventory.item.create` | Belimbing's create rules and the company's item settings (below) |
 | `list_material_types`, `get_material_type` | `…configuration.view` | ordered by code |
-| `create_material_type`, `update_material_type`, `retire_material_type` | `…configuration.manage` | code upper-cased and unique per company; definitions fixed once a material uses the type |
+| `create_material_type`, `update_material_type`, `retire_material_type` | `…configuration.manage` | code upper-cased and unique per company; optional default `inventory_role`; definitions fixed once a material uses the type |
 | `list_materials`, `get_material` | `…configuration.view` | by item; listed by SKU |
 | `register_material` | `…configuration.manage` | an existing item, once, in an active native unit, with an optional active type and its values |
 | `create_material` | `…configuration.manage` and `commerce.inventory.item.create` | the item and its material in one write |
 | `update_material` | `…configuration.manage` and `commerce.inventory.item.update` | the item's title, description, status, notes and currency (locked once transactions exist), and the values for its type, replaced whole |
 | `set_material_lot_tracked` | `…configuration.manage` | toggles whether incoming purchase receipts require a lot identity for the material |
+| `set_material_inventory_role` | `…configuration.manage` | sets or clears a material's per-material inventory asset account role override (`raw_material`, `work_in_progress`, `finished_goods`) |
 | `retire_material` | `…configuration.manage` | keeps its history readable |
 | `define_conversion` | `…configuration.manage` | the next version of one unit's factor to the native unit |
 | `list_conversions`, `get_conversion` | `…configuration.view` | every version by unit code then version; the current one, or a named version |
@@ -135,7 +138,7 @@ See the [page parity walkthrough](../fixtures/walkthrough/README.md#page-parity)
   (`string`, `integer`, `decimal`, `boolean`), and a unit label (at most 32)
   only on a numeric type; anything else is "Invalid property definitions".
   Definitions may change until a material uses the type ("Material type in
-  use"); the code and name may change later too. Which types exist is the
+  use"); the code, name and default `inventory_role` may change later too. Which types exist is the
   company's configuration.
 - **Material identity.** An item becomes a material once ("Item has already
   been taken"), in a native unit that never changes. A material may take an
@@ -342,6 +345,84 @@ Inventory tracks stock value through a generic Weighted Average Date (WACD) cost
 
 Run `BILIBI_FACTORY_FIXTURE=disposable DATABASE_URL=postgres://… cargo run -p bilibi-factory-inventory --example valuation-walkthrough` against an empty disposable PostgreSQL 18 database to verify multi-material, multi-month WACD valuation, back-dated receipts, multi-stage transform cost absorption, cost-basis settlements, cascading recalculation runs, agent operation parity and database append-only triggers. To inspect `/factory/valuation` and `/factory/closings` in a browser, run `BILIBI_FACTORY_FIXTURE=disposable DATABASE_URL=postgres://… APP_ORIGIN=http://localhost:3020 BIND_ADDR=127.0.0.1:3020 cargo run -p bilibi-factory-inventory --example valuation-pages` (set `SEED_VALUATION_DEMO=empty` for empty states).
 
+## Accounting events (Finance subscriber contract)
+
+Factory Inventory publishes durable, versioned Base domain events (`base/events`) inside the same `MutationTransaction` as every non-zero `factory_inventory_cost_entries` write (`posting`, `cost_basis`, `revaluation`, `period_adjustment`). It does not depend on Finance crates or read Finance tables, and Finance never needs to call back into Factory to post or summarise valued movements.
+
+### Event types, ordering and idempotency
+
+| Event name | Version | When recorded |
+| --- | --- | --- |
+| `factory/inventory.cost_posted` | `1` | Non-zero `posting` entries for `receipt`, `transfer`, `consumption`, `output` and `transform`, plus non-zero `cost_basis`, `revaluation` and `period_adjustment` entries |
+| `factory/inventory.cost_reversed` | `1` | Non-zero `posting` entries for `correction` transactions (`corrects_transaction_id IS NOT NULL`), including purchase receipt reversals, count adjustments and production corrections |
+
+- **Idempotency key (`Event::key` and payload `movement_id`).** `cost_entry:<cost_entry_id>`, unique 1:1 with `factory_inventory_cost_entries.id`. Subscribers can deduplicate directly on `Event::key` or `movement_id`.
+- **Ordering subject (`Event::subject`).** `material:<company_id>:<item_id>`. Because Factory writes under the material row lock, all cost postings, reversals, cost-basis settlements, revaluations and closing adjustments for one material are delivered in recording order while unrelated materials deliver concurrently.
+- **Zero-valued postings.** A `posting` row with `extended_cost = 0` (such as an unpriced receipt) emits no event; the subsequent `record_cost_basis` settlement emits `factory/inventory.cost_posted` carrying the valued delta.
+- **Internal transfers.** Each leg of a `transfer` emits its own `factory/inventory.cost_posted` event (`-amount` at the source location and `+amount` at the destination location) so Finance can post inter-cost-center reclassifications or net legs whose dimensions match.
+- **1:1 cost-ledger reconciliation.** Because every non-zero row in `factory_inventory_cost_entries` (including open-period `revaluation` and month-end `period_adjustment` incremental deltas) emits exactly one event, the sum of `amount` across all emitted events for a material and currency equals the material's WACD cost ledger total at every point in time.
+
+### Payload shape (version 1)
+
+Every `factory/inventory.cost_posted` v1 and `factory/inventory.cost_reversed` v1 payload is a JSON object with exact decimal strings (never floats) for quantities, unit costs and amounts:
+
+| Field | Type | Meaning |
+| --- | --- | --- |
+| `movement_id` | string | Stable idempotency id, `cost_entry:<cost_entry_id>` |
+| `cost_entry_id` | integer | `factory_inventory_cost_entries.id` |
+| `company_id` | integer | Company owning the movement |
+| `transaction_id` | integer | `factory_inventory_transactions.id` |
+| `transaction_entry_id` | integer | `factory_inventory_transaction_entries.id` |
+| `movement_kind` | string | One of `receipt`, `transfer`, `delivery_issue`, `production_consumption`, `consumption`, `production_output`, `transform_input`, `transform_output`, `count_adjustment`, `correction`, `cost_basis_adjustment`, `revaluation`, `period_adjustment` |
+| `transaction_kind` | string | Underlying ledger transaction kind (`receipt`, `transfer`, `consumption`, `output`, `transform`, `correction`) |
+| `entry_kind` | string | Cost ledger row kind (`posting`, `cost_basis`, `revaluation`, `period_adjustment`) |
+| `cost_source` | string | Cost basis (`explicit`, `derived_transform`, `wacd_issue`, `transfer`, `period_recalculation`) |
+| `item_id` | integer | Item master ID |
+| `sku` | string | Material SKU |
+| `lot_id` | integer or null | `factory_inventory_identities.id` when the line carries a lot or unit identity |
+| `lot_code` | string or null | Identity code when present |
+| `lot_kind` | string or null | `lot` or `unit` when present |
+| `quantity` | decimal string | Signed native quantity (`0` for `cost_basis`, `revaluation` and `period_adjustment` rows) |
+| `native_unit_code` | string | Material native unit code |
+| `unit_cost` | decimal string | Unit cost per native unit in `currency_code` |
+| `amount` | decimal string | Signed valued amount (`extended_cost`) in `currency_code` |
+| `currency_code` | string | Three-letter ISO 4217 currency code |
+| `effective_date` | string | `YYYY-MM-DD` in the company's valuation timezone |
+| `period` | string | `YYYY-MM` (closing period for `period_adjustment`, otherwise derived from `effective_date`) |
+| `closing_id` | integer or null | `factory_inventory_closings.id` for `period_adjustment` rows |
+| `closing_run_number` | integer or null | Closing run number (`1` for initial close, `2+` for recalculation) |
+| `account_role` | string | Inventory asset role: `raw_material`, `work_in_progress`, or `finished_goods` |
+| `counterpart_role` | string | Offsetting account role: `goods_received_not_invoiced`, `work_in_progress`, `cost_of_goods_sold`, `variance`, or `inventory_transfer` |
+| `cost_center` | string or null | For production movements and non-counted corrections of production movements: `work_centre_ref`, then the root transaction's `work_centre_ref`, then the location's `cost_center`; for counted corrections: `work_centre_ref` when present, then the location's `cost_center`; otherwise the location's `cost_center` |
+| `source_reference` | object | `{ request_id, evidence, reason, posting_authority, shipment_ref, order_or_batch_ref, operation_execution_ref }` |
+| `analytical_dimensions` | object | `{ location_id, location_code, location_cost_center, work_centre_ref, order_or_batch_ref, operation_execution_ref, shipment_ref, destination_ref, output_role }` |
+
+`factory/inventory.cost_reversed` v1 adds three fields:
+
+| Field | Type | Meaning |
+| --- | --- | --- |
+| `reverses_transaction_id` | integer | `corrects_transaction_id` of the reversed/corrected transaction |
+| `reverses_movement_id` | string or null | `cost_entry:<id>` of the original non-zero `posting` cost entry when a unique matching `(material_id, location_id, identity_id)` entry exists on `reverses_transaction_id` |
+| `reversal_reason` | string | Recorded correction/reversal reason |
+
+### Account role resolution and sign convention
+
+- **Sign convention.** Positive `amount` increases the inventory asset (`debit account_role`, `credit counterpart_role`); negative `amount` decreases the inventory asset (`credit account_role`, `debit counterpart_role`).
+- **Inventory asset role (`account_role`).** Resolved in order: (1) `material.inventory_role` per-material override, (2) `material_type.inventory_role` group default, (3) fallback `finished_goods` when the item is linked in `factory_inventory_finished_yields`, otherwise `raw_material`.
+- **Counterpart role (`counterpart_role`).**
+
+| Underlying movement | `counterpart_role` |
+| --- | --- |
+| `receipt` (and `cost_basis` / `revaluation` / `period_adjustment` on a receipt) | `goods_received_not_invoiced` |
+| `consumption` from a delivery deduction or shipment (`delivery_issue`) | `cost_of_goods_sold` |
+| `consumption` with production authority/context (`production_consumption`) | `work_in_progress` |
+| `output`, `transform` input and `transform` output | `work_in_progress` |
+| `transfer` (each leg) | `inventory_transfer` |
+| Counted `correction` (`count_adjustment`) or ordinary manual `consumption` | `variance` |
+| Non-counted `correction` (e.g. purchase receipt reversal, production correction) | Matches the root corrected transaction's `counterpart_role` |
+
+Run `BILIBI_FACTORY_FIXTURE=disposable DATABASE_URL=postgres://… cargo run -p bilibi-factory-inventory --example accounting-events-walkthrough` against an empty disposable PostgreSQL 18 database to verify every costed movement kind, reversals, transfers, zero-cost skips, cost-basis settlements, open-period revaluations, monthly closing and recalculation adjustments, and 1:1 cost-ledger reconciliation.
+
 ## Sibling callers
 
 `get_item_on`, `get_material_on`, `get_unit_on`, `get_conversion_on` and
@@ -388,13 +469,13 @@ Every route under `factory/inventory.pages` requires `factory.inventory.configur
 | Route | Operation | What it does |
 | --- | --- | --- |
 | `/factory/units` | `units` | list; New unit, Edit (name only; the code is fixed), Retire |
-| `/factory/material-types` | `material_types` | list; New type, Edit, Retire; property definitions are edited as JSON |
-| `/factory/materials` | `materials` | list; New material (item, native unit, type, lot-tracked toggle, JSON values), Edit, Retire |
+| `/factory/material-types` | `material_types` | list; New type, Edit, Retire; optional default `Inventory role` and JSON property definitions |
+| `/factory/materials` | `materials` | list; New material (item, native unit, type, optional `Inventory role` override, lot-tracked toggle, JSON values), Edit, Retire |
 | `/factory/conversions` | `conversions` | materials table, then the picked material's versions table and the Publish conversion form |
 | `/factory/item-settings` | `item_settings` | the company's own statuses and default currency, beside the effective values |
 | `/factory/valuation` | `valuation` | WACD stock valuation balances (with cut-off date and location breakdown), append-only cost ledger tab, and Settle cost basis modal calling `factory.inventory.cost_basis.record` via `PageContracts` |
 | `/factory/closings` | `closings` | live monthly WACD closing and recalculation preview, Close period / Post recalculation modal calling `factory.inventory.closing.record` via `PageContracts`, and immutable closing-run inspection |
-| `/factory/stock` | `stock` | movement list (`Movements` tab) with search, kind filter and pages of 25, 50 or 100, plus the `Receiving exceptions` tab for Supply Chain purchase receipts, default receiving location configuration, retry, manual resolution and dismissal. Receive stock, Transfer stock, Issue stock and Record a count call `receipt.record`, `transfer.record`, `consumption.record` and `correction.record`; a new location calls `location.create`. Production output and transforms are listed and posted on the shop floor. A receipt sends quantity, location, source reference, an optional lot or unit code and an optional unit cost, and does not send a weigh ticket. A count that leaves the lot or unit blank uses the unidentified quantity at that material and location as the book |
+| `/factory/stock` | `stock` | movement list (`Movements` tab) with search, kind filter and pages of 25, 50 or 100, plus the `Receiving exceptions` tab for Supply Chain purchase receipts, default receiving location configuration, retry, manual resolution and dismissal. Receive stock, Transfer stock, Issue stock and Record a count call `receipt.record`, `transfer.record`, `consumption.record` and `correction.record`; a new location calls `location.create` (with optional default `cost_center`). Production output and transforms are listed and posted on the shop floor. A receipt sends quantity, location, source reference, an optional lot or unit code and an optional unit cost, and does not send a weigh ticket. A count that leaves the lot or unit blank uses the unidentified quantity at that material and location as the book |
 | `/factory/stock/{id}` | `movement` | one movement, its corrections and its balance; Count, transfer and issue use the same contracts. The form presets location and identity from the first positive stock entry, or from the first stock entry when every stock leg is a draw |
 | `/factory/lots` | `lots` | lot and unit list with search, kind and status filters and pages of 25, 50 or 100; status is available or depleted from stock positions. A receipt on Stock can create an identity; production output and transforms create theirs on the shop floor |
 | `/factory/lots/{id}` | `lot` | one identity, its positions, draws and traces; transfer, issue and count use the same contracts as Stock |
@@ -438,3 +519,5 @@ Migration `factory-inventory-006-delivery-deductions`: `factory_inventory_finish
 Migration `factory-inventory-005-valuation`: `factory_inventory_closings`, `factory_inventory_closing_lines` and `factory_inventory_cost_entries`, plus the in-memory `factory_inventory_calculate_period_wacd` PL/pgSQL function. All three tables carry `tenant_id` and `company_id` with composite foreign keys to `companies(tenant_id, id)` and company-local records, a `BEFORE INSERT` stock-entry ownership trigger on `factory_inventory_cost_entries`, and strictly append-only UPDATE/DELETE/TRUNCATE triggers (`factory_inventory_ledger_refuse_change`); `factory_inventory_closings` links superseding runs through `supersedes_closing_id` and derives `superseded_by_closing_id` on read. A partial unique index enforces at most one `posting` cost entry per stock transaction entry while permitting later `cost_basis`, `revaluation` and `period_adjustment` entries against that same stock entry.
 
 Migration `factory-inventory-007-receiving-receipts`: adds `lot_tracked` to `factory_inventory_materials`, adds `UNIQUE(company_id, id)` on `factory_inventory_identities`, and creates `factory_inventory_purchase_receipts` (keyed by company and `event_key`, and company, `receipt_id`, and `line_number`). Snapshot columns are immutable once inserted and settled rows (`posted`, `acknowledged`, `cancelled`) are frozen by trigger (`factory_inventory_purchase_receipt_freeze`); deletion and truncation are refused.
+
+Migration `factory-inventory-008-accounting-events`: adds nullable `inventory_role` (`raw_material`, `work_in_progress`, `finished_goods`) to `factory_inventory_material_types` and `factory_inventory_materials`, and nullable `cost_center` (trimmed, 1–64 characters) to `factory_inventory_locations` for durable accounting event classification and analytical attribution.

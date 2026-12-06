@@ -274,6 +274,7 @@ async fn main() -> Result<(), Error> {
             &NewLocation {
                 code: "WH-MAIN".into(),
                 name: "Main Warehouse".into(),
+                cost_center: None,
             },
         )
         .await?;

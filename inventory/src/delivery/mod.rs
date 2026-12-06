@@ -450,6 +450,7 @@ impl Inventory {
         let posted = ledger::post(
             tx,
             &self.settings,
+            &self.events,
             scope,
             company_id,
             crate::TransactionKind::Consumption,

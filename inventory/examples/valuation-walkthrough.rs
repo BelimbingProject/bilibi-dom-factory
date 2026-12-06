@@ -266,6 +266,7 @@ async fn main() -> Result<(), BoxError> {
             &NewLocation {
                 code: "RECV".into(),
                 name: "Receiving Dock".into(),
+                cost_center: None,
             },
         )
         .await?;
@@ -277,6 +278,7 @@ async fn main() -> Result<(), BoxError> {
             &NewLocation {
                 code: "STORE".into(),
                 name: "Main Store".into(),
+                cost_center: None,
             },
         )
         .await?;
@@ -288,6 +290,7 @@ async fn main() -> Result<(), BoxError> {
             &NewLocation {
                 code: "LINE1".into(),
                 name: "Process Line 1".into(),
+                cost_center: None,
             },
         )
         .await?;
@@ -1398,6 +1401,7 @@ async fn main() -> Result<(), BoxError> {
             &NewLocation {
                 code: "LOC1".into(),
                 name: "Location 1".into(),
+                cost_center: None,
             },
         )
         .await?;
@@ -1409,6 +1413,7 @@ async fn main() -> Result<(), BoxError> {
             &NewLocation {
                 code: "LOC2".into(),
                 name: "Location 2".into(),
+                cost_center: None,
             },
         )
         .await?;
@@ -1420,6 +1425,7 @@ async fn main() -> Result<(), BoxError> {
             &NewLocation {
                 code: "LOC3".into(),
                 name: "Location 3".into(),
+                cost_center: None,
             },
         )
         .await?;
@@ -5709,6 +5715,7 @@ async fn main() -> Result<(), BoxError> {
             &NewLocation {
                 code: "STORE".into(),
                 name: "Store".into(),
+                cost_center: None,
             },
         )
         .await?;

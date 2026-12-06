@@ -112,7 +112,7 @@ pub(crate) fn unit_json(unit: &Unit) -> Value {
     json!({"id":unit.id,"code":unit.code,"name":unit.name,"retired":unit.retired})
 }
 pub(crate) fn location_json(location: &Location) -> Value {
-    json!({"id":location.id,"code":location.code,"name":location.name})
+    json!({"id":location.id,"code":location.code,"name":location.name,"cost_center":location.cost_center})
 }
 fn entry_json(entry: &Entry) -> Value {
     json!({
@@ -393,9 +393,11 @@ async fn review_posting(
         .is_some();
     let pairs = touched(&request);
     let before = stock_figures(tx, tenant, company, &pairs).await?;
+    let inv = inventory()?;
     let posted = ledger::post(
         tx,
-        &inventory()?.settings,
+        &inv.settings,
+        &inv.events,
         scope,
         company,
         kind,
@@ -443,6 +445,10 @@ fn new_location(input: &Value) -> NewLocation {
     NewLocation {
         code: bilibi_agent_api::text_field(input, "code"),
         name: bilibi_agent_api::text_field(input, "name"),
+        cost_center: input
+            .get("cost_center")
+            .and_then(Value::as_str)
+            .map(str::to_owned),
     }
 }
 impl WriteHandler for Write {
@@ -478,7 +484,7 @@ impl WriteHandler for Write {
                         .map_err(refuse)?;
                     json!({
                         "summary": format!("Create stock location {} ({})", location.code, location.name),
-                        "location": {"code":location.code,"name":location.name},
+                        "location": {"code":location.code,"name":location.name,"cost_center":location.cost_center},
                     })
                 }
                 Self::Post(kind) => review_posting(tx, scope, company, *kind, input).await?,
@@ -503,10 +509,12 @@ impl WriteHandler for Write {
                 Self::Post(kind) => {
                     let mut request = parse_posting(input)?;
                     request.effective_at = effective(tx.sql(), input).await?;
+                    let inv = inventory()?;
                     transaction_json(
                         &ledger::post(
                             tx,
-                            &inventory()?.settings,
+                            &inv.settings,
+                            &inv.events,
                             scope,
                             company,
                             *kind,
@@ -680,6 +688,7 @@ fn location_create_schema() -> Value {
             "company_id":company_schema(),
             "code":{"type":"string","maxLength":64,"description":"Trimmed and upper-cased; unique in the company."},
             "name":{"type":"string","maxLength":255},
+            "cost_center":{"type":"string","maxLength":64,"nullable":true,"description":"Optional default cost center for non-production movements at this location."},
         }),
     )
 }

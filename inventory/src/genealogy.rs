@@ -136,7 +136,7 @@ pub(crate) async fn positions(
     id: i64,
 ) -> Result<Vec<IdentityPosition>, Error> {
     let identity = get(client, scope, company, id).await?;
-    let rows = client.query("SELECT l.id AS location_id,l.code AS location_code,l.name AS location_name,u.id AS unit_id,u.code AS unit_code,u.name AS unit_name,u.retired_at IS NOT NULL AS unit_retired,sum(e.native_quantity)::text AS quantity FROM factory_inventory_transaction_entries e JOIN factory_inventory_locations l ON l.company_id=e.company_id AND l.id=e.location_id JOIN factory_inventory_units u ON u.company_id=e.company_id AND u.id=e.native_unit_id WHERE e.tenant_id=$1 AND e.company_id=$2 AND e.identity_id=$3 AND e.role='stock' GROUP BY l.id,u.id HAVING sum(e.native_quantity)>0 ORDER BY l.id", &[&scope.tenant(), &company, &identity.id]).await?;
+    let rows = client.query("SELECT l.id AS location_id,l.code AS location_code,l.name AS location_name,l.cost_center AS location_cost_center,u.id AS unit_id,u.code AS unit_code,u.name AS unit_name,u.retired_at IS NOT NULL AS unit_retired,sum(e.native_quantity)::text AS quantity FROM factory_inventory_transaction_entries e JOIN factory_inventory_locations l ON l.company_id=e.company_id AND l.id=e.location_id JOIN factory_inventory_units u ON u.company_id=e.company_id AND u.id=e.native_unit_id WHERE e.tenant_id=$1 AND e.company_id=$2 AND e.identity_id=$3 AND e.role='stock' GROUP BY l.id,u.id HAVING sum(e.native_quantity)>0 ORDER BY l.id", &[&scope.tenant(), &company, &identity.id]).await?;
     Ok(rows
         .iter()
         .map(|row| IdentityPosition {
@@ -145,6 +145,7 @@ pub(crate) async fn positions(
                 company_id: company,
                 code: row.get("location_code"),
                 name: row.get("location_name"),
+                cost_center: row.get("location_cost_center"),
             },
             quantity: row.get("quantity"),
             unit: Unit {

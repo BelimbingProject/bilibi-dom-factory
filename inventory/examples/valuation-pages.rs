@@ -162,6 +162,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                 &NewLocation {
                     code: "RECV".into(),
                     name: "Receiving Dock".into(),
+                    cost_center: None,
                 },
             )
             .await?;
@@ -173,6 +174,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                 &NewLocation {
                     code: "STORE".into(),
                     name: "Main Store".into(),
+                    cost_center: None,
                 },
             )
             .await?;

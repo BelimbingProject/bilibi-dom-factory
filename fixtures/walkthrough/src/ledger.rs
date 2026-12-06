@@ -71,6 +71,7 @@ pub(super) async fn run(
             &NewLocation {
                 code: "LEDGER-A".into(),
                 name: "Ledger A".into(),
+                cost_center: None,
             },
         )
         .await?
@@ -83,6 +84,7 @@ pub(super) async fn run(
             &NewLocation {
                 code: "LEDGER-B".into(),
                 name: "Ledger B".into(),
+                cost_center: None,
             },
         )
         .await?

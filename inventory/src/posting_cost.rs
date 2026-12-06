@@ -499,14 +499,16 @@ async fn plan_transform_costs(
 }
 
 /// Inserts planned `posting` cost entries inside `ledger::post`'s `tx.mutate`
-/// closure and appends their audit `Change` records.
+/// closure, appends their audit `Change` records, and returns the IDs of all
+/// newly inserted cost entries (including any open-period revaluations).
 pub(crate) async fn insert_posting_costs(
     sql: &tokio_postgres::Transaction<'_>,
     meta: &PostingCostWrite<'_>,
     entry_ids: &[i64],
     planned_costs: &[PlannedCost],
     changes: &mut Vec<Change>,
-) -> Result<(), bilibi_database::Error> {
+) -> Result<Vec<i64>, bilibi_database::Error> {
+    let mut cost_entry_ids = Vec::with_capacity(planned_costs.len());
     for cost in planned_costs {
         let entry_id = entry_ids[cost.entry_position];
         let row = sql
@@ -532,9 +534,11 @@ pub(crate) async fn insert_posting_costs(
                 ],
             )
             .await?;
+        let id: i64 = row.get("id");
+        cost_entry_ids.push(id);
         changes.push(Change {
             kind: "factory_inventory_cost_entries".into(),
-            id: row.get("id"),
+            id,
             old: json!({}),
             new: row.get("saved"),
         });
@@ -544,7 +548,7 @@ pub(crate) async fn insert_posting_costs(
         seed_materials.sort_unstable();
         seed_materials.dedup();
         let rev_evidence = format!("WACD revaluation from transaction #{}", meta.transaction_id);
-        crate::revaluation::propagate_open_wacd(
+        let rev_ids = crate::revaluation::propagate_open_wacd(
             sql,
             &crate::revaluation::RevaluationScope {
                 tenant: meta.tenant,
@@ -558,6 +562,7 @@ pub(crate) async fn insert_posting_costs(
             changes,
         )
         .await?;
+        cost_entry_ids.extend(rev_ids);
     }
-    Ok(())
+    Ok(cost_entry_ids)
 }

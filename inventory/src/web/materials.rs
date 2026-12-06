@@ -1,7 +1,7 @@
 //! `/factory/materials` (Bilimbi `Web.MaterialsLive`): register an item with a
 //! native unit, a material type and typed values, and edit or retire it.
 use super::*;
-use crate::{ItemSettings, Map, Material, MaterialType, Unit};
+use crate::{InventoryRole, ItemSettings, Map, Material, MaterialType, Unit};
 use bilibi_ui::{choices, BuiltinColumn, Cell, Field, InputKind};
 use serde_json::json;
 
@@ -14,6 +14,7 @@ struct Form {
     description: String,
     native_unit_id: String,
     material_type_id: String,
+    inventory_role: String,
     lot_tracked: bool,
     properties: String,
 }
@@ -28,6 +29,7 @@ impl Default for Form {
             description: String::new(),
             native_unit_id: String::new(),
             material_type_id: String::new(),
+            inventory_role: String::new(),
             lot_tracked: false,
             properties: "{}".into(),
         }
@@ -71,6 +73,7 @@ impl Materials {
                     BuiltinColumn::new("sku", "SKU"),
                     BuiltinColumn::new("native_unit", "Native unit"),
                     BuiltinColumn::new("type", "Type"),
+                    BuiltinColumn::new("inventory_role", "Inventory role"),
                     BuiltinColumn::new("lot_tracked", "Lot tracked"),
                     BuiltinColumn::new("state", "State"),
                 ],
@@ -193,6 +196,10 @@ impl Materials {
                     .material_type_id
                     .map(|id| id.to_string())
                     .unwrap_or_default(),
+                inventory_role: material
+                    .inventory_role
+                    .map(|role| role.name().to_owned())
+                    .unwrap_or_default(),
                 lot_tracked: material.lot_tracked,
                 properties: serde_json::to_string_pretty(&material.properties)
                     .map_err(|_| Error::Internal)?,
@@ -221,6 +228,7 @@ impl Materials {
             description: get("description"),
             native_unit_id: get("native_unit_id"),
             material_type_id: get("material_type_id"),
+            inventory_role: get("inventory_role"),
             lot_tracked: get("lot_tracked") == "true",
             properties: get("properties"),
         };
@@ -258,6 +266,7 @@ impl Materials {
                         "currency_code": optional(&form.currency_code),
                         "native_unit_id": unit,
                         "material_type_id": material_type_id,
+                        "inventory_role": optional(&form.inventory_role),
                         "lot_tracked": form.lot_tracked,
                         "properties": properties,
                     }),
@@ -272,6 +281,7 @@ impl Materials {
                     "description": form.description,
                     "status": optional(&form.status),
                     "currency_code": optional(&form.currency_code),
+                    "inventory_role": optional(&form.inventory_role),
                     "lot_tracked": form.lot_tracked,
                     "properties": properties,
                 }),
@@ -348,6 +358,10 @@ impl Materials {
             .filter(|kind| !kind.retired)
             .map(|kind| (kind.name.clone(), kind.id.to_string()))
             .collect();
+        let role_options: Vec<(String, String)> = InventoryRole::ALL
+            .iter()
+            .map(|role| (role.label().to_owned(), role.name().to_owned()))
+            .collect();
         let mut unit = Field::in_form("material", "native_unit_id")
             .kind(InputKind::Select)
             .label("Native unit")
@@ -406,6 +420,15 @@ impl Materials {
             render(unit)?,
             render(kind)?,
             render(
+                Field::in_form("material", "inventory_role")
+                    .kind(InputKind::Select)
+                    .label("Inventory role")
+                    .prompt("Inherit from material type")
+                    .hint("Optional per-material override for the inventory asset account role.")
+                    .options(choices(&role_options))
+                    .value(&self.form.inventory_role),
+            )?,
+            render(
                 Field::in_form("material", "lot_tracked")
                     .kind(InputKind::Switch)
                     .label("Lot tracked")
@@ -452,15 +475,20 @@ impl Materials {
             .materials
             .iter()
             .map(|material| {
-                let kind = self
+                let kind_row = self
                     .types
                     .iter()
-                    .find(|kind| Some(kind.id) == material.material_type_id)
-                    .map_or("—", |kind| kind.name.as_str());
+                    .find(|kind| Some(kind.id) == material.material_type_id);
+                let kind = kind_row.map_or("—", |kind| kind.name.as_str());
+                let role = material
+                    .inventory_role
+                    .or_else(|| kind_row.and_then(|kind| kind.inventory_role))
+                    .map_or("—", InventoryRole::label);
                 let mut row = FlexRow::new(material.item_id.to_string())
                     .cell("sku", Cell::text(&material.sku))
                     .cell("native_unit", Cell::text(&material.native_unit.code))
                     .cell("type", Cell::text(kind))
+                    .cell("inventory_role", Cell::text(role))
                     .cell(
                         "lot_tracked",
                         Cell::text(if material.lot_tracked { "Yes" } else { "No" }),

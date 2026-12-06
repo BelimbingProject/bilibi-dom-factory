@@ -7,6 +7,7 @@
 //! type holds none.
 use crate::{
     access::{readable, writable, writable_for},
+    accounting_events::InventoryRole,
     contributions::ITEM_UPDATE,
     error::{Error, FieldError},
     items::{self, Item, ItemUpdate, NewItem},
@@ -31,23 +32,25 @@ pub struct Material {
     pub sku: String,
     pub native_unit: Unit,
     pub material_type_id: Option<i64>,
+    pub inventory_role: Option<InventoryRole>,
     pub properties: Map<String, Value>,
     pub lot_tracked: bool,
     pub retired: bool,
 }
 
-/// How a new material is typed: one of the company's types, or none, and
-/// its values for that type's definitions. A material without a type holds
-/// no properties.
+/// How a new material is typed: one of the company's types, or none, optional
+/// per-material `inventory_role` override, and its values for that type's
+/// definitions. A material without a type holds no properties.
 #[derive(Clone, Debug, Default)]
 pub struct MaterialTyping {
     pub material_type_id: Option<i64>,
+    pub inventory_role: Option<InventoryRole>,
     pub properties: Map<String, Value>,
     pub lot_tracked: bool,
 }
 
 /// Columns of a material joined with its item (`i`) and native unit (`u`).
-const COLUMNS: &str = "m.id,m.item_id,m.company_id,i.sku,m.material_type_id,m.properties,m.lot_tracked,m.retired_at IS NOT NULL AS retired,u.id AS unit_id,u.code AS unit_code,u.name AS unit_name,u.retired_at IS NOT NULL AS unit_retired";
+const COLUMNS: &str = "m.id,m.item_id,m.company_id,i.sku,m.material_type_id,m.inventory_role,m.properties,m.lot_tracked,m.retired_at IS NOT NULL AS retired,u.id AS unit_id,u.code AS unit_code,u.name AS unit_name,u.retired_at IS NOT NULL AS unit_retired";
 const FROM: &str = "factory_inventory_materials m JOIN commerce_inventory_items i ON i.company_id=m.company_id AND i.id=m.item_id JOIN factory_inventory_units u ON u.company_id=m.company_id AND u.id=m.native_unit_id";
 fn read(row: &Row) -> (i64, Material) {
     let company_id = row.get("company_id");
@@ -55,6 +58,10 @@ fn read(row: &Row) -> (i64, Material) {
         Value::Object(properties) => properties,
         _ => Map::new(),
     };
+    let inventory_role = row
+        .get::<_, Option<String>>("inventory_role")
+        .as_deref()
+        .and_then(InventoryRole::parse);
     (
         row.get("id"),
         Material {
@@ -69,6 +76,7 @@ fn read(row: &Row) -> (i64, Material) {
                 retired: row.get("unit_retired"),
             },
             material_type_id: row.get("material_type_id"),
+            inventory_role,
             properties,
             lot_tracked: row.get("lot_tracked"),
             retired: row.get("retired"),
@@ -79,6 +87,7 @@ fn audited(material: &Material) -> Value {
     json!({
         "company_id": material.company_id, "item_id": material.item_id,
         "native_unit_id": material.native_unit.id, "material_type_id": material.material_type_id,
+        "inventory_role": material.inventory_role.map(InventoryRole::name),
         "properties": material.properties, "lot_tracked": material.lot_tracked,
         "retired": material.retired,
     })
@@ -203,19 +212,22 @@ async fn accept(
     Ok((unit, type_id, properties))
 }
 
+#[allow(clippy::too_many_arguments)]
 async fn insert(
     sql: &tokio_postgres::Transaction<'_>,
     tenant: i64,
     item: &Item,
     unit: Unit,
     type_id: Option<i64>,
+    inventory_role: Option<InventoryRole>,
     properties: Map<String, Value>,
     lot_tracked: bool,
 ) -> Result<(Material, Change), bilibi_database::Error> {
+    let role_str = inventory_role.map(InventoryRole::name);
     let row = sql
         .query_one(
-            "INSERT INTO factory_inventory_materials(tenant_id,company_id,item_id,native_unit_id,material_type_id,properties,lot_tracked) VALUES($1,$2,$3,$4,$5,$6,$7) RETURNING id",
-            &[&tenant, &item.company_id, &item.id, &unit.id, &type_id, &Value::Object(properties.clone()), &lot_tracked],
+            "INSERT INTO factory_inventory_materials(tenant_id,company_id,item_id,native_unit_id,material_type_id,inventory_role,properties,lot_tracked) VALUES($1,$2,$3,$4,$5,$6,$7,$8) RETURNING id",
+            &[&tenant, &item.company_id, &item.id, &unit.id, &type_id, &role_str, &Value::Object(properties.clone()), &lot_tracked],
         )
         .await?;
     let material = Material {
@@ -224,6 +236,7 @@ async fn insert(
         sku: item.sku.clone(),
         native_unit: unit,
         material_type_id: type_id,
+        inventory_role,
         properties,
         lot_tracked,
         retired: false,
@@ -257,13 +270,23 @@ pub(crate) async fn register(
         typing,
     )
     .await?;
+    let inventory_role = typing.inventory_role;
     let lot_tracked = typing.lot_tracked;
     let tenant = scope.tenant();
     Ok(tx
         .mutate(move |sql| {
             Box::pin(async move {
-                let (material, change) =
-                    insert(sql, tenant, &item, unit, type_id, properties, lot_tracked).await?;
+                let (material, change) = insert(
+                    sql,
+                    tenant,
+                    &item,
+                    unit,
+                    type_id,
+                    inventory_role,
+                    properties,
+                    lot_tracked,
+                )
+                .await?;
                 Ok((material, vec![change]))
             })
         })
@@ -284,14 +307,24 @@ pub(crate) async fn create(
     let new = items::validate_new(tx, store, scope, company_id, new).await?;
     let (unit, type_id, properties) =
         accept(tx.sql(), scope, company_id, None, native_unit_id, typing).await?;
+    let inventory_role = typing.inventory_role;
     let lot_tracked = typing.lot_tracked;
     let tenant = scope.tenant();
     Ok(tx
         .mutate(move |sql| {
             Box::pin(async move {
                 let (item, item_change) = items::insert(sql, tenant, company_id, &new).await?;
-                let (material, change) =
-                    insert(sql, tenant, &item, unit, type_id, properties, lot_tracked).await?;
+                let (material, change) = insert(
+                    sql,
+                    tenant,
+                    &item,
+                    unit,
+                    type_id,
+                    inventory_role,
+                    properties,
+                    lot_tracked,
+                )
+                .await?;
                 Ok((material, vec![item_change, change]))
             })
         })
@@ -311,11 +344,12 @@ pub(crate) async fn update(
     properties: &Map<String, Value>,
 ) -> Result<Material, Error> {
     update_with_tracking(
-        tx, store, scope, company_id, item_id, update, properties, None,
+        tx, store, scope, company_id, item_id, update, properties, None, None,
     )
     .await
 }
 
+#[allow(clippy::too_many_arguments)]
 pub(crate) async fn update_with_tracking(
     tx: &mut MutationTransaction<'_>,
     store: &Settings,
@@ -325,6 +359,7 @@ pub(crate) async fn update_with_tracking(
     update: &ItemUpdate,
     properties: &Map<String, Value>,
     lot_tracked: Option<bool>,
+    inventory_role: Option<Option<InventoryRole>>,
 ) -> Result<Material, Error> {
     writable(tx.sql(), scope, company_id).await?;
     writable_for(tx.sql(), scope, company_id, ITEM_UPDATE).await?;
@@ -361,18 +396,21 @@ pub(crate) async fn update_with_tracking(
         }
     }
     let next_lot_tracked = lot_tracked.unwrap_or(before.lot_tracked);
+    let next_inventory_role = inventory_role.unwrap_or(before.inventory_role);
+    let next_role_str = next_inventory_role.map(InventoryRole::name);
     Ok(tx
         .mutate(move |sql| {
             Box::pin(async move {
                 let (_, item_change) = items::write_update(sql, &item_before, &item).await?;
                 sql.execute(
-                    "UPDATE factory_inventory_materials SET properties=$2,lot_tracked=$3,updated_at=now() WHERE id=$1",
-                    &[&id, &Value::Object(properties.clone()), &next_lot_tracked],
+                    "UPDATE factory_inventory_materials SET properties=$2,lot_tracked=$3,inventory_role=$4,updated_at=now() WHERE id=$1",
+                    &[&id, &Value::Object(properties.clone()), &next_lot_tracked, &next_role_str],
                 )
                 .await?;
                 let material = Material {
                     properties,
                     lot_tracked: next_lot_tracked,
+                    inventory_role: next_inventory_role,
                     ..before.clone()
                 };
                 let change = Change {
@@ -382,6 +420,44 @@ pub(crate) async fn update_with_tracking(
                     new: audited(&material),
                 };
                 Ok((material, vec![item_change, change]))
+            })
+        })
+        .await?)
+}
+
+/// Sets or clears a material's per-material inventory account role override.
+pub(crate) async fn set_inventory_role(
+    tx: &mut MutationTransaction<'_>,
+    scope: &Scope,
+    company_id: i64,
+    item_id: i64,
+    inventory_role: Option<InventoryRole>,
+) -> Result<Material, Error> {
+    writable(tx.sql(), scope, company_id).await?;
+    let (id, before) = fetch(tx.sql(), scope, company_id, item_id, "FOR UPDATE").await?;
+    if before.retired {
+        return Err(Error::MaterialRetired);
+    }
+    let role_str = inventory_role.map(InventoryRole::name);
+    Ok(tx
+        .mutate(move |sql| {
+            Box::pin(async move {
+                sql.execute(
+                    "UPDATE factory_inventory_materials SET inventory_role=$2,updated_at=now() WHERE id=$1",
+                    &[&id, &role_str],
+                )
+                .await?;
+                let material = Material {
+                    inventory_role,
+                    ..before.clone()
+                };
+                let change = Change {
+                    kind: "factory_inventory_materials".into(),
+                    id,
+                    old: audited(&before),
+                    new: audited(&material),
+                };
+                Ok((material, vec![change]))
             })
         })
         .await?)

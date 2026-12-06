@@ -113,7 +113,7 @@ pub(crate) async fn propagate_open_wacd(
     sql: &tokio_postgres::Transaction<'_>,
     ctx: &RevaluationScope<'_>,
     changes: &mut Vec<Change>,
-) -> Result<(), bilibi_database::Error> {
+) -> Result<Vec<i64>, bilibi_database::Error> {
     let planned = plan_open_wacd(
         sql,
         (ctx.tenant, ctx.company),
@@ -256,7 +256,8 @@ pub(crate) async fn append_open_revaluations(
     reason: Option<&str>,
     planned: &[ReplayAdjustment],
     changes: &mut Vec<Change>,
-) -> Result<(), bilibi_database::Error> {
+) -> Result<Vec<i64>, bilibi_database::Error> {
+    let mut inserted_ids = Vec::with_capacity(planned.len());
     for row in planned {
         let a = &row.adjustment;
         let saved = sql
@@ -279,12 +280,14 @@ pub(crate) async fn append_open_revaluations(
                 ],
             )
             .await?;
+        let id: i64 = saved.get("id");
+        inserted_ids.push(id);
         changes.push(Change {
             kind: "factory_inventory_cost_entries".into(),
-            id: saved.get("id"),
+            id,
             old: json!({}),
             new: saved.get("saved"),
         });
     }
-    Ok(())
+    Ok(inserted_ids)
 }
