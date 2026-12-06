@@ -414,28 +414,29 @@ async fn main() -> Result<(), BoxError> {
     let mut prod_ctx = BTreeMap::new();
     prod_ctx.insert("work_centre".into(), "WC-MIX-01".into());
     prod_ctx.insert("order_or_batch".into(), "BATCH-2025-01".into());
-    inv.record_production_consumption(
-        db,
-        &manager,
-        company,
-        &PostingRequest {
-            request_id: "ae-prod-cons-1".into(),
-            evidence: "Issue to mixing batch".into(),
-            effective_at: Some(utc(2025, 1, 8, 10)),
-            context: prod_ctx.clone(),
-            lines: vec![StockLine {
-                item_id: mat_raw.item_id,
-                location_id: Some(loc_rm.id),
-                quantity: dec("30"),
-                observation: Observation::Measured,
-                identity_id: Some(lot_rm_id),
-                ..StockLine::default()
-            }],
-            ..PostingRequest::default()
-        },
-        &AUTHORITY,
-    )
-    .await?;
+    let prod_cons1 = inv
+        .record_production_consumption(
+            db,
+            &manager,
+            company,
+            &PostingRequest {
+                request_id: "ae-prod-cons-1".into(),
+                evidence: "Issue to mixing batch".into(),
+                effective_at: Some(utc(2025, 1, 8, 10)),
+                context: prod_ctx.clone(),
+                lines: vec![StockLine {
+                    item_id: mat_raw.item_id,
+                    location_id: Some(loc_rm.id),
+                    quantity: dec("30"),
+                    observation: Observation::Measured,
+                    identity_id: Some(lot_rm_id),
+                    ..StockLine::default()
+                }],
+                ..PostingRequest::default()
+            },
+            &AUTHORITY,
+        )
+        .await?;
 
     // 7. Production transform (RM -> WIP) -> 2 cost_posted events (transform_input & transform_output).
     inv.record_transform(
@@ -665,6 +666,58 @@ async fn main() -> Result<(), BoxError> {
     )
     .await?;
 
+    // 14b. Non-counted production correction without repeating `work_centre` -> cost_reversed
+    // (raw_material / work_in_progress, cost_center inherits root WC-MIX-01).
+    inv.record_production_correction(
+        db,
+        &manager,
+        company,
+        &PostingRequest {
+            request_id: "ae-prod-corr-1".into(),
+            evidence: "Return excess mixing input".into(),
+            effective_at: Some(utc(2025, 2, 1, 10)),
+            corrects_transaction_id: Some(prod_cons1.id),
+            reason: Some("Over-issued to mixing batch".into()),
+            lines: vec![StockLine {
+                item_id: mat_raw.item_id,
+                location_id: Some(loc_rm.id),
+                quantity: dec("5"),
+                observation: Observation::Declared,
+                identity_id: Some(lot_rm_id),
+                unit_cost: Some(dec("10.00")),
+                ..StockLine::default()
+            }],
+            ..PostingRequest::default()
+        },
+        &AUTHORITY,
+    )
+    .await?;
+
+    // 14c. Valued correction of an initially unpriced receipt (whose original posting entry had
+    // extended_cost = 0) -> cost_reversed with reverses_movement_id = null.
+    inv.record_correction(
+        db,
+        &manager,
+        company,
+        &PostingRequest {
+            request_id: "ae-rcpt-zero-rev-1".into(),
+            evidence: "Return part of initially unpriced GRN-1002".into(),
+            effective_at: Some(utc(2025, 2, 2, 10)),
+            corrects_transaction_id: Some(rcpt_zero.id),
+            reason: Some("Short-shipped quantity discovered later".into()),
+            lines: vec![StockLine {
+                item_id: mat_raw.item_id,
+                location_id: Some(loc_rm.id),
+                quantity: dec("-3"),
+                observation: Observation::Declared,
+                unit_cost: Some(dec("12.00")),
+                ..StockLine::default()
+            }],
+            ..PostingRequest::default()
+        },
+    )
+    .await?;
+
     // 15. Verify all emitted events and 1:1 reconciliation with factory_inventory_cost_entries.
     let events = fetch_events(db, tenant).await?;
     let client = db.get().await?;
@@ -729,9 +782,20 @@ async fn main() -> Result<(), BoxError> {
     assert!(seen_events.get(COST_POSTED_EVENT).copied().unwrap_or(0) > 0);
     assert_eq!(
         seen_events.get(COST_REVERSED_EVENT).copied().unwrap_or(0),
-        2,
-        "expected 2 cost_reversed events (count_adjustment + receipt reversal)"
+        4,
+        "expected 4 cost_reversed events (count_adjustment + receipt reversal + production correction + unpriced receipt reversal)"
     );
+
+    let emitted_ids: std::collections::HashSet<&str> =
+        events.iter().map(|e| e.event_key.as_str()).collect();
+    for ev in &events {
+        if let Some(rev_id) = ev.payload["reverses_movement_id"].as_str() {
+            assert!(
+                emitted_ids.contains(rev_id),
+                "reverses_movement_id {rev_id} must correspond to an emitted event"
+            );
+        }
+    }
 
     // Check specific accounting role & cost center assertions.
     let find_kind = |mk: &str| {
@@ -739,6 +803,12 @@ async fn main() -> Result<(), BoxError> {
             .iter()
             .find(|e| e.payload["movement_kind"].as_str() == Some(mk))
             .expect("movement kind present")
+    };
+    let find_request = |req_id: &str| {
+        events
+            .iter()
+            .find(|e| e.payload["source_reference"]["request_id"].as_str() == Some(req_id))
+            .expect("request event present")
     };
     let ev_rcpt = find_kind("receipt");
     assert_eq!(ev_rcpt.payload["account_role"], "raw_material");
@@ -780,6 +850,33 @@ async fn main() -> Result<(), BoxError> {
     );
     assert_eq!(ev_rev.payload["reverses_transaction_id"], rcpt1.id);
     assert!(ev_rev.payload["reverses_movement_id"].as_str().is_some());
+
+    let ev_prod_corr = find_request("ae-prod-corr-1");
+    assert_eq!(ev_prod_corr.name, COST_REVERSED_EVENT);
+    assert_eq!(ev_prod_corr.payload["movement_kind"], "correction");
+    assert_eq!(ev_prod_corr.payload["account_role"], "raw_material");
+    assert_eq!(ev_prod_corr.payload["counterpart_role"], "work_in_progress");
+    assert_eq!(ev_prod_corr.payload["cost_center"], "WC-MIX-01");
+    assert_eq!(
+        ev_prod_corr.payload["reverses_transaction_id"],
+        prod_cons1.id
+    );
+    assert!(ev_prod_corr.payload["reverses_movement_id"]
+        .as_str()
+        .is_some());
+
+    let ev_rcpt_zero_rev = find_request("ae-rcpt-zero-rev-1");
+    assert_eq!(ev_rcpt_zero_rev.name, COST_REVERSED_EVENT);
+    assert_eq!(ev_rcpt_zero_rev.payload["movement_kind"], "correction");
+    assert_eq!(
+        ev_rcpt_zero_rev.payload["counterpart_role"],
+        "goods_received_not_invoiced"
+    );
+    assert_eq!(
+        ev_rcpt_zero_rev.payload["reverses_transaction_id"],
+        rcpt_zero.id
+    );
+    assert!(ev_rcpt_zero_rev.payload["reverses_movement_id"].is_null());
 
     let ev_pa = find_kind("period_adjustment");
     assert_eq!(ev_pa.name, COST_POSTED_EVENT);

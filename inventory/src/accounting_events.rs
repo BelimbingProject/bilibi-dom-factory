@@ -273,9 +273,18 @@ impl CostEventRow {
     }
 
     fn cost_center(&self) -> Option<&str> {
-        if self.is_production() {
+        let is_counted_correction =
+            self.tx_kind == "correction" && self.observation.as_deref() == Some("counted");
+        if is_counted_correction {
             self.work_centre_ref
                 .as_deref()
+                .or(self.location_cost_center.as_deref())
+        } else if self.is_production()
+            || (self.tx_kind == "correction" && self.root_is_production())
+        {
+            self.work_centre_ref
+                .as_deref()
+                .or(self.root_work_centre_ref.as_deref())
                 .or(self.location_cost_center.as_deref())
         } else {
             self.location_cost_center.as_deref()
@@ -470,10 +479,12 @@ pub(crate) async fn emit_for_cost_entries(
                  JOIN factory_inventory_transaction_entries oe
                    ON oe.company_id = oc.company_id AND oe.id = oc.transaction_entry_id
                  WHERE t.corrects_transaction_id IS NOT NULL
+                   AND c.entry_kind = 'posting'
                    AND oc.tenant_id = c.tenant_id
                    AND oc.company_id = c.company_id
                    AND oc.transaction_id = t.corrects_transaction_id
                    AND oc.entry_kind = 'posting'
+                   AND oc.extended_cost <> 0
                    AND oc.material_id = c.material_id
                    AND oc.location_id = c.location_id
                    AND oe.identity_id IS NOT DISTINCT FROM e.identity_id

@@ -391,7 +391,7 @@ Every `factory/inventory.cost_posted` v1 and `factory/inventory.cost_reversed` v
 | `closing_run_number` | integer or null | Closing run number (`1` for initial close, `2+` for recalculation) |
 | `account_role` | string | Inventory asset role: `raw_material`, `work_in_progress`, or `finished_goods` |
 | `counterpart_role` | string | Offsetting account role: `goods_received_not_invoiced`, `work_in_progress`, `cost_of_goods_sold`, `variance`, or `inventory_transfer` |
-| `cost_center` | string or null | `work_centre_ref` for production movements when present (falling back to the location's `cost_center`), or the location's `cost_center` for non-production movements |
+| `cost_center` | string or null | For production movements and non-counted corrections of production movements: `work_centre_ref`, then the root transaction's `work_centre_ref`, then the location's `cost_center`; for counted corrections: `work_centre_ref` when present, then the location's `cost_center`; otherwise the location's `cost_center` |
 | `source_reference` | object | `{ request_id, evidence, reason, posting_authority, shipment_ref, order_or_batch_ref, operation_execution_ref }` |
 | `analytical_dimensions` | object | `{ location_id, location_code, location_cost_center, work_centre_ref, order_or_batch_ref, operation_execution_ref, shipment_ref, destination_ref, output_role }` |
 
@@ -400,7 +400,7 @@ Every `factory/inventory.cost_posted` v1 and `factory/inventory.cost_reversed` v
 | Field | Type | Meaning |
 | --- | --- | --- |
 | `reverses_transaction_id` | integer | `corrects_transaction_id` of the reversed/corrected transaction |
-| `reverses_movement_id` | string or null | `cost_entry:<id>` of the original `posting` cost entry when a unique matching `(material_id, location_id, identity_id)` entry exists on `reverses_transaction_id` |
+| `reverses_movement_id` | string or null | `cost_entry:<id>` of the original non-zero `posting` cost entry when a unique matching `(material_id, location_id, identity_id)` entry exists on `reverses_transaction_id` |
 | `reversal_reason` | string | Recorded correction/reversal reason |
 
 ### Account role resolution and sign convention
