@@ -1,7 +1,7 @@
 //! `/factory/material-types` (Bilimbi `Web.MaterialTypesLive`): the company's
 //! material types and their property definitions, edited as JSON.
 use super::*;
-use crate::{MaterialType, PropertyDefinition};
+use crate::MaterialType;
 use bilibi_ui::{BuiltinColumn, Cell, Field, InputKind};
 use serde_json::json;
 
@@ -155,9 +155,9 @@ impl MaterialTypes {
                 .cloned()
                 .unwrap_or_default(),
         };
-        let definitions =
-            serde_json::from_str::<Vec<PropertyDefinition>>(&form.property_definitions);
-        let Ok(definitions) = definitions else {
+        let Ok(definitions @ Value::Array(_)) =
+            serde_json::from_str::<Value>(&form.property_definitions)
+        else {
             self.form = form;
             self.notice.say("Invalid property definitions");
             return Ok(());

@@ -406,6 +406,10 @@ impl WriteHandler for ValuationWrite {
         "factory/inventory"
     }
 
+    fn audit_as_operation(&self) -> bool {
+        true
+    }
+
     fn preview<'a>(
         &'a self,
         _client: &'a dyn OperationClient,

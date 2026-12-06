@@ -476,6 +476,9 @@ impl WriteHandler for Write {
     fn owner(&self) -> &'static str {
         "factory/production_execution"
     }
+    fn audit_as_operation(&self) -> bool {
+        true
+    }
     fn preview<'a>(
         &'a self,
         _client: &'a dyn OperationClient,

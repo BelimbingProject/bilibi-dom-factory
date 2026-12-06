@@ -19,7 +19,7 @@ and a company ID; the company must be live and inside the scope's tenant.
 
 | Operation | Needs | Notes |
 | --- | --- | --- |
-| `item_settings`, `item_setting_overrides` | `factory.inventory.configuration.view` | effective settings (company, then tenant), and the company's own overrides |
+| `item_settings`, `item_setting_overrides`, `item_settings_and_overrides` | `factory.inventory.configuration.view` | effective settings (company, then tenant), the company's own overrides, and both derived together from one resolved value per setting |
 | `configure_item_settings` | `…configuration.manage` | statuses and default currency as one write; `None` removes an override |
 | `list_units`, `get_unit` | `…configuration.view` | ordered by code; limit 100 by default, 500 at most |
 | `create_unit`, `rename_unit`, `retire_unit` | `…configuration.manage` | a code is unique per company and stable; a retired unit takes no rename or second retirement |
@@ -113,7 +113,7 @@ registered `PostingAuthority`, which an agent cannot hold. Production context
 keys are not in the schema, and correcting a production transaction is refused
 as `Unregistered posting authority`.
 
-The Inventory pages and AI Connect share the catalog writes for units, material types, materials, conversions and item settings. Find the inputs and record lookups in the registered `factory.inventory.catalog` guide and operation schemas ([`src/catalog_agent.rs`](src/catalog_agent.rs)). The catalog uses the same Inventory view and manage grants as the ledger operations above. Material creation and updates also require the corresponding item grant. Full write results require Inventory view access.
+The Inventory pages and AI Connect share the catalog writes for units, material types, materials, conversions and item settings. Find the inputs and record lookups (including `material_type.get` for property definitions and `material.get` for recorded property values) in the registered `factory.inventory.catalog` guide and operation schemas ([`src/catalog_agent.rs`](src/catalog_agent.rs)). The catalog uses the same Inventory view and manage grants as the ledger operations above. Material creation and updates also require the corresponding item grant. Full write results require Inventory view access.
 
 See the [page parity walkthrough](../fixtures/walkthrough/README.md#page-parity) for the shared writes.
 
