@@ -788,6 +788,28 @@ async fn main() -> Result<(), Error> {
         "restored own clock out succeeds",
         own_out.html.contains("Clocked out."),
     )?;
+    let entry_no_worker = event(
+        db,
+        &mut floor,
+        &manager,
+        form(
+            "save_labour_entry",
+            "entry",
+            &[
+                ("request_id", json!("xp4-entry-no-worker")),
+                ("worker_user_id", json!("")),
+                ("role_id", json!(id(&role).to_string())),
+                ("started_at", json!("2026-01-07T06:00")),
+                ("stopped_at", json!("2026-01-07T07:00")),
+            ],
+        ),
+    )
+    .await?;
+    verify(
+        "finished entry without worker refuses empty selection even with labour.record",
+        entry_no_worker.html.contains("Choose a worker.")
+            && !entry_no_worker.html.contains("Labour recorded."),
+    )?;
 
     // Items 4, 8, 9: shared agent contracts for self labour, decimal measurement wire types, and write redaction.
     let plans = app.services.get::<Plans>("base/agent_api.plans")?;

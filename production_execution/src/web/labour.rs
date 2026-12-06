@@ -320,14 +320,11 @@ impl Floor {
                     self.error = Some("Enter a start and stop time.".into());
                     return Ok(true);
                 };
-                let picked = bilibi_ui::params::positive_id(Some(s::get(d, "worker_user_id")));
-                let worker = match picked {
-                    Some(id) => id,
-                    None if s::can(db, scope, caps::LABOUR_RECORD).await? => scope.user(),
-                    None => {
-                        self.error = Some("Choose a worker.".into());
-                        return Ok(true);
-                    }
+                let Some(worker) =
+                    bilibi_ui::params::positive_id(Some(s::get(d, "worker_user_id")))
+                else {
+                    self.error = Some("Choose a worker.".into());
+                    return Ok(true);
                 };
                 let contract = labour_contract(
                     scope,
