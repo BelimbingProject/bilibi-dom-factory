@@ -304,7 +304,7 @@ pub(super) async fn lookup_shipment_row(
             &format!(
                 "SELECT {COLUMNS} FROM {TABLE} \
                  WHERE tenant_id=$1 AND company_id=$2 AND shipment_line_id=$3 AND kind='shipment' \
-                 LIMIT 1"
+                 LIMIT 1 FOR UPDATE"
             ),
             &[&tenant, &company_id, &shipment_line_id],
         )

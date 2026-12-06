@@ -106,11 +106,11 @@ pub(crate) async fn material_wacd_unit_cost(
         &timezone,
     )
     .await?;
-    Ok(uc_str
+    uc_str
         .trim()
         .parse::<Decimal>()
         .map(|d| d.normalize())
-        .unwrap_or(Decimal::ZERO))
+        .map_err(|_| bilibi_database::Error::Internal.into())
 }
 
 /// Effective-date WACD pool `(qty, val, unit_cost)` of `material_id` in

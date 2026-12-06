@@ -32,7 +32,7 @@ CREATE TABLE factory_inventory_warehouse_transfers (
  description varchar(500),
  unit_code varchar(32),
  lot_code varchar(255),
- quantity numeric(20,4),
+ quantity numeric(24,12),
  resolved_item_id bigint,
  resolved_from_location_id bigint,
  resolved_to_location_id bigint,

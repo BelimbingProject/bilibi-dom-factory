@@ -1427,6 +1427,216 @@ async fn main() -> Result<(), Error> {
         acked["record"]["status"] == "acknowledged",
     )?;
 
+    // 6e. Held close when shipment is absent -> becomes retryable once shipment is applied.
+    let transit_before_held_close = inventory
+        .get_stock_position(db, &manager, 1, mat_bulk.item_id, loc_transit)
+        .await?;
+    let key_held_close = "close:1008:part:1";
+    publish_event(
+        boundary,
+        db,
+        events,
+        &manager,
+        "supply_chain/warehouse.order_closed",
+        "transfer_order:1008",
+        key_held_close,
+        &close_payload(
+            1008,
+            1008,
+            1,
+            1,
+            "Lost before arrival",
+            "WH-MAIN",
+            "WH-TRANSIT",
+            "WH-DEST",
+            Some(json!({
+                "shipment_id": 306,
+                "shipment_number": 1,
+                "shipment_line_id": 3061,
+                "transfer_order_line_id": 100801,
+                "order_line_number": 1,
+                "item_ref": "MAT-BULK",
+                "description": "Transfer item MAT-BULK",
+                "unit": "KG",
+                "lot_code": null,
+                "variance_quantity": "5",
+            })),
+        ),
+    )
+    .await?;
+    let held_close = wait_settled(db, inventory, &manager, key_held_close).await?;
+    check(
+        "close without shipment lands in original_shipment_missing exception",
+        held_close.status == WarehouseTransferStatus::Exception
+            && held_close.exception_code.as_deref() == Some("original_shipment_missing"),
+    )?;
+    let transit_during_held_close = inventory
+        .get_stock_position(db, &manager, 1, mat_bulk.item_id, loc_transit)
+        .await?;
+    check(
+        "held close does not consume unrelated in-transit stock",
+        inventory
+            .same_quantity(
+                db,
+                &manager,
+                1,
+                &transit_during_held_close.quantity,
+                &transit_before_held_close.quantity,
+            )
+            .await?,
+    )?;
+    let cursor_held_close = cost_events_since(db, 1, 0)
+        .await?
+        .last()
+        .map(|e| e.0)
+        .unwrap_or(0);
+    let key_late_ship = "shipment:306:line:1";
+    publish_event(
+        boundary,
+        db,
+        events,
+        &manager,
+        "supply_chain/warehouse.shipment_shipped",
+        "transfer_order:1008",
+        key_late_ship,
+        &ship_payload(
+            1008,
+            1008,
+            306,
+            1,
+            3061,
+            1,
+            "WH-MAIN",
+            "WH-TRANSIT",
+            "WH-DEST",
+            "MAT-BULK",
+            "KG",
+            None,
+            "5",
+        ),
+    )
+    .await?;
+    let late_ship = wait_settled(db, inventory, &manager, key_late_ship).await?;
+    check(
+        "late shipment posts into transit",
+        late_ship.status == WarehouseTransferStatus::Posted,
+    )?;
+    let retried_close = review_and_commit(
+        plans,
+        db,
+        &manager_actor,
+        "factory.inventory.warehouse_transfer.retry",
+        json!({
+            "company_id": 1,
+            "warehouse_transfer_id": held_close.id,
+        }),
+    )
+    .await?;
+    check(
+        "held close posts on retry after shipment arrives",
+        retried_close["record"]["status"] == "posted",
+    )?;
+    let ev_retried_close = cost_events_since(db, 1, cursor_held_close).await?;
+    check(
+        "retried close emits cost_reversed variance event",
+        ev_retried_close.iter().any(|(_, name, _, p)| {
+            name == COST_REVERSED_EVENT
+                && p["movement_kind"] == "count_adjustment"
+                && p["counterpart_role"] == "variance"
+                && p["reversal_reason"] == "Lost before arrival"
+        }),
+    )?;
+
+    // 6f. Close referencing a manually acknowledged shipment uses consumption fallback.
+    let cursor_ack_close = ev_retried_close
+        .last()
+        .map(|e| e.0)
+        .unwrap_or(cursor_held_close);
+    let key_ack_close = "close:1006:part:1";
+    publish_event(
+        boundary,
+        db,
+        events,
+        &manager,
+        "supply_chain/warehouse.order_closed",
+        "transfer_order:1006",
+        key_ack_close,
+        &close_payload(
+            1006,
+            1006,
+            1,
+            1,
+            "Write off acknowledged shipment variance",
+            "WH-MAIN",
+            "WH-TRANSIT",
+            "WH-DEST",
+            Some(json!({
+                "shipment_id": 304,
+                "shipment_number": 1,
+                "shipment_line_id": 3041,
+                "transfer_order_line_id": 100601,
+                "order_line_number": 1,
+                "item_ref": "MAT-BULK",
+                "description": "Transfer item MAT-BULK",
+                "unit": "KG",
+                "lot_code": null,
+                "variance_quantity": "2",
+            })),
+        ),
+    )
+    .await?;
+    let ack_close = wait_settled(db, inventory, &manager, key_ack_close).await?;
+    check(
+        "close for manually acknowledged shipment posts consumption fallback",
+        ack_close.status == WarehouseTransferStatus::Posted,
+    )?;
+    let ev_ack_close = cost_events_since(db, 1, cursor_ack_close).await?;
+    check(
+        "acknowledged-shipment close emits variance cost_posted event",
+        ev_ack_close.len() == 1
+            && ev_ack_close[0].1 == COST_POSTED_EVENT
+            && ev_ack_close[0].3["counterpart_role"] == "variance",
+    )?;
+
+    // 6g. High-precision decimal quantity (> 4 fractional digits) is preserved without rounding.
+    let key_precision = "shipment:307:line:1";
+    publish_event(
+        boundary,
+        db,
+        events,
+        &manager,
+        "supply_chain/warehouse.shipment_shipped",
+        "transfer_order:1009",
+        key_precision,
+        &ship_payload(
+            1009,
+            1009,
+            307,
+            1,
+            3071,
+            1,
+            "WH-MAIN",
+            "WH-TRANSIT",
+            "WH-DEST",
+            "MAT-BULK",
+            "KG",
+            None,
+            "1.12345",
+        ),
+    )
+    .await?;
+    let prec_ship = wait_settled(db, inventory, &manager, key_precision).await?;
+    let transit_after_prec = inventory
+        .get_stock_position(db, &manager, 1, mat_bulk.item_id, loc_transit)
+        .await?;
+    check(
+        "5-decimal transfer quantity preserved without rounding",
+        prec_ship.status == WarehouseTransferStatus::Posted
+            && inventory
+                .same_quantity(db, &manager, 1, &transit_after_prec.quantity, "99.12345")
+                .await?,
+    )?;
+
     let key_ui = "shipment:305:line:1";
     publish_event(
         boundary,

@@ -445,7 +445,10 @@ fn positive_decimal(value: Option<&Value>, field: &'static str) -> Result<Decima
     let quantity = Decimal::from_str(&text)
         .map(|d| d.normalize())
         .map_err(|_| invalid(field, "must be a positive decimal"))?;
-    if quantity <= Decimal::ZERO || quantity.scale() > 12 {
+    if quantity <= Decimal::ZERO
+        || quantity.scale() > 12
+        || quantity >= Decimal::from(1_000_000_000_000_i64)
+    {
         return Err(invalid(field, "must be a positive decimal"));
     }
     Ok(quantity)

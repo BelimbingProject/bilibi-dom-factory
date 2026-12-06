@@ -373,27 +373,40 @@ async fn execute_close(
         .shipment_line_id
         .ok_or_else(|| Blocker::Fatal(invalid("shipment_line_id", "can't be blank")))?;
 
-    let orig_shipment =
-        lookup::lookup_shipment_row(tx, tenant, company_id, shipment_line_id).await?;
-    if let Some(ref orig) = orig_shipment {
-        match orig.status {
-            WarehouseTransferStatus::Pending => {
-                return Err(Blocker::Retry("waiting_for_shipment"));
-            }
-            WarehouseTransferStatus::Exception => {
-                return Err(Blocker::Exception {
-                    code: "shipment_not_posted",
-                    field: "warehouse_transfer",
-                    message: format!(
-                        "Shipment #{} line {} is still an exception and has not moved stock into transit.",
-                        orig.shipment_number.unwrap_or(0),
-                        orig.line_number
-                    ),
-                });
-            }
-            WarehouseTransferStatus::Posted | WarehouseTransferStatus::Acknowledged => {}
+    let Some(orig_shipment) =
+        lookup::lookup_shipment_row(tx, tenant, company_id, shipment_line_id).await?
+    else {
+        return Err(Blocker::Exception {
+            code: "original_shipment_missing",
+            field: "warehouse_transfer",
+            message: format!(
+                "Original shipment #{} (shipment line #{shipment_line_id}) was not found in Inventory.",
+                row.shipment_number.unwrap_or(0)
+            ),
+        });
+    };
+    let shipment_tx_id = match orig_shipment.status {
+        WarehouseTransferStatus::Pending => {
+            return Err(Blocker::Retry("waiting_for_shipment"));
         }
-    }
+        WarehouseTransferStatus::Exception => {
+            return Err(Blocker::Exception {
+                code: "shipment_not_posted",
+                field: "warehouse_transfer",
+                message: format!(
+                    "Shipment #{} line {} is still an exception and has not moved stock into transit.",
+                    orig_shipment.shipment_number.unwrap_or(0),
+                    orig_shipment.line_number
+                ),
+            });
+        }
+        WarehouseTransferStatus::Posted => Some(
+            orig_shipment
+                .transaction_id
+                .ok_or_else(|| Blocker::Fatal(Error::TransactionNotFound))?,
+        ),
+        WarehouseTransferStatus::Acknowledged => None,
+    };
 
     let (item_id, sku, material_id, material) =
         lookup::resolve_material(tx, scope, row, resolution).await?;
@@ -433,7 +446,7 @@ async fn execute_close(
         .unwrap_or("Transit variance")
         .to_owned();
 
-    let posted = if let Some(shipment_tx_id) = orig_shipment.and_then(|s| s.transaction_id) {
+    let posted = if let Some(shipment_tx_id) = shipment_tx_id {
         let wacd_unit_cost = posting_cost::material_wacd_unit_cost(
             tx.sql(),
             &inventory.settings,
@@ -481,8 +494,8 @@ async fn execute_close(
         )
         .await
     } else {
-        // When the shipment event was acknowledged manually (or absent), write off
-        // via ordinary consumption without `shipment` context so accounting keeps
+        // When the shipment event was acknowledged manually, write off via
+        // ordinary consumption without `shipment` context so accounting keeps
         // counterpart_role = `variance`.
         let mut context = BTreeMap::new();
         context.insert("destination".into(), in_transit_code.clone());
