@@ -7,9 +7,11 @@ locations and item settings (X0) and the item catalog: the item master,
 material types with property definitions, materials with a fixed native unit
 and immutable conversion versions (XI1), the Material Transaction ledger
 (XI2), lot and unit genealogy with transforms, balances and the
-production posting authority (XI3), and Weighted Average Date (WACD)
-inventory valuation with append-only monthly period closings. The pages are
-XI4, Stock and Lots, and Valuation and Period Closings (below).
+production posting authority (XI3), Weighted Average Date (WACD)
+inventory valuation with append-only monthly period closings, and durable
+versioned accounting events (`factory/inventory.cost_posted`,
+`factory/inventory.cost_reversed`). The pages are XI4, Stock and Lots, and
+Valuation and Period Closings (below).
 
 ## Owner contract
 
@@ -24,12 +26,12 @@ and a company ID; the company must be live and inside the scope's tenant.
 | `list_units`, `get_unit` | `…configuration.view` | ordered by code; limit 100 by default, 500 at most |
 | `create_unit`, `rename_unit`, `retire_unit` | `…configuration.manage` | a code is unique per company and stable; a retired unit takes no rename or second retirement |
 | `list_locations`, `get_location` | `…configuration.view` | ordered by code |
-| `create_location` | `…configuration.manage` | the code is trimmed and upper-cased |
+| `create_location` | `…configuration.manage` | the code is trimmed and upper-cased; optional default `cost_center` (trimmed, 1–64 characters) |
 | `list_items` | `commerce.inventory.item.list` | ordered by SKU, optionally of one status |
 | `get_item`, `get_item_by_sku` | `commerce.inventory.item.view` | a SKU is looked up trimmed and upper-cased |
 | `create_item` | `commerce.inventory.item.create` | Belimbing's create rules and the company's item settings (below) |
 | `list_material_types`, `get_material_type` | `…configuration.view` | ordered by code |
-| `create_material_type`, `update_material_type`, `retire_material_type` | `…configuration.manage` | code upper-cased and unique per company; definitions fixed once a material uses the type |
+| `create_material_type`, `update_material_type`, `retire_material_type` | `…configuration.manage` | code upper-cased and unique per company; optional default `inventory_role`; definitions fixed once a material uses the type |
 | `list_materials`, `get_material` | `…configuration.view` | by item; listed by SKU |
 | `register_material` | `…configuration.manage` | an existing item, once, in an active native unit, with an optional active type and its values |
 | `create_material` | `…configuration.manage` and `commerce.inventory.item.create` | the item and its material in one write |
@@ -136,7 +138,7 @@ See the [page parity walkthrough](../fixtures/walkthrough/README.md#page-parity)
   (`string`, `integer`, `decimal`, `boolean`), and a unit label (at most 32)
   only on a numeric type; anything else is "Invalid property definitions".
   Definitions may change until a material uses the type ("Material type in
-  use"); the code and name may change later too. Which types exist is the
+  use"); the code, name and default `inventory_role` may change later too. Which types exist is the
   company's configuration.
 - **Material identity.** An item becomes a material once ("Item has already
   been taken"), in a native unit that never changes. A material may take an
@@ -351,7 +353,7 @@ Factory Inventory publishes durable, versioned Base domain events (`base/events`
 
 | Event name | Version | When recorded |
 | --- | --- | --- |
-| `factory/inventory.cost_posted` | `1` | Non-zero `posting` entries for `receipt`, `transfer`, `consumption`, `output` and `transform`, plus all `cost_basis`, `revaluation` and `period_adjustment` entries |
+| `factory/inventory.cost_posted` | `1` | Non-zero `posting` entries for `receipt`, `transfer`, `consumption`, `output` and `transform`, plus non-zero `cost_basis`, `revaluation` and `period_adjustment` entries |
 | `factory/inventory.cost_reversed` | `1` | Non-zero `posting` entries for `correction` transactions (`corrects_transaction_id IS NOT NULL`), including purchase receipt reversals, count adjustments and production corrections |
 
 - **Idempotency key (`Event::key` and payload `movement_id`).** `cost_entry:<cost_entry_id>`, unique 1:1 with `factory_inventory_cost_entries.id`. Subscribers can deduplicate directly on `Event::key` or `movement_id`.
@@ -467,13 +469,13 @@ Every route under `factory/inventory.pages` requires `factory.inventory.configur
 | Route | Operation | What it does |
 | --- | --- | --- |
 | `/factory/units` | `units` | list; New unit, Edit (name only; the code is fixed), Retire |
-| `/factory/material-types` | `material_types` | list; New type, Edit, Retire; property definitions are edited as JSON |
-| `/factory/materials` | `materials` | list; New material (item, native unit, type, lot-tracked toggle, JSON values), Edit, Retire |
+| `/factory/material-types` | `material_types` | list; New type, Edit, Retire; optional default `Inventory role` and JSON property definitions |
+| `/factory/materials` | `materials` | list; New material (item, native unit, type, optional `Inventory role` override, lot-tracked toggle, JSON values), Edit, Retire |
 | `/factory/conversions` | `conversions` | materials table, then the picked material's versions table and the Publish conversion form |
 | `/factory/item-settings` | `item_settings` | the company's own statuses and default currency, beside the effective values |
 | `/factory/valuation` | `valuation` | WACD stock valuation balances (with cut-off date and location breakdown), append-only cost ledger tab, and Settle cost basis modal calling `factory.inventory.cost_basis.record` via `PageContracts` |
 | `/factory/closings` | `closings` | live monthly WACD closing and recalculation preview, Close period / Post recalculation modal calling `factory.inventory.closing.record` via `PageContracts`, and immutable closing-run inspection |
-| `/factory/stock` | `stock` | movement list (`Movements` tab) with search, kind filter and pages of 25, 50 or 100, plus the `Receiving exceptions` tab for Supply Chain purchase receipts, default receiving location configuration, retry, manual resolution and dismissal. Receive stock, Transfer stock, Issue stock and Record a count call `receipt.record`, `transfer.record`, `consumption.record` and `correction.record`; a new location calls `location.create`. Production output and transforms are listed and posted on the shop floor. A receipt sends quantity, location, source reference, an optional lot or unit code and an optional unit cost, and does not send a weigh ticket. A count that leaves the lot or unit blank uses the unidentified quantity at that material and location as the book |
+| `/factory/stock` | `stock` | movement list (`Movements` tab) with search, kind filter and pages of 25, 50 or 100, plus the `Receiving exceptions` tab for Supply Chain purchase receipts, default receiving location configuration, retry, manual resolution and dismissal. Receive stock, Transfer stock, Issue stock and Record a count call `receipt.record`, `transfer.record`, `consumption.record` and `correction.record`; a new location calls `location.create` (with optional default `cost_center`). Production output and transforms are listed and posted on the shop floor. A receipt sends quantity, location, source reference, an optional lot or unit code and an optional unit cost, and does not send a weigh ticket. A count that leaves the lot or unit blank uses the unidentified quantity at that material and location as the book |
 | `/factory/stock/{id}` | `movement` | one movement, its corrections and its balance; Count, transfer and issue use the same contracts. The form presets location and identity from the first positive stock entry, or from the first stock entry when every stock leg is a draw |
 | `/factory/lots` | `lots` | lot and unit list with search, kind and status filters and pages of 25, 50 or 100; status is available or depleted from stock positions. A receipt on Stock can create an identity; production output and transforms create theirs on the shop floor |
 | `/factory/lots/{id}` | `lot` | one identity, its positions, draws and traces; transfer, issue and count use the same contracts as Stock |
