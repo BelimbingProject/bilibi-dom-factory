@@ -294,9 +294,7 @@ impl SubjectAdapter for OrderSubject {
                         .map_err(map_company_write_error)?;
                     Ok(())
                 }
-                bilibi_workflow::Operation::Transition
-                | bilibi_workflow::Operation::RecordInitial
-                | bilibi_workflow::Operation::RecordComment => {
+                bilibi_workflow::Operation::Transition => {
                     bilibi_company::authorize_work_target(
                         tx,
                         scope,
