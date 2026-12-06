@@ -116,3 +116,8 @@ path = "src/stock_pages.rs"
 [[bin]]
 name = "purchase-receipts"
 path = "src/purchase_receipts.rs"
+
+# Supply Chain warehouse transfer order subscriber, in-transit valuation, and exceptions proof.
+[[bin]]
+name = "warehouse-transfers"
+path = "src/warehouse_transfers.rs"

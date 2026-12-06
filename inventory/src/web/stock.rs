@@ -4,6 +4,7 @@ use super::{
     event, grid,
     posting::{self, Catalog, LocationForm, PostForm, Preset},
     stock_exceptions::ReceivingExceptions,
+    stock_transfers::TransferExceptions,
     Ctx, Notice, Pages,
 };
 use crate::MaterialTransaction;
@@ -26,7 +27,10 @@ static SPEC: LazyLock<Arc<ListSpec>> = LazyLock::new(|| {
         filters: BTreeMap::from([
             (
                 "tab".into(),
-                Filter::one_of(&["movements", "exceptions"], "movements"),
+                Filter::one_of(
+                    &["movements", "exceptions", "transfer_exceptions"],
+                    "movements",
+                ),
             ),
             (
                 "kind".into(),
@@ -51,8 +55,17 @@ static SPEC: LazyLock<Arc<ListSpec>> = LazyLock::new(|| {
                     "",
                 ),
             ),
+            (
+                "transfer_status".into(),
+                Filter::one_of(&["", "all", "posted", "pending", "acknowledged"], ""),
+            ),
         ]),
-        omit_blank: vec!["search".into(), "kind".into(), "receipt_status".into()],
+        omit_blank: vec![
+            "search".into(),
+            "kind".into(),
+            "receipt_status".into(),
+            "transfer_status".into(),
+        ],
         omit_defaults: true,
         ..ListSpec::default()
     }
@@ -75,6 +88,7 @@ pub(super) struct Stock {
     pub(super) posting: Option<PostForm>,
     pub(super) location: Option<LocationForm>,
     pub(super) exceptions: ReceivingExceptions,
+    pub(super) transfers: TransferExceptions,
     pub(super) notice: Notice,
 }
 
@@ -114,6 +128,7 @@ impl Stock {
             posting: None,
             location: None,
             exceptions: ReceivingExceptions::new()?,
+            transfers: TransferExceptions::new()?,
             notice: Notice::default(),
         };
         page.load(db, ctx).await?;
@@ -125,6 +140,13 @@ impl Stock {
             .filters
             .get("tab")
             .is_some_and(|tab| tab == "exceptions")
+    }
+
+    pub(super) fn is_transfer_exceptions_tab(&self) -> bool {
+        self.list
+            .filters
+            .get("tab")
+            .is_some_and(|tab| tab == "transfer_exceptions")
     }
 
     pub(super) fn query(&self) -> HashMap<String, String> {
@@ -146,7 +168,7 @@ impl Stock {
         );
         self.company_query = Some(selected.map(|id| id.to_string()).unwrap_or_default());
         let active_company = selected.or(ctx.desk);
-        let catalog_company = if self.is_exceptions_tab() {
+        let catalog_company = if self.is_exceptions_tab() || self.is_transfer_exceptions_tab() {
             active_company
         } else {
             ctx.desk
@@ -158,6 +180,7 @@ impl Stock {
             None => Catalog::empty(),
         };
         if self.is_exceptions_tab() {
+            self.transfers.load_counts(db, ctx, active_company).await?;
             let status_filter = self
                 .list
                 .filters
@@ -185,7 +208,37 @@ impl Stock {
             self.total = 0;
             return Ok(());
         }
+        if self.is_transfer_exceptions_tab() {
+            self.exceptions.load_counts(db, ctx, active_company).await?;
+            let status_filter = self
+                .list
+                .filters
+                .get("transfer_status")
+                .map(String::as_str)
+                .unwrap_or("");
+            let search = self.list.search.clone();
+            self.transfers
+                .load(
+                    db,
+                    ctx,
+                    &mut self.notice,
+                    active_company,
+                    status_filter,
+                    &search,
+                    self.list.page,
+                    self.list.page_size,
+                )
+                .await?;
+            self.list.clamp_to_last_page(
+                self.transfers.total.div_ceil(self.list.page_size.max(1)),
+                true,
+            );
+            self.rows.clear();
+            self.total = 0;
+            return Ok(());
+        }
         self.exceptions.load_counts(db, ctx, active_company).await?;
+        self.transfers.load_counts(db, ctx, active_company).await?;
         let kind = self
             .list
             .filters
@@ -265,13 +318,14 @@ impl Stock {
                 self.load(db, ctx).await?;
             }
             "clear_filters" => {
-                if !self.is_exceptions_tab() {
+                if !self.is_exceptions_tab() && !self.is_transfer_exceptions_tab() {
                     self.company_query = Some(String::new());
                 }
                 self.list.apply_filters(&HashMap::from([
                     ("search".into(), String::new()),
                     ("kind".into(), String::new()),
                     ("receipt_status".into(), String::new()),
+                    ("transfer_status".into(), String::new()),
                 ]));
                 self.notice.error = None;
                 self.load(db, ctx).await?;
@@ -284,6 +338,15 @@ impl Stock {
             name if ReceivingExceptions::handles_event(name) => {
                 if self
                     .exceptions
+                    .on_event(db, ctx, &self.catalog, &mut self.notice, credential, value)
+                    .await?
+                {
+                    self.load(db, ctx).await?;
+                }
+            }
+            name if TransferExceptions::handles_event(name) => {
+                if self
+                    .transfers
                     .on_event(db, ctx, &self.catalog, &mut self.notice, credential, value)
                     .await?
                 {

@@ -24,9 +24,11 @@ confirmations verbatim.
   Cross-domain async flows use Base domain events (`apps/base/events/README.md`)
   and optional synchronous reads when mounted use Base ports (`apps/base/ports/README.md`,
   handling `Unavailable`). Factory Inventory subscribes to
-  `commerce/sales.delivery_delivered` version 1 (`inventory/README.md`, Delivery issues)
-  and `supply_chain/receiving.goods_received` / `receipt_reversed` version 1
-  (`inventory/README.md`, Purchase receiving).
+  `commerce/sales.delivery_delivered` version 1 (`inventory/README.md`, Delivery issues),
+  `supply_chain/receiving.goods_received` / `receipt_reversed` version 1
+  (`inventory/README.md`, Purchase receiving), and
+  `supply_chain/warehouse.shipment_shipped` / `receipt_received` / `order_closed`
+  version 1 (`inventory/README.md`, Warehouse transfers).
 - Between modules of this Domain, depend only on a facade, declared in the
   module's descriptor and `Cargo.toml`, only where Bilimbi has the same edge
   (Product Definition → Inventory; Production Execution → Inventory and Product
