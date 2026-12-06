@@ -147,6 +147,7 @@ fn validate_cost_basis(request: &CostBasisRequest) -> Result<CostBasisRequest, E
 pub(crate) async fn record_cost_basis_on(
     tx: &mut MutationTransaction<'_>,
     settings: &Settings,
+    events: &bilibi_events::Events,
     scope: &Scope,
     company: i64,
     request: &CostBasisRequest,
@@ -281,7 +282,7 @@ pub(crate) async fn record_cost_basis_on(
     let currency_code: String = target.get("currency_code");
     let entry_id = request.transaction_entry_id;
     let replay_timezone = timezone.clone();
-    let id = tx
+    let (id, cost_entry_ids) = tx
         .mutate(move |sql| {
             Box::pin(async move {
                 let row = sql
@@ -307,6 +308,7 @@ pub(crate) async fn record_cost_basis_on(
                     )
                     .await?;
                 let id: i64 = row.get("id");
+                let mut cost_entry_ids = vec![id];
                 let mut changes = vec![Change {
                     kind: "factory_inventory_cost_entries".into(),
                     id,
@@ -315,7 +317,7 @@ pub(crate) async fn record_cost_basis_on(
                 }];
                 if !period_closed {
                     let rev_evidence = format!("Open-period WACD revaluation from cost basis #{id}");
-                    crate::revaluation::propagate_open_wacd(
+                    let rev_ids = crate::revaluation::propagate_open_wacd(
                         sql,
                         &crate::revaluation::RevaluationScope {
                             tenant,
@@ -329,11 +331,21 @@ pub(crate) async fn record_cost_basis_on(
                         &mut changes,
                     )
                     .await?;
+                    cost_entry_ids.extend(rev_ids);
                 }
-                Ok((id, changes))
+                Ok(((id, cost_entry_ids), changes))
             })
         })
         .await?;
+    crate::accounting_events::emit_for_cost_entries(
+        tx,
+        events,
+        tenant,
+        company,
+        &timezone,
+        &cost_entry_ids,
+    )
+    .await?;
     let row = tx
         .sql()
         .query_one(
@@ -441,7 +453,7 @@ pub(crate) async fn get_valuation_authorized(
              FROM stats
              ), loc_qty AS (
                SELECT
-                 l.id, l.code, l.name,
+                 l.id, l.code, l.name, l.cost_center,
                  COALESCE((
                    SELECT sum(e.native_quantity)
                    FROM factory_inventory_transaction_entries e
@@ -453,23 +465,23 @@ pub(crate) async fn get_valuation_authorized(
                WHERE l.tenant_id=$1 AND l.company_id=$2
              ), stocked AS (
                SELECT
-                 id, code, name, qty,
+                 id, code, name, cost_center, qty,
                  sum(qty) OVER (ORDER BY code, id) AS cumulative_qty,
                  sum(qty) OVER () AS tot_qty
                FROM loc_qty
                WHERE qty > 0
              ), shares AS (
                SELECT
-                 id, code, name, qty,
+                 id, code, name, cost_center, qty,
                  round((SELECT total_value::numeric FROM summary) * cumulative_qty / tot_qty, 12) AS cumulative
                FROM stocked
              ), valued AS (
                SELECT
-                 id, code, name, qty,
+                 id, code, name, cost_center, qty,
                  cumulative - lag(cumulative, 1, 0::numeric) OVER (ORDER BY code, id) AS val
                FROM shares
              )
-             SELECT summary.*, valued.id AS location_id, valued.code, valued.name,
+             SELECT summary.*, valued.id AS location_id, valued.code, valued.name, valued.cost_center,
                     valued.qty::numeric(36,12)::text AS qty,
                     valued.val::numeric(48,12)::text AS val
              FROM summary LEFT JOIN valued ON true
@@ -487,6 +499,7 @@ pub(crate) async fn get_valuation_authorized(
                     company_id: company,
                     code: r.get("code"),
                     name: r.get("name"),
+                    cost_center: r.get("cost_center"),
                 },
                 on_hand_quantity: r.get("qty"),
                 total_value: r.get("val"),
@@ -793,6 +806,6 @@ impl Inventory {
         company_id: i64,
         request: &CostBasisRequest,
     ) -> Result<CostEntry, Error> {
-        record_cost_basis_on(tx, &self.settings, scope, company_id, request).await
+        record_cost_basis_on(tx, &self.settings, &self.events, scope, company_id, request).await
     }
 }

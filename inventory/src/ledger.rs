@@ -373,9 +373,11 @@ fn negate(quantity: &str) -> String {
         .map_or_else(|| format!("-{quantity}"), str::to_owned)
 }
 
+#[allow(clippy::too_many_arguments)]
 pub(crate) async fn post(
     tx: &mut MutationTransaction<'_>,
     settings: &bilibi_settings::Settings,
+    events: &bilibi_events::Events,
     scope: &Scope,
     company: i64,
     kind: TransactionKind,
@@ -499,7 +501,8 @@ pub(crate) async fn post(
     )
     .await?;
     let module = authority.map(PostingAuthority::module);
-    let id = tx.mutate(move |sql| Box::pin(async move {
+    let emit_timezone = timezone.clone();
+    let (id, cost_entry_ids) = tx.mutate(move |sql| Box::pin(async move {
         let measurement = request.receipt_measurement.as_ref().map(|m| json!(m));
         let context = |key: &str| request.context.get(key);
         let row = sql.query_one("INSERT INTO factory_inventory_transactions(tenant_id,company_id,kind,request_id,request_fingerprint,actor_type,actor_id,evidence,receipt_measurement,reason,corrects_transaction_id,posting_authority,operation_execution_ref,order_or_batch_ref,work_centre_ref,shipment_ref,destination_ref,effective_at,recorded_at) VALUES($1,$2,$3,$4,$5,'user',$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,clock_timestamp()) RETURNING id,to_jsonb(factory_inventory_transactions) AS saved", &[&tenant,&company,&kind.name(),&request.request_id,&fingerprint,&actor,&request.evidence,&measurement,&request.reason,&request.corrects_transaction_id,&module,&context("operation_execution"),&context("order_or_batch"),&context("work_centre"),&context("shipment"),&context("destination"),&effective]).await?;
@@ -521,13 +524,22 @@ pub(crate) async fn post(
             tenant, company, transaction_id: id, actor, timezone: &timezone,
             needs_revaluation, evidence: &request.evidence, reason: request.reason.as_deref(),
         };
-        crate::posting_cost::insert_posting_costs(sql, &meta, &entry_ids, &planned_costs, &mut changes).await?;
+        let cost_entry_ids = crate::posting_cost::insert_posting_costs(sql, &meta, &entry_ids, &planned_costs, &mut changes).await?;
         for (input, output) in links {
             let row = sql.query_one("INSERT INTO factory_inventory_genealogy_links(tenant_id,company_id,transaction_id,input_entry_id,output_entry_id) VALUES($1,$2,$3,$4,$5) RETURNING id,to_jsonb(factory_inventory_genealogy_links) AS saved", &[&tenant,&company,&id,&entry_ids[input],&entry_ids[output]]).await?;
             changes.push(Change {kind:"factory_inventory_genealogy_links".into(),id:row.get("id"),old:json!({}),new:row.get("saved")});
         }
-        Ok((id,changes))
+        Ok(((id, cost_entry_ids), changes))
     })).await?;
+    crate::accounting_events::emit_for_cost_entries(
+        tx,
+        events,
+        tenant,
+        company,
+        &emit_timezone,
+        &cost_entry_ids,
+    )
+    .await?;
     read(tx.sql(), tenant, company, id).await
 }
 

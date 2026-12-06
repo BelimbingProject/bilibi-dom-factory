@@ -3,6 +3,7 @@
 //! code the facade calls, inside the plan's transaction, so the browser and
 //! an agent share the capability check, the audit row and the refusal.
 use crate::{
+    accounting_events::InventoryRole,
     agent_operations::inventory,
     contributions::{CONFIGURATION_MANAGE, CONFIGURATION_VIEW},
     conversions, material_types, materials, settings, units, Error, ItemSettings, ItemUpdate,
@@ -58,6 +59,34 @@ fn definitions(input: &Value) -> Result<Vec<PropertyDefinition>> {
             bilibi_agent_api::invalid("property_definitions", "Invalid property definitions")
         }),
     }
+}
+fn optional_inventory_role(input: &Value) -> Result<Option<InventoryRole>> {
+    match input.get("inventory_role") {
+        None | Some(Value::Null) => Ok(None),
+        Some(Value::String(text)) => {
+            let trimmed = text.trim();
+            if trimmed.is_empty() {
+                Ok(None)
+            } else {
+                InventoryRole::parse(trimmed).map(Some).ok_or_else(|| {
+                    bilibi_agent_api::invalid(
+                        "inventory_role",
+                        "must be raw_material, work_in_progress, or finished_goods",
+                    )
+                })
+            }
+        }
+        _ => Err(bilibi_agent_api::invalid(
+            "inventory_role",
+            "must be raw_material, work_in_progress, or finished_goods",
+        )),
+    }
+}
+fn patch_inventory_role(input: &Value) -> Result<Option<Option<InventoryRole>>> {
+    if input.get("inventory_role").is_none() {
+        return Ok(None);
+    }
+    optional_inventory_role(input).map(Some)
 }
 fn optional_definitions(input: &Value) -> Result<Option<Vec<PropertyDefinition>>> {
     if input.get("property_definitions").is_none() {
@@ -193,6 +222,7 @@ impl Write {
                     &NewMaterialType {
                         code: text(input, "code"),
                         name: text(input, "name"),
+                        inventory_role: optional_inventory_role(input)?,
                         property_definitions: definitions(input)?,
                     },
                 )
@@ -212,6 +242,7 @@ impl Write {
                     &MaterialTypeUpdate {
                         code: input.get("code").and_then(Value::as_str).map(str::to_owned),
                         name: input.get("name").and_then(Value::as_str).map(str::to_owned),
+                        inventory_role: patch_inventory_role(input)?,
                         property_definitions: optional_definitions(input)?,
                     },
                 )
@@ -232,6 +263,7 @@ impl Write {
                         Value::Null => None,
                         _ => Some(id(input, "material_type_id")?),
                     },
+                    inventory_role: optional_inventory_role(input)?,
                     properties: properties(input)?,
                     lot_tracked: input
                         .get("lot_tracked")
@@ -280,6 +312,7 @@ impl Write {
                         ))
                     }
                 };
+                let inventory_role = patch_inventory_role(input)?;
                 let material = materials::update_with_tracking(
                     tx,
                     &owner.settings,
@@ -289,6 +322,7 @@ impl Write {
                     &item,
                     &properties(input)?,
                     lot_tracked,
+                    inventory_role,
                 )
                 .await
                 .map_err(refuse)?;
@@ -362,6 +396,7 @@ fn type_body(kind: &crate::MaterialType) -> Value {
         "id": kind.id,
         "code": kind.code,
         "name": kind.name,
+        "inventory_role": kind.inventory_role.map(InventoryRole::name),
         "property_definitions": kind.property_definitions,
         "retired": kind.retired,
     })
@@ -372,6 +407,7 @@ fn material_body(material: &crate::Material) -> Value {
         "sku": material.sku,
         "native_unit_id": material.native_unit.id,
         "material_type_id": material.material_type_id,
+        "inventory_role": material.inventory_role.map(InventoryRole::name),
         "properties": material.properties,
         "lot_tracked": material.lot_tracked,
         "retired": material.retired,
@@ -457,16 +493,19 @@ fn property_definition() -> Value {
         }),
     )
 }
+fn inventory_role_schema() -> Value {
+    json!({"type":"string","enum":["raw_material","work_in_progress","finished_goods"],"nullable":true,"description":"Inventory asset account role: raw_material, work_in_progress, or finished_goods."})
+}
 fn type_create_input() -> Value {
     object(
         &["company_id", "code", "name"],
-        json!({"company_id":ident(),"code":{"type":"string"},"name":{"type":"string"},"property_definitions":{"type":"array","items":property_definition()}}),
+        json!({"company_id":ident(),"code":{"type":"string"},"name":{"type":"string"},"inventory_role":inventory_role_schema(),"property_definitions":{"type":"array","items":property_definition()}}),
     )
 }
 fn type_update_input() -> Value {
     object(
         &["company_id", "material_type_id"],
-        json!({"company_id":ident(),"material_type_id":ident(),"code":{"type":"string"},"name":{"type":"string"},"property_definitions":{"type":"array","items":property_definition()}}),
+        json!({"company_id":ident(),"material_type_id":ident(),"code":{"type":"string"},"name":{"type":"string"},"inventory_role":inventory_role_schema(),"property_definitions":{"type":"array","items":property_definition()}}),
     )
 }
 fn type_id_input() -> Value {
@@ -481,13 +520,13 @@ fn type_retire_input() -> Value {
 fn material_create_input() -> Value {
     object(
         &["company_id", "sku", "title", "native_unit_id"],
-        json!({"company_id":ident(),"sku":{"type":"string"},"title":{"type":"string"},"status":{"type":"string","nullable":true},"description":{"type":"string","nullable":true},"currency_code":{"type":"string","nullable":true},"native_unit_id":ident(),"material_type_id":{"type":"integer","minimum":1,"nullable":true},"properties":{"type":"object","additionalProperties":true},"lot_tracked":{"type":"boolean","description":"Require a lot identity on purchase receipts."}}),
+        json!({"company_id":ident(),"sku":{"type":"string"},"title":{"type":"string"},"status":{"type":"string","nullable":true},"description":{"type":"string","nullable":true},"currency_code":{"type":"string","nullable":true},"native_unit_id":ident(),"material_type_id":{"type":"integer","minimum":1,"nullable":true},"inventory_role":inventory_role_schema(),"properties":{"type":"object","additionalProperties":true},"lot_tracked":{"type":"boolean","description":"Require a lot identity on purchase receipts."}}),
     )
 }
 fn material_update_input() -> Value {
     object(
         &["company_id", "item_id", "properties"],
-        json!({"company_id":ident(),"item_id":ident(),"title":{"type":"string"},"description":{"type":"string"},"status":{"type":"string","nullable":true},"currency_code":{"type":"string","nullable":true},"properties":{"type":"object","additionalProperties":true},"lot_tracked":{"type":"boolean","nullable":true,"description":"Whether purchase receipts require a lot identity."}}),
+        json!({"company_id":ident(),"item_id":ident(),"title":{"type":"string"},"description":{"type":"string"},"status":{"type":"string","nullable":true},"currency_code":{"type":"string","nullable":true},"inventory_role":inventory_role_schema(),"properties":{"type":"object","additionalProperties":true},"lot_tracked":{"type":"boolean","nullable":true,"description":"Whether purchase receipts require a lot identity."}}),
     )
 }
 fn item_id_input() -> Value {

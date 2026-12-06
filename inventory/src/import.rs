@@ -226,6 +226,7 @@ impl Inventory {
         let mut transaction = ledger::post(
             tx,
             &self.settings,
+            &self.events,
             import.scope(),
             import.company(),
             kind,

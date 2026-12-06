@@ -355,6 +355,13 @@ pub(super) fn location_modal(form: &LocationForm) -> Result<Html> {
             .hint("The name people see when they pick a location.")
             .errors(form.errors.field_errors("name", "Name")),
     )?);
+    fields.push(&super::render(
+        Field::in_form("location", "cost_center")
+            .label("Cost center")
+            .value(&form.cost_center)
+            .hint("Optional default cost center for non-production movements at this location.")
+            .errors(form.errors.field_errors("cost_center", "Cost center")),
+    )?);
     let body = super::render(Form {
         id: "location-form",
         event: "create_location",

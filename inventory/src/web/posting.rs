@@ -41,6 +41,7 @@ pub(super) const POST_FIELDS: &[(&str, &str, &str)] = &[
 pub(super) const LOCATION_FIELDS: &[(&str, &str, &str)] = &[
     ("code", "location_code", "Code"),
     ("name", "location_name", "Name"),
+    ("cost_center", "location_cost_center", "Cost center"),
 ];
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -170,6 +171,7 @@ impl PostForm {
 pub(super) struct LocationForm {
     pub(super) code: String,
     pub(super) name: String,
+    pub(super) cost_center: String,
     pub(super) errors: ModalErrors,
 }
 
@@ -544,6 +546,9 @@ pub(super) async fn commit_location(
     if let Some(name) = posted.get("name") {
         form.name = name.clone();
     }
+    if let Some(cost_center) = posted.get("cost_center") {
+        form.cost_center = cost_center.clone();
+    }
     form.errors = ModalErrors::default();
     if !ctx.can_manage(db).await? {
         form.errors.banner = Some("You do not have permission to add a location.".into());
@@ -582,6 +587,7 @@ pub(super) async fn commit_location(
                 "company_id": ctx.company(),
                 "code": form.code.trim(),
                 "name": form.name.trim(),
+                "cost_center": bilibi_ui::params::blank_to_none(Some(&form.cost_center)),
             }),
         )
         .await

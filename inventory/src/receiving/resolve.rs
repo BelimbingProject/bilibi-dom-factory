@@ -371,6 +371,7 @@ async fn execute_receipt_posting(
     let posted = ledger::post(
         tx,
         &inventory.settings,
+        &inventory.events,
         scope,
         company_id,
         TransactionKind::Receipt,

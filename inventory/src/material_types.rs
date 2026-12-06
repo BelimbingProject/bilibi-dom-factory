@@ -6,6 +6,7 @@
 //! keeps existing references readable.
 use crate::{
     access::{readable, writable},
+    accounting_events::InventoryRole,
     error::{Error, FieldError},
     limit,
     property::{self, PropertyDefinition},
@@ -23,16 +24,19 @@ pub struct MaterialType {
     pub company_id: i64,
     pub code: String,
     pub name: String,
+    pub inventory_role: Option<InventoryRole>,
     pub property_definitions: Vec<PropertyDefinition>,
     pub retired: bool,
 }
 
-/// A new material type: `code` (upper-cased, unique in the company), `name`
-/// and its `property_definitions` (empty for a type with no properties).
+/// A new material type: `code` (upper-cased, unique in the company), `name`,
+/// optional default `inventory_role`, and its `property_definitions` (empty
+/// for a type with no properties).
 #[derive(Clone, Debug, Default)]
 pub struct NewMaterialType {
     pub code: String,
     pub name: String,
+    pub inventory_role: Option<InventoryRole>,
     pub property_definitions: Vec<PropertyDefinition>,
 }
 
@@ -41,17 +45,23 @@ pub struct NewMaterialType {
 pub struct MaterialTypeUpdate {
     pub code: Option<String>,
     pub name: Option<String>,
+    pub inventory_role: Option<Option<InventoryRole>>,
     pub property_definitions: Option<Vec<PropertyDefinition>>,
 }
 
 const COLUMNS: &str =
-    "id,company_id,code,name,property_definitions,retired_at IS NOT NULL AS retired";
+    "id,company_id,code,name,inventory_role,property_definitions,retired_at IS NOT NULL AS retired";
 fn read(row: &Row) -> MaterialType {
+    let inventory_role = row
+        .get::<_, Option<String>>("inventory_role")
+        .as_deref()
+        .and_then(InventoryRole::parse);
     MaterialType {
         id: row.get("id"),
         company_id: row.get("company_id"),
         code: row.get("code"),
         name: row.get("name"),
+        inventory_role,
         property_definitions: property::stored(row.get("property_definitions")),
         retired: row.get("retired"),
     }
@@ -59,6 +69,7 @@ fn read(row: &Row) -> MaterialType {
 fn audited(kind: &MaterialType) -> Value {
     json!({
         "company_id": kind.company_id, "code": kind.code, "name": kind.name,
+        "inventory_role": kind.inventory_role.map(InventoryRole::name),
         "property_definitions": property::to_value(&kind.property_definitions), "retired": kind.retired,
     })
 }
@@ -172,6 +183,7 @@ pub(crate) async fn create(
     let code = new.code.trim().to_uppercase();
     let name = new.name.clone();
     field_errors(tx.sql(), company_id, None, &code, &name).await?;
+    let inventory_role = new.inventory_role.map(InventoryRole::name);
     let tenant = scope.tenant();
     let definitions = property::to_value(&definitions);
     Ok(tx
@@ -179,8 +191,8 @@ pub(crate) async fn create(
             Box::pin(async move {
                 let row = sql
                     .query_one(
-                        &format!("INSERT INTO factory_inventory_material_types(tenant_id,company_id,code,name,property_definitions) VALUES($1,$2,$3,$4,$5) RETURNING {COLUMNS}"),
-                        &[&tenant, &company_id, &code, &name, &definitions],
+                        &format!("INSERT INTO factory_inventory_material_types(tenant_id,company_id,code,name,inventory_role,property_definitions) VALUES($1,$2,$3,$4,$5,$6) RETURNING {COLUMNS}"),
+                        &[&tenant, &company_id, &code, &name, &inventory_role, &definitions],
                     )
                     .await?;
                 let kind = read(&row);
@@ -226,6 +238,10 @@ pub(crate) async fn update(
         .as_deref()
         .map_or_else(|| before.code.clone(), |code| code.trim().to_uppercase());
     let name = update.name.clone().unwrap_or_else(|| before.name.clone());
+    let inventory_role = update
+        .inventory_role
+        .unwrap_or(before.inventory_role)
+        .map(InventoryRole::name);
     field_errors(tx.sql(), company_id, Some(material_type_id), &code, &name).await?;
     let definitions = property::to_value(&definitions);
     Ok(tx
@@ -233,8 +249,8 @@ pub(crate) async fn update(
             Box::pin(async move {
                 let row = sql
                     .query_one(
-                        &format!("UPDATE factory_inventory_material_types SET code=$2,name=$3,property_definitions=$4,updated_at=now() WHERE id=$1 RETURNING {COLUMNS}"),
-                        &[&material_type_id, &code, &name, &definitions],
+                        &format!("UPDATE factory_inventory_material_types SET code=$2,name=$3,inventory_role=$4,property_definitions=$5,updated_at=now() WHERE id=$1 RETURNING {COLUMNS}"),
+                        &[&material_type_id, &code, &name, &inventory_role, &definitions],
                     )
                     .await?;
                 let kind = read(&row);

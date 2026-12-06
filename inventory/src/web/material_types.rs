@@ -1,14 +1,15 @@
 //! `/factory/material-types` (Bilimbi `Web.MaterialTypesLive`): the company's
 //! material types and their property definitions, edited as JSON.
 use super::*;
-use crate::MaterialType;
-use bilibi_ui::{BuiltinColumn, Cell, Field, InputKind};
+use crate::{InventoryRole, MaterialType};
+use bilibi_ui::{choices, BuiltinColumn, Cell, Field, InputKind};
 use serde_json::json;
 
 #[derive(Clone)]
 struct Form {
     code: String,
     name: String,
+    inventory_role: String,
     property_definitions: String,
 }
 
@@ -17,6 +18,7 @@ impl Default for Form {
         Self {
             code: String::new(),
             name: String::new(),
+            inventory_role: String::new(),
             property_definitions: "[]".into(),
         }
     }
@@ -44,6 +46,7 @@ impl MaterialTypes {
                 vec![
                     BuiltinColumn::new("code", "Code"),
                     BuiltinColumn::new("name", "Name"),
+                    BuiltinColumn::new("inventory_role", "Inventory role"),
                     BuiltinColumn::new("properties", "Properties"),
                     BuiltinColumn::new("state", "State"),
                 ],
@@ -129,6 +132,10 @@ impl MaterialTypes {
             self.form = Form {
                 code: kind.code,
                 name: kind.name,
+                inventory_role: kind
+                    .inventory_role
+                    .map(|role| role.name().to_owned())
+                    .unwrap_or_default(),
                 property_definitions: serde_json::to_string_pretty(&kind.property_definitions)
                     .map_err(|_| Error::Internal)?,
             };
@@ -150,6 +157,7 @@ impl MaterialTypes {
         let form = Form {
             code: posted.get("code").cloned().unwrap_or_default(),
             name: posted.get("name").cloned().unwrap_or_default(),
+            inventory_role: posted.get("inventory_role").cloned().unwrap_or_default(),
             property_definitions: posted
                 .get("property_definitions")
                 .cloned()
@@ -162,14 +170,16 @@ impl MaterialTypes {
             self.notice.say("Invalid property definitions");
             return Ok(());
         };
+        let inventory_role = bilibi_ui::params::blank_to_none(Some(&form.inventory_role))
+            .map_or(Value::Null, Value::String);
         let (contract, input) = match self.edit {
             Edit::New => (
                 "factory.inventory.material_type.create",
-                json!({"company_id": ctx.company(), "code": form.code, "name": form.name, "property_definitions": definitions}),
+                json!({"company_id": ctx.company(), "code": form.code, "name": form.name, "inventory_role": inventory_role, "property_definitions": definitions}),
             ),
             Edit::Record(id) => (
                 "factory.inventory.material_type.update",
-                json!({"company_id": ctx.company(), "material_type_id": id, "code": form.code, "name": form.name, "property_definitions": definitions}),
+                json!({"company_id": ctx.company(), "material_type_id": id, "code": form.code, "name": form.name, "inventory_role": inventory_role, "property_definitions": definitions}),
             ),
             Edit::Closed => {
                 self.notice.say("Material type not found.");
@@ -225,6 +235,10 @@ impl MaterialTypes {
             actions.push(&primary("new-material-type", "New type", "new")?);
         }
         let mut body = Html::EMPTY;
+        let role_options: Vec<(String, String)> = InventoryRole::ALL
+            .iter()
+            .map(|role| (role.label().to_owned(), role.name().to_owned()))
+            .collect();
         if manage && self.edit != Edit::Closed {
             body.push(&editor(
                 "material-type-editor",
@@ -249,6 +263,15 @@ impl MaterialTypes {
                             .required(),
                     )?,
                     render(
+                        Field::in_form("type", "inventory_role")
+                            .kind(InputKind::Select)
+                            .label("Inventory role")
+                            .prompt("Default (derived)")
+                            .hint("Default inventory asset account role for materials of this type.")
+                            .options(choices(&role_options))
+                            .value(&self.form.inventory_role),
+                    )?,
+                    render(
                         Field::in_form("type", "property_definitions")
                             .kind(InputKind::Textarea)
                             .label("Property definitions (JSON)")
@@ -266,6 +289,10 @@ impl MaterialTypes {
                 let mut row = FlexRow::new(kind.id.to_string())
                     .cell("code", Cell::text(&kind.code))
                     .cell("name", Cell::text(&kind.name))
+                    .cell(
+                        "inventory_role",
+                        Cell::text(kind.inventory_role.map_or("—", InventoryRole::label)),
+                    )
                     .cell(
                         "properties",
                         Cell::text(kind.property_definitions.len().to_string()),

@@ -18,23 +18,27 @@ pub struct Location {
     pub company_id: i64,
     pub code: String,
     pub name: String,
+    pub cost_center: Option<String>,
 }
 
 /// The attributes of a new location: `code` (upper-cased, unique in the
-/// company) and `name`.
+/// company), `name`, and an optional default `cost_center` for non-production
+/// inventory movements.
 #[derive(Clone, Debug, Default)]
 pub struct NewLocation {
     pub code: String,
     pub name: String,
+    pub cost_center: Option<String>,
 }
 
-const COLUMNS: &str = "id,company_id,code,name";
+const COLUMNS: &str = "id,company_id,code,name,cost_center";
 fn read(row: &Row) -> Location {
     Location {
         id: row.get("id"),
         company_id: row.get("company_id"),
         code: row.get("code"),
         name: row.get("name"),
+        cost_center: row.get("cost_center"),
     }
 }
 
@@ -120,6 +124,25 @@ pub(crate) async fn create(
             message: "should be at most 255 character(s)".into(),
         });
     }
+    let cost_center = new
+        .cost_center
+        .as_deref()
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+        .map(str::to_owned);
+    if let Some(ref cc) = cost_center {
+        if cc.chars().count() > 64 {
+            errors.push(FieldError {
+                field: "cost_center",
+                message: "should be at most 64 character(s)".into(),
+            });
+        } else if cc.chars().any(char::is_control) {
+            errors.push(FieldError {
+                field: "cost_center",
+                message: "contains invalid control characters".into(),
+            });
+        }
+    }
     if !errors.is_empty() {
         return Err(Error::Invalid(errors));
     }
@@ -129,8 +152,8 @@ pub(crate) async fn create(
             Box::pin(async move {
                 let row = sql
                     .query_one(
-                        &format!("INSERT INTO factory_inventory_locations(tenant_id,company_id,code,name) VALUES($1,$2,$3,$4) RETURNING {COLUMNS}"),
-                        &[&tenant, &company_id, &code, &name],
+                        &format!("INSERT INTO factory_inventory_locations(tenant_id,company_id,code,name,cost_center) VALUES($1,$2,$3,$4,$5) RETURNING {COLUMNS}"),
+                        &[&tenant, &company_id, &code, &name, &cost_center],
                     )
                     .await?;
                 let location = read(&row);
@@ -138,7 +161,7 @@ pub(crate) async fn create(
                     kind: "factory_inventory_locations".into(),
                     id: location.id,
                     old: json!({}),
-                    new: json!({"company_id":location.company_id,"code":location.code,"name":location.name}),
+                    new: json!({"company_id":location.company_id,"code":location.code,"name":location.name,"cost_center":location.cost_center}),
                 };
                 Ok((location, vec![change]))
             })

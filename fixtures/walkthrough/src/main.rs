@@ -305,6 +305,7 @@ async fn main() -> Result<(), Error> {
                 &NewLocation {
                     code: " wh-a ".into(),
                     name: "Warehouse A".into(),
+                    cost_center: None,
                 },
             )
             .await,
@@ -319,6 +320,7 @@ async fn main() -> Result<(), Error> {
                 &NewLocation {
                     code: "WH-a".into(),
                     name: "Again".into(),
+                    cost_center: None,
                 },
             )
             .await,
@@ -435,6 +437,7 @@ async fn main() -> Result<(), Error> {
                 code: " type-a ".into(),
                 name: "Type A".into(),
                 property_definitions: definitions.clone(),
+                inventory_role: None,
             },
         )
         .await;
@@ -451,6 +454,7 @@ async fn main() -> Result<(), Error> {
                     code: "type-b".into(),
                     name: "Type B".into(),
                     property_definitions: vec![definitions[1].clone(), definitions[1].clone()],
+                    inventory_role: None,
                 },
             )
             .await,
@@ -484,6 +488,7 @@ async fn main() -> Result<(), Error> {
                     code: "TYPE-A".into(),
                     name: "Again".into(),
                     property_definitions: Vec::new(),
+                    inventory_role: None,
                 },
             )
             .await,
@@ -497,6 +502,7 @@ async fn main() -> Result<(), Error> {
                 code: "type-c".into(),
                 name: "Type C".into(),
                 property_definitions: Vec::new(),
+                inventory_role: None,
             },
         )
         .await?

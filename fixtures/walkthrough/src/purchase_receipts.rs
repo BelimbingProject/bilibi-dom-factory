@@ -542,6 +542,7 @@ async fn main() -> Result<(), Error> {
             &NewLocation {
                 code: "MAIN".into(),
                 name: "Main warehouse".into(),
+                cost_center: None,
             },
         )
         .await?
@@ -554,6 +555,7 @@ async fn main() -> Result<(), Error> {
             &NewLocation {
                 code: "DOCK".into(),
                 name: "Receiving dock".into(),
+                cost_center: None,
             },
         )
         .await?

@@ -24,6 +24,7 @@ use bilibi_tenancy::{Authentication, Scope};
 use std::sync::Arc;
 
 mod access;
+mod accounting_events;
 mod agent_identity;
 mod agent_operations;
 mod agent_receiving;
@@ -56,6 +57,7 @@ mod valuation;
 mod valuation_model;
 mod web;
 
+pub use accounting_events::{InventoryRole, COST_POSTED_EVENT, COST_REVERSED_EVENT};
 pub use authority::{PostingAuthority, ProductionImport, POSTING_AUTHORITIES};
 pub use balance::{Balance, BalanceConversion, CrossUnitBalance, UnitBalance};
 pub use conversions::Conversion;
@@ -104,6 +106,7 @@ pub struct Inventory {
     pub(crate) settings: Arc<Settings>,
     authentication: Arc<Authentication>,
     pub(crate) ports: Arc<bilibi_ports::Ports>,
+    pub(crate) events: Arc<bilibi_events::Events>,
     /// The production posting authorities contributed at link time.
     authorities: Vec<&'static PostingAuthority>,
 }
@@ -172,6 +175,7 @@ impl Inventory {
         match ledger::post(
             &mut tx,
             &self.settings,
+            &self.events,
             scope,
             company_id,
             kind,
@@ -210,6 +214,7 @@ impl Inventory {
         ledger::post(
             tx,
             &self.settings,
+            &self.events,
             scope,
             company_id,
             kind,
@@ -1256,6 +1261,28 @@ impl Inventory {
         })
     }
 
+    /// Sets or clears a material's per-material inventory account role
+    /// override.
+    pub async fn set_material_inventory_role(
+        &self,
+        db: &mut Db,
+        scope: &Scope,
+        company_id: i64,
+        item_id: i64,
+        inventory_role: Option<InventoryRole>,
+    ) -> Result<Material> {
+        audited!(
+            self,
+            db,
+            scope,
+            "factory.inventory.set_material_inventory_role",
+            |tx| {
+                materials::set_inventory_role(&mut tx, scope, company_id, item_id, inventory_role)
+                    .await
+            }
+        )
+    }
+
     /// Retires a material, preserving its posting history.
     pub async fn retire_material(
         &self,
@@ -1372,6 +1399,10 @@ inventory::submit! {
                 "factory-inventory-007-receiving-receipts",
                 include_str!("../migrations/007-receiving-receipts.sql"),
             ),
+            (
+                "factory-inventory-008-accounting-events",
+                include_str!("../migrations/008-accounting-events.sql"),
+            ),
         ],
         services: &[Service {
             id: SERVICE,
@@ -1381,6 +1412,7 @@ inventory::submit! {
                     settings: services.get("base/settings.store")?,
                     authentication: services.get("base/tenancy.authentication")?,
                     ports: services.get(bilibi_ports::SERVICE)?,
+                    events: services.get(bilibi_events::SERVICE)?,
                     // Services.catalog is published after factories, as Settings notes.
                     authorities: authority::registered(
                         bilibi_module_registry::Catalog::discover(&bilibi_module_registry::discover()?)?
