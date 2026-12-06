@@ -454,6 +454,10 @@ impl WriteHandler for Write {
         "factory/product_definition"
     }
 
+    fn audit_as_operation(&self) -> bool {
+        true
+    }
+
     fn preview<'a>(
         &'a self,
         _client: &'a dyn OperationClient,

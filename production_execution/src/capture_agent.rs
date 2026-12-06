@@ -51,6 +51,18 @@ enum Write {
     TypeUpdate,
 }
 impl Write {
+    fn table(&self) -> Table {
+        match self {
+            Self::WastageRecord | Self::WastageCorrect => Table::Wastage,
+            Self::MeasurementRecord | Self::MeasurementCorrect => Table::Measurements,
+            Self::ClockIn(_) | Self::ClockOut(_) | Self::LabourRecord(_) | Self::LabourCorrect => {
+                Table::Labour
+            }
+            Self::ReasonCreate | Self::ReasonUpdate => Table::Reasons,
+            Self::RoleCreate | Self::RoleUpdate => Table::Roles,
+            Self::TypeCreate | Self::TypeUpdate => Table::Types,
+        }
+    }
     async fn execute(
         &self,
         tx: &mut MutationTransaction<'_>,
@@ -238,6 +250,15 @@ impl Write {
                         "id" | "corrects_id" | "inventory_transaction_id"
                     )
                 });
+        } else {
+            let fields = table_fields(self.table());
+            record
+                .as_object_mut()
+                .expect("record object")
+                .retain(|key, _| {
+                    fields.contains(&key.as_str())
+                        || matches!(key.as_str(), "corrects_id" | "inventory_transaction_id")
+                });
         }
         Ok(json!({"summary": summary, "record": record}))
     }
@@ -246,6 +267,9 @@ impl Write {
 impl WriteHandler for Write {
     fn owner(&self) -> &'static str {
         "factory/production_execution"
+    }
+    fn audit_as_operation(&self) -> bool {
+        true
     }
     fn check_review_draft<'a>(
         &'a self,
@@ -356,7 +380,7 @@ fn measurement_record_input() -> Value {
     );
     schema["additionalProperties"] = json!(true);
     schema["description"] =
-        json!("Include value as text, a number, or a boolean according to the measurement type.");
+        json!("Include value as a decimal string for decimal types, or an integer, a boolean, or text when the measurement type says so.");
     schema
 }
 fn measurement_correct_input() -> Value {
@@ -371,13 +395,13 @@ fn measurement_correct_input() -> Value {
     );
     schema["additionalProperties"] = json!(true);
     schema["description"] =
-        json!("Include value as text, a number, or a boolean according to the measurement type.");
+        json!("Include value as a decimal string for decimal types, or an integer, a boolean, or text when the measurement type says so.");
     schema
 }
 fn clock_in_input() -> Value {
     object(
         &["company_id", "order_id", "request_id", "role_id"],
-        json!({"company_id":ident(),"order_id":ident(),"request_id":text(),"role_id":ident(),"worker_user_id":ident(),"execution_id":nullable_id()}),
+        json!({"company_id":ident(),"order_id":ident(),"request_id":text(),"role_id":ident(),"execution_id":nullable_id()}),
     )
 }
 fn clock_in_for_input() -> Value {
@@ -408,7 +432,7 @@ fn labour_record_input() -> Value {
             "started_at",
             "stopped_at",
         ],
-        json!({"company_id":ident(),"order_id":ident(),"request_id":text(),"role_id":nullable_id(),"worker_user_id":ident(),"execution_id":nullable_id(),"started_at":text(),"stopped_at":text(),"note":text()}),
+        json!({"company_id":ident(),"order_id":ident(),"request_id":text(),"role_id":nullable_id(),"execution_id":nullable_id(),"started_at":text(),"stopped_at":text(),"note":text()}),
     )
 }
 fn labour_record_for_input() -> Value {
@@ -468,6 +492,56 @@ fn type_update_input() -> Value {
     )
 }
 
+fn table_fields(table: Table) -> &'static [&'static str] {
+    match table {
+        Table::Labour => &[
+            "id",
+            "worker_user_id",
+            "role_id",
+            "execution_id",
+            "started_at",
+            "stopped_at",
+            "seconds",
+            "correction_reason",
+        ],
+        Table::Wastage => &[
+            "id",
+            "item_id",
+            "identity_id",
+            "quantity",
+            "reason_id",
+            "occurred_at",
+            "note",
+            "correction_reason",
+        ],
+        Table::Measurements => &[
+            "id",
+            "measurement_type_id",
+            "identity_id",
+            "value",
+            "unit",
+            "minimum",
+            "target",
+            "maximum",
+            "measured_at",
+            "out_of_range",
+            "correction_reason",
+        ],
+        Table::Reasons | Table::Roles => &["id", "code", "label", "active"],
+        Table::Types => &[
+            "id",
+            "code",
+            "label",
+            "active",
+            "value_type",
+            "unit",
+            "minimum",
+            "target",
+            "maximum",
+        ],
+    }
+}
+
 struct Read(Table);
 
 impl ReadHandler for Read {
@@ -489,53 +563,7 @@ impl ReadHandler for Read {
                 Table::Labour => Some(id(input, "order_id")?),
                 _ => None,
             };
-            let fields: &[&str] = match self.0 {
-                Table::Labour => &[
-                    "id",
-                    "worker_user_id",
-                    "role_id",
-                    "execution_id",
-                    "started_at",
-                    "stopped_at",
-                    "seconds",
-                    "correction_reason",
-                ],
-                Table::Wastage => &[
-                    "id",
-                    "item_id",
-                    "identity_id",
-                    "quantity",
-                    "reason_id",
-                    "occurred_at",
-                    "note",
-                    "correction_reason",
-                ],
-                Table::Measurements => &[
-                    "id",
-                    "measurement_type_id",
-                    "identity_id",
-                    "value",
-                    "unit",
-                    "minimum",
-                    "target",
-                    "maximum",
-                    "measured_at",
-                    "out_of_range",
-                    "correction_reason",
-                ],
-                Table::Reasons | Table::Roles => &["id", "code", "label", "active"],
-                Table::Types => &[
-                    "id",
-                    "code",
-                    "label",
-                    "active",
-                    "value_type",
-                    "unit",
-                    "minimum",
-                    "target",
-                    "maximum",
-                ],
-            };
+            let fields = table_fields(self.0);
             let mut rows = capture::list(conn, scope, company, self.0, parent, None)
                 .await
                 .map_err(refuse)?;
@@ -616,9 +644,9 @@ inventory::submit! { Contribution::new(DEFINITIONS, "factory/production_executio
         read!("factory.production_execution.measurement_type.list", "List measurement types", VIEW, company_input, Types),
         write!("factory.production_execution.wastage.record", "Record wastage", "Record scrapped material on a run. The quantity posts with the capture in one write.", WASTAGE_RECORD, wastage_record_input, Write::WastageRecord),
         write!("factory.production_execution.wastage.correct", "Correct wastage", "Replace a wastage record. The quantity difference posts as a correction.", WASTAGE_CORRECT, wastage_correct_input, Write::WastageCorrect),
-        write!("factory.production_execution.measurement.record", "Record a measurement", "Record an observed value on a run. Send value as text, a number, or a boolean matching the type. A value outside the type's limits is flagged, not refused.", MEASUREMENT_RECORD, measurement_record_input, Write::MeasurementRecord),
+        write!("factory.production_execution.measurement.record", "Record a measurement", "Record an observed value on a run. Send value as a decimal string for decimal types, or an integer, a boolean, or text matching the measurement type. A value outside the type's limits is flagged, not refused.", MEASUREMENT_RECORD, measurement_record_input, Write::MeasurementRecord),
         write!("factory.production_execution.measurement.correct", "Correct a measurement", "Replace a measurement. Send value the same way as a new record. The type, unit and limits stay as first recorded.", MEASUREMENT_CORRECT, measurement_correct_input, Write::MeasurementCorrect),
-        write!("factory.production_execution.labour.clock_in", "Clock in", "Open a labour entry for yourself. Send worker_user_id only when it is you.", LABOUR_RECORD, clock_in_input, Write::ClockIn(LABOUR_RECORD)),
+        write!("factory.production_execution.labour.clock_in", "Clock in", "Open a labour entry for yourself.", LABOUR_RECORD, clock_in_input, Write::ClockIn(LABOUR_RECORD)),
         write!("factory.production_execution.labour.clock_in_for", "Clock someone in", "Open a labour entry for another worker.", LABOUR_MANAGE, clock_in_for_input, Write::ClockIn(LABOUR_MANAGE)),
         write!("factory.production_execution.labour.clock_out", "Clock out", "Close your own open labour entry.", LABOUR_RECORD, clock_out_input, Write::ClockOut(LABOUR_RECORD)),
         write!("factory.production_execution.labour.clock_out_for", "Clock someone out", "Close another worker's open labour entry.", LABOUR_MANAGE, clock_out_input, Write::ClockOut(LABOUR_MANAGE)),
@@ -638,6 +666,6 @@ inventory::submit! { Contribution::new(DEFINITIONS, "factory/production_executio
         summary: "Wastage, labour, measurements and the lists operators choose from.",
         keywords: &["wastage", "labour", "measurement", "clock", "capture"],
         capability: FLOOR_VIEW,
-        body: "These writes are the shop floor and its settings: wastage.record and wastage.correct; measurement.record and measurement.correct; labour.clock_in, clock_in_for, clock_out, clock_out_for, record, record_for and correct; wastage_reason, labour_role and measurement_type create and update. Each names company_id. A review runs the real write and rolls it back. Clock in and out for yourself with floor.view and labour.record. Use the _for operations to clock another worker with labour.manage. Those operations refuse your own user ID. Recording your own finished interval requires labour.manage and labour.record. Recording a finished interval for another worker or correcting labour requires labour.manage. Use wastage.list, measurement.list, labour.list, wastage_reason.list, labour_role.list, and measurement_type.list to find existing records before a write that takes an ID. Repeating an identical request_id returns the recorded row even if the reason, role, or measurement type has since been deactivated. A direct facade retry rolls back the no-write transaction. A shared plan can still log a base.agent_api.write action without creating another capture. No operation asks for a step-up code. Quantities are exact decimal strings.",
+        body: "These writes are the shop floor and its settings: wastage.record and wastage.correct; measurement.record and measurement.correct; labour.clock_in, clock_in_for, clock_out, clock_out_for, record, record_for and correct; wastage_reason, labour_role and measurement_type create and update. Each names company_id. A review runs the real write and rolls it back. Clock in and out for yourself with floor.view and labour.record. Use the _for operations to clock another worker with labour.manage. Those operations refuse your own user ID. Recording your own finished interval requires labour.manage and labour.record. Recording a finished interval for another worker or correcting labour requires labour.manage. Use wastage.list, measurement.list, labour.list, wastage_reason.list, labour_role.list, and measurement_type.list to find existing records before a write that takes an ID. Repeating an identical request_id returns the recorded row even if the reason, role, or measurement type has since been deactivated. A direct facade retry rolls back the no-write transaction. A shared plan can still log an action without creating another capture. No operation asks for a step-up code. Quantities are exact decimal strings.",
     }],
 }) }

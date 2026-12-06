@@ -242,15 +242,25 @@ impl Floor {
                     self.error = Some("Choose a labour role.".into());
                     return Ok(true);
                 };
-                let worker = bilibi_ui::params::positive_id(Some(s::get(d, "worker_user_id")))
-                    .unwrap_or(scope.user());
+                let picked = bilibi_ui::params::positive_id(Some(s::get(d, "worker_user_id")));
+                let worker = match picked {
+                    Some(id) => id,
+                    None if s::can(db, scope, caps::LABOUR_RECORD).await? => scope.user(),
+                    None => {
+                        self.error = Some("Choose a worker.".into());
+                        return Ok(true);
+                    }
+                };
                 let contract = labour_contract(
                     scope,
                     worker,
                     "factory.production_execution.labour.clock_in",
                     "factory.production_execution.labour.clock_in_for",
                 );
-                let input = json!({"company_id":company,"order_id":order,"request_id":s::get(d,"request_id"),"role_id":role,"worker_user_id":worker,"execution_id":self.run.as_ref().map(|r|r.id)});
+                let mut input = json!({"company_id":company,"order_id":order,"request_id":s::get(d,"request_id"),"role_id":role,"execution_id":self.run.as_ref().map(|r|r.id)});
+                if contract == "factory.production_execution.labour.clock_in_for" {
+                    input["worker_user_id"] = json!(worker);
+                }
                 (
                     os::submit_contract(
                         &self.pages.contracts,
@@ -310,15 +320,25 @@ impl Floor {
                     self.error = Some("Enter a start and stop time.".into());
                     return Ok(true);
                 };
-                let worker = bilibi_ui::params::positive_id(Some(s::get(d, "worker_user_id")))
-                    .unwrap_or(scope.user());
+                let picked = bilibi_ui::params::positive_id(Some(s::get(d, "worker_user_id")));
+                let worker = match picked {
+                    Some(id) => id,
+                    None if s::can(db, scope, caps::LABOUR_RECORD).await? => scope.user(),
+                    None => {
+                        self.error = Some("Choose a worker.".into());
+                        return Ok(true);
+                    }
+                };
                 let contract = labour_contract(
                     scope,
                     worker,
                     "factory.production_execution.labour.record",
                     "factory.production_execution.labour.record_for",
                 );
-                let input = json!({"company_id":company,"order_id":order,"request_id":s::get(d,"request_id"),"worker_user_id":worker,"role_id":bilibi_ui::params::positive_id(Some(s::get(d,"role_id"))),"execution_id":self.run.as_ref().map(|r|r.id),"started_at":start.to_string(),"stopped_at":stop.to_string(),"note":s::get(d,"note")});
+                let mut input = json!({"company_id":company,"order_id":order,"request_id":s::get(d,"request_id"),"role_id":bilibi_ui::params::positive_id(Some(s::get(d,"role_id"))),"execution_id":self.run.as_ref().map(|r|r.id),"started_at":start.to_string(),"stopped_at":stop.to_string(),"note":s::get(d,"note")});
+                if contract == "factory.production_execution.labour.record_for" {
+                    input["worker_user_id"] = json!(worker);
+                }
                 (
                     os::submit_contract(
                         &self.pages.contracts,
@@ -422,14 +442,18 @@ impl Floor {
                 view::hidden("labour", "role_id", &l.clock),
             ];
             if manage {
-                fields.push(s::select(
+                let mut select = s::select(
                     "labour",
                     "worker_user_id",
                     "Worker",
-                    "Me",
+                    if record { "Me" } else { "Choose a worker" },
                     &l.clock,
                     l.workers(true),
-                ));
+                );
+                if !record {
+                    select = select.required();
+                }
+                fields.push(select);
             }
             let choices = self.choices(
                 &l.roles,
@@ -523,7 +547,8 @@ impl Floor {
                 );
             }
             row.dom_id = Some(format!("labour-{id}"));
-            if v["stopped_at"].is_null() && (manage || (record && v["worker_user_id"] == l.own)) {
+            let is_own = v["worker_user_id"] == l.own;
+            if v["stopped_at"].is_null() && ((is_own && record) || (!is_own && manage)) {
                 row.actions
                     .push(&s::button("Clock out", "clock_out", &id, true)?);
             }
@@ -607,8 +632,9 @@ impl Floor {
                         "Worker",
                         "Choose a worker",
                         d,
-                        l.workers(false),
-                    ),
+                        l.workers(!record),
+                    )
+                    .required(),
                     s::select(
                         "entry",
                         "role_id",

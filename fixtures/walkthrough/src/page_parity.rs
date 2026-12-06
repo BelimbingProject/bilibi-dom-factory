@@ -71,6 +71,7 @@ async fn mount(
     db: &mut bilibi_database::Db,
     page: &PageService<Scope, DbError>,
     who: &Actor,
+    operation: &'static str,
 ) -> Result<State, Error> {
     let path = HashMap::new();
     let query = HashMap::new();
@@ -78,7 +79,7 @@ async fn mount(
         .0
         .mount(PageRequest {
             db,
-            operation: "units",
+            operation,
             scope: Some(&who.scope),
             path: &path,
             query: &query,
@@ -86,7 +87,7 @@ async fn mount(
             framed: false,
         })
         .await?
-        .ok_or("units page is not live")?;
+        .ok_or_else(|| format!("{operation} page is not live"))?;
     state
         .update(LiveRequest {
             db,
@@ -218,7 +219,7 @@ async fn main() -> Result<(), Error> {
     println!("{CREATE} step_up count: {}", step_up.len());
     verify("unit create declares no step-up", step_up.is_empty())?;
 
-    let mut state = mount(db, &pages, &manager).await?;
+    let mut state = mount(db, &pages, &manager, "units").await?;
     fire(db, app, &mut state, &manager, json!({"type": "new"})).await?;
     let page_code = "PAGEU";
     let page_name = " Page unit ";
@@ -271,14 +272,7 @@ async fn main() -> Result<(), Error> {
     )?;
     verify(
         "the agent saved the submitted unit and attributed the audit to the manager and connection",
-        saved_unit(
-            db,
-            agent_code,
-            agent_name,
-            "base.agent_api.write",
-            Some(connection),
-        )
-        .await?,
+        saved_unit(db, agent_code, agent_name, CREATE, Some(connection)).await?,
     )?;
     verify(
         "two units, two audit rows",
@@ -297,7 +291,7 @@ async fn main() -> Result<(), Error> {
         "SELECT count(*) FROM base_audit_mutations WHERE auditable_type='factory_inventory_units'",
     )
     .await?;
-    let mut viewer_page = mount(db, &pages, &viewer).await?;
+    let mut viewer_page = mount(db, &pages, &viewer, "units").await?;
     let denied = fire(
         db,
         app,
@@ -363,23 +357,56 @@ async fn main() -> Result<(), Error> {
             "input":{"company_id":1,"statuses":["Ready"],"default_currency_code":currency}
         }]})
     };
+    let valid_settings = settings_plan("USD");
+    let settings_review = curl(
+        &origin,
+        &manager_token,
+        "POST",
+        "/api/v1/plans",
+        Some(&valid_settings),
+    )?;
+    verify(
+        "the manager can review item settings",
+        settings_review["http_status"] == "200"
+            && settings_review["valid"] == true
+            && settings_review["plan_code"].is_null(),
+    )?;
     let configured = curl(
         &origin,
         &manager_token,
         "POST",
         "/api/v1/plans/commit",
-        Some(&settings_plan("USD")),
+        Some(&valid_settings),
     )?;
     verify(
         "the manager can save item setting overrides",
         configured["http_status"] == "200",
+    )?;
+    let invalid_settings = settings_plan("");
+    let invalid_review = curl(
+        &origin,
+        &manager_token,
+        "POST",
+        "/api/v1/plans",
+        Some(&invalid_settings),
+    )?;
+    verify(
+        "empty currency review shows currency error and no code",
+        invalid_review["http_status"] == "200"
+            && invalid_review["valid"] == false
+            && invalid_review["plan_code"].is_null()
+            && invalid_review["results"][0]["error"]["code"] == "invalid_input"
+            && invalid_review["results"][0]["error"]["fields"]
+                .to_string()
+                .to_lowercase()
+                .contains("currency"),
     )?;
     let invalid = curl(
         &origin,
         &manager_token,
         "POST",
         "/api/v1/plans/commit",
-        Some(&settings_plan("")),
+        Some(&invalid_settings),
     )?;
     verify(
         "empty currency is refused",
@@ -399,6 +426,191 @@ async fn main() -> Result<(), Error> {
         settings["http_status"] == "200"
             && settings["result"]["effective"] == expected
             && settings["result"]["overrides"] == expected,
+    )?;
+
+    // Browser material_types rejects unknown property-definition keys just like AI Connect.
+    let mut types_page = mount(db, &pages, &manager, "material_types").await?;
+    fire(db, app, &mut types_page, &manager, json!({"type": "new"})).await?;
+    let bad_type = fire(
+        db,
+        app,
+        &mut types_page,
+        &manager,
+        json!({
+            "type": "save_type",
+            "type[code]": "BADTYPE",
+            "type[name]": "Bad type",
+            "type[property_definitions]": r#"[{"key":"grade","label":"Grade","value_type":"string","requred":true}]"#
+        }),
+    )
+    .await?;
+    verify(
+        "browser material types reject unknown property-definition keys",
+        !bad_type.html.contains("Material type saved.")
+            && count(
+                db,
+                "SELECT count(*) FROM factory_inventory_material_types WHERE code='BADTYPE'",
+            )
+            .await?
+                == 0,
+    )?;
+
+    // Catalog edit reads (material_type.get, material.get) expose full definitions/properties
+    // while list reads stay narrow.
+    let type_plan = json!({"operations":[{
+        "key": "factory.inventory.material_type.create",
+        "input": {
+            "company_id": 1,
+            "code": "STEEL",
+            "name": "Steel",
+            "property_definitions": [{"key":"grade","label":"Grade","value_type":"string","required":true}]
+        }
+    }]});
+    let type_saved = curl(
+        &origin,
+        &manager_token,
+        "POST",
+        "/api/v1/plans/commit",
+        Some(&type_plan),
+    )?;
+    verify(
+        "material type created through AI Connect",
+        type_saved["http_status"] == "200",
+    )?;
+    let type_id = type_saved["results"][0]["result"]["result"]["record"]["id"]
+        .as_i64()
+        .ok_or("material type id")?;
+    let types_listed = curl(
+        &origin,
+        &viewer_token,
+        "POST",
+        "/api/v1/operations/factory.inventory.material_type.list/call",
+        Some(&json!({"input":{"company_id":1}})),
+    )?;
+    verify(
+        "material_type.list stays narrow",
+        types_listed["http_status"] == "200"
+            && types_listed["result"][0]["property_definition_count"] == 1
+            && types_listed["result"][0]
+                .get("property_definitions")
+                .is_none(),
+    )?;
+    let type_detail = curl(
+        &origin,
+        &viewer_token,
+        "POST",
+        "/api/v1/operations/factory.inventory.material_type.get/call",
+        Some(&json!({"input":{"company_id":1,"material_type_id":type_id}})),
+    )?;
+    verify(
+        "material_type.get returns property definitions",
+        type_detail["http_status"] == "200"
+            && type_detail["result"]["property_definitions"][0]["key"] == "grade"
+            && type_detail["result"]["property_definitions"][0]["required"] == true,
+    )?;
+
+    for capability in [
+        "commerce.inventory.item.create",
+        "commerce.inventory.item.update",
+    ] {
+        grants
+            .set_direct(
+                db,
+                &admin.scope,
+                manager.scope.user(),
+                capability,
+                Some(Direct::Allow(bilibi_authz::Reach::All)),
+            )
+            .await?;
+    }
+    let page_unit_id: i64 = db
+        .get()
+        .await?
+        .query_one(
+            "SELECT id FROM factory_inventory_units WHERE code=$1",
+            &[&page_code],
+        )
+        .await?
+        .get(0);
+    let mat_plan = json!({"operations":[{
+        "key": "factory.inventory.material.create",
+        "input": {
+            "company_id": 1,
+            "sku": "PARITY-MAT-1",
+            "title": "Parity plate",
+            "native_unit_id": page_unit_id,
+            "material_type_id": type_id,
+            "properties": {"grade": "A36"}
+        }
+    }]});
+    let mat_saved = curl(
+        &origin,
+        &manager_token,
+        "POST",
+        "/api/v1/plans/commit",
+        Some(&mat_plan),
+    )?;
+    verify(
+        "material created through AI Connect",
+        mat_saved["http_status"] == "200",
+    )?;
+    let item_id = mat_saved["results"][0]["result"]["result"]["record"]["item_id"]
+        .as_i64()
+        .ok_or("material item id")?;
+    let mats_listed = curl(
+        &origin,
+        &viewer_token,
+        "POST",
+        "/api/v1/operations/factory.inventory.material.list/call",
+        Some(&json!({"input":{"company_id":1}})),
+    )?;
+    verify(
+        "material.list stays narrow",
+        mats_listed["http_status"] == "200" && mats_listed["result"][0].get("properties").is_none(),
+    )?;
+    let mat_detail = curl(
+        &origin,
+        &viewer_token,
+        "POST",
+        "/api/v1/operations/factory.inventory.material.get/call",
+        Some(&json!({"input":{"company_id":1,"item_id":item_id}})),
+    )?;
+    verify(
+        "material.get returns recorded properties",
+        mat_detail["http_status"] == "200"
+            && mat_detail["result"]["properties"] == json!({"grade": "A36"}),
+    )?;
+    let mat_update = json!({"operations":[{
+        "key": "factory.inventory.material.update",
+        "input": {
+            "company_id": 1,
+            "item_id": item_id,
+            "title": "Parity plate updated",
+            "properties": mat_detail["result"]["properties"]
+        }
+    }]});
+    let mat_updated = curl(
+        &origin,
+        &manager_token,
+        "POST",
+        "/api/v1/plans/commit",
+        Some(&mat_update),
+    )?;
+    verify(
+        "material.update keeps recorded properties read from material.get",
+        mat_updated["http_status"] == "200"
+            && mat_updated["results"][0]["result"]["result"]["record"]["properties"]
+                == json!({"grade": "A36"}),
+    )?;
+
+    let ledger_guide = registry
+        .guides
+        .get("factory.inventory")
+        .ok_or("inventory guide missing")?;
+    verify(
+        "ledger guide omits unrelated receipt measurement expansion",
+        !ledger_guide.definition.body.contains("weighing_point_ref")
+            && !ledger_guide.definition.body.contains("receipt_measurement"),
     )?;
 
     let operations = plan("REVOKEDU", "Revoked unit");

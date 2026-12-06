@@ -1,9 +1,10 @@
 //! XP4 runtime proof through registered pages and audited facade mutations.
 //! Run after production-execution, shop-floor and floor-pages.
+use bilibi_agent_api::plans::{PlanAuthority, PlanIdentity, PlannedOperation, Plans};
 use bilibi_authz::grants::Grants;
 use bilibi_database::Error as DbError;
 use bilibi_factory_production_execution::ProductionExecution;
-use bilibi_tenancy::Scope;
+use bilibi_tenancy::{ProofFuture, Scope};
 use bilibi_ui::page::{LiveBody, LiveInput, LiveRequest, LiveState, PageRequest, PageService};
 use serde_json::{json, Value};
 use std::collections::HashMap;
@@ -28,6 +29,20 @@ impl std::ops::Deref for Session<'_> {
     type Target = Scope;
     fn deref(&self) -> &Scope {
         &self.scope
+    }
+}
+impl PlanAuthority for Session<'_> {
+    fn verify<'a>(
+        &'a self,
+        tx: &'a tokio_postgres::Transaction<'_>,
+    ) -> ProofFuture<'a, PlanIdentity> {
+        Box::pin(async move {
+            let scope = self.app.security.sessions.hold(tx, &self.token).await?;
+            Ok(PlanIdentity {
+                scope,
+                credential_binding: format!("browser:{}", self.token),
+            })
+        })
     }
 }
 async fn login<'a>(
@@ -626,6 +641,374 @@ async fn main() -> Result<(), Error> {
         !archived?.html.contains("Clocked in."),
     )?;
     drop(c);
+
+    // Item 6: Supervisor with labour.manage and without labour.record cannot see or use self-writes.
+    let self_clock = event(
+        db,
+        &mut floor,
+        &manager,
+        form(
+            "clock_in",
+            "labour",
+            &[
+                ("request_id", json!("xp4-sup-self-open")),
+                ("role_id", json!(id(&role).to_string())),
+            ],
+        ),
+    )
+    .await?;
+    verify(
+        "manager opens own clock before record denial",
+        self_clock.html.contains("Clocked in."),
+    )?;
+    let own_open = pe
+        .list_labour(db, &manager, company, order)
+        .await?
+        .into_iter()
+        .find(|v| v["request_id"] == "xp4-sup-self-open")
+        .ok_or("own open clock")?;
+    let own_open_id = id(&own_open);
+
+    grants
+        .set_direct(
+            db,
+            &admin,
+            manager.user(),
+            "factory.production-execution.labour.record",
+            Some(bilibi_authz::grants::Direct::Deny),
+        )
+        .await?;
+    let sup_body = floor
+        .update(LiveRequest {
+            db,
+            scope: &manager,
+            credential: &manager.token,
+            input: LiveInput::Refresh,
+        })
+        .await?;
+    let labour_form_start = sup_body
+        .html
+        .find("id=\"labour-form\"")
+        .ok_or("labour-form")?;
+    let labour_form_end = sup_body.html[labour_form_start..]
+        .find("</form>")
+        .map(|off| labour_form_start + off)
+        .unwrap_or(sup_body.html.len());
+    let labour_form_html = &sup_body.html[labour_form_start..labour_form_end];
+    let worker_select_start = sup_body
+        .html
+        .find("name=\"entry[worker_user_id]\"")
+        .ok_or("entry worker select")?;
+    let worker_select_end = sup_body.html[worker_select_start..]
+        .find("</select>")
+        .map(|off| worker_select_start + off)
+        .unwrap_or(sup_body.html.len());
+    let worker_select_html = &sup_body.html[worker_select_start..worker_select_end];
+    verify(
+        "supervisor without labour.record sees no self clock-in/clock-out/entry controls",
+        !labour_form_html.contains(">Me<")
+            && labour_form_html.contains("Choose a worker")
+            && !sup_body.html.contains("Clock out")
+            && !worker_select_html.contains(&format!("value=\"{}\"", manager.user())),
+    )?;
+    let self_denied = event(
+        db,
+        &mut floor,
+        &manager,
+        form(
+            "clock_in",
+            "labour",
+            &[
+                ("request_id", json!("xp4-sup-no-self")),
+                ("role_id", json!(id(&role).to_string())),
+            ],
+        ),
+    )
+    .await?;
+    verify(
+        "supervisor without labour.record is refused empty worker clock-in",
+        self_denied.html.contains("Choose a worker.") && !self_denied.html.contains("Clocked in."),
+    )?;
+    let other_clock = event(
+        db,
+        &mut floor,
+        &manager,
+        form(
+            "clock_in",
+            "labour",
+            &[
+                ("request_id", json!("xp4-sup-other-open")),
+                ("role_id", json!(id(&role).to_string())),
+                ("worker_user_id", json!(viewer.user().to_string())),
+            ],
+        ),
+    )
+    .await?;
+    verify(
+        "supervisor without labour.record can still clock in another worker",
+        other_clock.html.contains("Clocked in."),
+    )?;
+    let other_open = pe
+        .list_labour(db, &manager, company, order)
+        .await?
+        .into_iter()
+        .find(|v| v["request_id"] == "xp4-sup-other-open")
+        .ok_or("other open clock")?;
+    let other_out = event(
+        db,
+        &mut floor,
+        &manager,
+        json!({"type":"clock_out","id":id(&other_open).to_string()}),
+    )
+    .await?;
+    verify(
+        "supervisor without labour.record can still clock out another worker",
+        other_out.html.contains("Clocked out."),
+    )?;
+
+    grants
+        .set_direct(
+            db,
+            &admin,
+            manager.user(),
+            "factory.production-execution.labour.record",
+            Some(bilibi_authz::grants::Direct::Allow(
+                bilibi_authz::Reach::All,
+            )),
+        )
+        .await?;
+    let own_out = event(
+        db,
+        &mut floor,
+        &manager,
+        json!({"type":"clock_out","id":own_open_id.to_string()}),
+    )
+    .await?;
+    verify(
+        "restored own clock out succeeds",
+        own_out.html.contains("Clocked out."),
+    )?;
+
+    // Items 4, 8, 9: shared agent contracts for self labour, decimal measurement wire types, and write redaction.
+    let plans = app.services.get::<Plans>("base/agent_api.plans")?;
+    let self_clock_bad = plans
+        .preview(
+            db,
+            &manager,
+            &[PlannedOperation {
+                key: "factory.production_execution.labour.clock_in".into(),
+                input: json!({
+                    "company_id": company,
+                    "order_id": order,
+                    "request_id": "xp4-agent-self-worker-rejected",
+                    "role_id": id(&role),
+                    "worker_user_id": manager.user(),
+                }),
+            }],
+        )
+        .await?;
+    verify(
+        "self labour.clock_in rejects worker_user_id",
+        self_clock_bad["valid"] == false
+            && self_clock_bad["results"][0]["error"]["code"] == "invalid_input",
+    )?;
+    let self_record_bad = plans
+        .preview(
+            db,
+            &manager,
+            &[PlannedOperation {
+                key: "factory.production_execution.labour.record".into(),
+                input: json!({
+                    "company_id": company,
+                    "order_id": order,
+                    "request_id": "xp4-agent-self-record-rejected",
+                    "role_id": id(&role),
+                    "worker_user_id": manager.user(),
+                    "started_at": "2026-01-07T08:00:00Z",
+                    "stopped_at": "2026-01-07T09:00:00Z",
+                }),
+            }],
+        )
+        .await?;
+    verify(
+        "self labour.record rejects worker_user_id",
+        self_record_bad["valid"] == false
+            && self_record_bad["results"][0]["error"]["code"] == "invalid_input",
+    )?;
+    let self_record_ok = plans
+        .commit(
+            db,
+            &manager,
+            &manager,
+            &[PlannedOperation {
+                key: "factory.production_execution.labour.record".into(),
+                input: json!({
+                    "company_id": company,
+                    "order_id": order,
+                    "request_id": "xp4-agent-self-record-ok",
+                    "role_id": id(&role),
+                    "execution_id": run,
+                    "started_at": "2026-01-07T08:00:00Z",
+                    "stopped_at": "2026-01-07T09:00:00Z",
+                    "note": "Hidden labour note",
+                }),
+            }],
+        )
+        .await?;
+    let labour_rec = &self_record_ok["results"][0]["result"]["result"]["record"];
+    verify(
+        "self labour.record succeeds without worker_user_id and hides note, request_id, attribution",
+        labour_rec["id"].is_i64()
+            && labour_rec["worker_user_id"] == manager.user()
+            && labour_rec.get("note").is_none()
+            && labour_rec.get("request_id").is_none()
+            && labour_rec.get("recorded_by_id").is_none()
+            && labour_rec.get("stopped_by_id").is_none(),
+    )?;
+
+    let mtype = pe
+        .list_measurement_types(db, &manager, company, None)
+        .await?
+        .into_iter()
+        .find(|t| t["code"] == "XP4_TYPE")
+        .ok_or("XP4_TYPE")?;
+    let float_meas = plans
+        .preview(
+            db,
+            &manager,
+            &[PlannedOperation {
+                key: "factory.production_execution.measurement.record".into(),
+                input: json!({
+                    "company_id": company,
+                    "execution_id": run,
+                    "request_id": "xp4-meas-float",
+                    "measurement_type_id": id(&mtype),
+                    "value": 1.5,
+                }),
+            }],
+        )
+        .await?;
+    verify(
+        "decimal measurement rejects JSON float",
+        float_meas["valid"] == false,
+    )?;
+    let str_meas = plans
+        .commit(
+            db,
+            &manager,
+            &manager,
+            &[PlannedOperation {
+                key: "factory.production_execution.measurement.record".into(),
+                input: json!({
+                    "company_id": company,
+                    "execution_id": run,
+                    "request_id": "xp4-meas-str",
+                    "measurement_type_id": id(&mtype),
+                    "value": "1.5",
+                    "note": "Hidden measurement note",
+                }),
+            }],
+        )
+        .await?;
+    let meas_rec = &str_meas["results"][0]["result"]["result"]["record"];
+    verify(
+        "decimal measurement accepts string and hides note, request_id, attribution",
+        meas_rec["id"].is_i64()
+            && meas_rec["value"] == "1.5"
+            && meas_rec.get("note").is_none()
+            && meas_rec.get("request_id").is_none()
+            && meas_rec.get("recorded_by_id").is_none(),
+    )?;
+
+    let waste_seed = pe
+        .list_wastage(db, &manager, company, run)
+        .await?
+        .into_iter()
+        .next()
+        .ok_or("existing wastage for parity check")?;
+    let reason = pe
+        .list_wastage_reasons(db, &manager, company, None)
+        .await?
+        .into_iter()
+        .find(|r| r["code"] == "XP4_REASON")
+        .ok_or("XP4_REASON")?;
+    let waste_ok = plans
+        .commit(
+            db,
+            &manager,
+            &manager,
+            &[PlannedOperation {
+                key: "factory.production_execution.wastage.record".into(),
+                input: json!({
+                    "company_id": company,
+                    "execution_id": run,
+                    "request_id": "xp4-waste-parity",
+                    "reason_id": id(&reason),
+                    "item_id": waste_seed["item_id"],
+                    "location_id": waste_seed["location_id"],
+                    "identity_id": waste_seed["identity_id"],
+                    "quantity": "0.1",
+                    "observation": "counted",
+                    "note": "Wastage parity note",
+                }),
+            }],
+        )
+        .await?;
+    let waste_rec = &waste_ok["results"][0]["result"]["result"]["record"];
+    verify(
+        "wastage.record hides request_id and attribution while keeping list fields",
+        waste_rec["id"].is_i64()
+            && waste_rec["note"] == "Wastage parity note"
+            && waste_rec.get("request_id").is_none()
+            && waste_rec.get("recorded_by_id").is_none(),
+    )?;
+
+    // Without floor.view, write succeeds and redacts detail down to IDs.
+    grants
+        .set_direct(
+            db,
+            &admin,
+            manager.user(),
+            "factory.production-execution.floor.view",
+            Some(bilibi_authz::grants::Direct::Deny),
+        )
+        .await?;
+    let redacted_meas = plans
+        .commit(
+            db,
+            &manager,
+            &manager,
+            &[PlannedOperation {
+                key: "factory.production_execution.measurement.record".into(),
+                input: json!({
+                    "company_id": company,
+                    "execution_id": run,
+                    "request_id": "xp4-meas-redacted",
+                    "measurement_type_id": id(&mtype),
+                    "value": "2.0",
+                }),
+            }],
+        )
+        .await?;
+    let redacted_rec = &redacted_meas["results"][0]["result"]["result"]["record"];
+    verify(
+        "missing floor.view redacts write detail without failing the write",
+        redacted_rec["id"].is_i64()
+            && redacted_rec.get("value").is_none()
+            && redacted_rec.get("measurement_type_id").is_none(),
+    )?;
+    grants
+        .set_direct(
+            db,
+            &admin,
+            manager.user(),
+            "factory.production-execution.floor.view",
+            Some(bilibi_authz::grants::Direct::Allow(
+                bilibi_authz::Reach::All,
+            )),
+        )
+        .await?;
+
     println!("labour/configuration page walkthrough complete; order={order} run={run}");
     if std::env::var("BILIBI_FLOOR_SERVE").as_deref() == Ok("yes") {
         let listener = tokio::net::TcpListener::bind(std::env::var("BIND_ADDR")?).await?;

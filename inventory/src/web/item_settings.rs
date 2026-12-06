@@ -38,18 +38,10 @@ impl ItemSettings {
                 .say("You do not have permission to view item settings.");
             return Ok(());
         }
-        let inventory = ctx.inventory();
-        let loaded = async {
-            Ok::<_, crate::Error>((
-                inventory
-                    .item_settings(db, ctx.scope, ctx.company())
-                    .await?,
-                inventory
-                    .item_setting_overrides(db, ctx.scope, ctx.company())
-                    .await?,
-            ))
-        }
-        .await;
+        let loaded = ctx
+            .inventory()
+            .item_settings_and_overrides(db, ctx.scope, ctx.company())
+            .await;
         if let Some((settings, overrides)) = self.notice.take(loaded)? {
             self.settings = Some(settings);
             self.form = Form {

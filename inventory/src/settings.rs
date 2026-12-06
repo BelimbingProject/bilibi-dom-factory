@@ -71,6 +71,31 @@ async fn resolve(
     ))
 }
 
+fn resolve_pair(
+    statuses: Resolved,
+    currency: Resolved,
+) -> Result<(ItemSettings, ItemSettings), Error> {
+    let effective_statuses = statuses_of(&statuses.value)?;
+    let effective_currency = currency_of(&currency.value)?;
+    let effective = ItemSettings {
+        statuses: effective_statuses.clone(),
+        default_currency_code: effective_currency.clone(),
+    };
+    let overrides = ItemSettings {
+        statuses: if statuses.overridden {
+            effective_statuses
+        } else {
+            None
+        },
+        default_currency_code: if currency.overridden {
+            effective_currency
+        } else {
+            None
+        },
+    };
+    Ok((effective, overrides))
+}
+
 pub(crate) async fn effective(
     client: &(impl GenericClient + Sync),
     settings: &Settings,
@@ -78,10 +103,18 @@ pub(crate) async fn effective(
     company_id: i64,
 ) -> Result<ItemSettings, Error> {
     let (statuses, currency) = resolve(client, settings, scope, company_id).await?;
-    Ok(ItemSettings {
-        statuses: statuses_of(&statuses.value)?,
-        default_currency_code: currency_of(&currency.value)?,
-    })
+    Ok(resolve_pair(statuses, currency)?.0)
+}
+
+pub(crate) async fn read_both(
+    client: &(impl GenericClient + Sync),
+    settings: &Settings,
+    scope: &Scope,
+    company_id: i64,
+) -> Result<(ItemSettings, ItemSettings), Error> {
+    readable(client, scope, company_id).await?;
+    let (statuses, currency) = resolve(client, settings, scope, company_id).await?;
+    resolve_pair(statuses, currency)
 }
 
 pub(crate) async fn read(
@@ -90,8 +123,7 @@ pub(crate) async fn read(
     scope: &Scope,
     company_id: i64,
 ) -> Result<ItemSettings, Error> {
-    readable(client, scope, company_id).await?;
-    effective(client, settings, scope, company_id).await
+    Ok(read_both(client, settings, scope, company_id).await?.0)
 }
 
 /// The company's own overrides: each field is the company's value, or `None`
@@ -102,20 +134,7 @@ pub(crate) async fn overrides(
     scope: &Scope,
     company_id: i64,
 ) -> Result<ItemSettings, Error> {
-    readable(client, scope, company_id).await?;
-    let (statuses, currency) = resolve(client, settings, scope, company_id).await?;
-    Ok(ItemSettings {
-        statuses: if statuses.overridden {
-            statuses_of(&statuses.value)?
-        } else {
-            None
-        },
-        default_currency_code: if currency.overridden {
-            currency_of(&currency.value)?
-        } else {
-            None
-        },
-    })
+    Ok(read_both(client, settings, scope, company_id).await?.1)
 }
 
 /// Configures the company's item statuses and default currency as one write.
@@ -200,6 +219,18 @@ impl Inventory {
     ) -> Result<ItemSettings, Error> {
         let client = db.get().await.map_err(DatabaseError::from)?;
         overrides(&**client, &self.settings, scope, company_id).await
+    }
+
+    /// The company's effective item settings and its own overrides, derived
+    /// together from one resolved value per setting.
+    pub async fn item_settings_and_overrides(
+        &self,
+        db: &Db,
+        scope: &Scope,
+        company_id: i64,
+    ) -> Result<(ItemSettings, ItemSettings), Error> {
+        let client = db.get().await.map_err(DatabaseError::from)?;
+        read_both(&**client, &self.settings, scope, company_id).await
     }
 
     /// Configures the company's item statuses and default currency as one
