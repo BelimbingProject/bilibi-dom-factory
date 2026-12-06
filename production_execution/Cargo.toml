@@ -26,6 +26,7 @@ bilibi-module-registry.workspace = true
 bilibi-product.workspace = true
 bilibi-tenancy.workspace = true
 bilibi-user.workspace = true
+bilibi-workflow.workspace = true
 bilibi-factory-inventory = { path = "../inventory" }
 bilibi-factory-product-definition = { path = "../product_definition" }
 inventory.workspace = true

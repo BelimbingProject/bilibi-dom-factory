@@ -66,8 +66,9 @@ BILIBI_FACTORY_FIXTURE=disposable cargo run
 ```
 
 Set `CARGO_TARGET_DIR` to share build output with the Platform. The fixture
-creates its own data; production installs carry none (`seed-production` seeds
-nothing for Factory).
+creates its own data; production installs seed only the
+`factory.production_order` Workflow flow (`factory-production-order-flow-v1`)
+and no sample business records.
 
 XI2's walkthrough includes concurrent withdrawals and retries, conversion
 version preservation, weighed receipts, signed corrections, stock retirement,

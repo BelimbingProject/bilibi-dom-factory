@@ -24,8 +24,8 @@ Product Definition and posts through Inventory).
   `routing_version`, and an optional opaque `demand_ref`. The revisions are
   validated through `ProductDefinition::select_revisions` and retained on the
   order and on every execution. Orders start in `Created` (`version = 1`).
-- `release_order`, `start_order`, `end_order`: audited lifecycle transitions (`Created -> Released -> Started -> Ended`) recording `released_at`, `started_at`, and `ended_at` with optional `expected_version` optimistic concurrency fencing (`Conflict` on mismatch). Ending an order closes it against further live operation completions (`Order is ended`).
-- `get_order`, `list_orders`, `list_orders_filtered` (newest first, optional status/kind/search filters and pagination), `list_executions` (most recently completed first; 100 by default, at most 500), `get_execution`.
+- `release_order`, `start_order`, `end_order`: audited lifecycle transitions (`Created -> Released -> Started -> Ended`) routed through `base/workflow` (`factory.production_order` `SubjectAdapter` and `Flow`, seeded by `factory-production-order-flow-v1` via `bilibi_workflow::FLOW_SEEDS`), recording `released_at`, `started_at`, and `ended_at` with optional `expected_version` optimistic concurrency fencing (`Conflict` on mismatch), append-only status history (`Engine::history` / `order_history`), stage turnaround times (`tat`), and transition outbox records. Ending an order closes it against further live operation completions (`Order is ended`).
+- `get_order`, `list_orders`, `list_orders_filtered` (newest first, optional status/kind/search filters and pagination), `order_history`, `list_executions` (most recently completed first; 100 by default, at most 500), `get_execution`.
 - `complete_operation(order, Source, Completion)`: one routed operation, live
   or imported. Both validate and post identically; an import needs
   `factory.production-execution.import` instead of `configuration.manage` or
@@ -122,7 +122,9 @@ Nine tables with tenant and company ownership; product, resource and Inventory
 references are opaque IDs the sibling facades validated (no SQL dependence on
 their tables, no cross-container reference). PostgreSQL refuses UPDATE, DELETE
 and TRUNCATE on executions and overrides. Every saved row is audited with
-complete old/new data. There are no production seeds, domain CSS or JavaScript.
+complete old/new data. `factory.production_order` contributes a `SeedMode::Production`
+Workflow flow seed (`factory-production-order-flow-v1`); there is no sample data
+seed, domain CSS or JavaScript.
 Reviewed agent operations are described below.
 
 ## Shop-floor capture (XP2)
@@ -231,7 +233,7 @@ To exercise HTTP/MCP too, start `bilibi-web run` against that same database and 
 
 ## Production Orders UI
 
-`/factory/orders` (Production → Production orders) and `/factory/orders/{id}` deliver the full Production Order lifecycle UI (`Create`, `Release`, `Start`, `Record execution`, `End/Close`) using Platform `base/ui` components only (`PageVariant::List`/`Detail`, `FilterToolbar`, `FlexTable`, `Pagination`, `Combobox`, `Modal`, `ConfirmDialog`, `Facts`, `StatStrip`, `Fold`, `ErrorSummary`, `BackLink`). Every lifecycle and execution write calls its shared operation contract through `PageContracts`, declared in `PAGE_WRITES`.
+`/factory/orders` (Production → Production orders) and `/factory/orders/{id}` deliver the full Production Order lifecycle UI (`Create`, `Release`, `Start`, `Record execution`, `End/Close`) and `Status history` (`From`, `To`, `Stage duration`, `When` via `order_history`) using Platform `base/ui` components only (`PageVariant::List`/`Detail`, `FilterToolbar`, `FlexTable`, `Pagination`, `Combobox`, `Modal`, `ConfirmDialog`, `Facts`, `StatStrip`, `Fold`, `ErrorSummary`, `BackLink`). Every lifecycle and execution write calls its shared operation contract through `PageContracts`, declared in `PAGE_WRITES`.
 
 Run `lifecycle-and-editor` from `fixtures/walkthrough` on a freshly migrated disposable database to verify the guided Formula & Routing editor, BOM properties, full Production Order lifecycle transitions, live operation execution posting, closed-order refusal, and full AI parity; set `BILIBI_LIFECYCLE_SERVE=yes` to keep the composed app running for interactive browser verification.
 

@@ -208,6 +208,7 @@ async fn main() -> Result<(), Error> {
     let mut unit = pool.open();
     let db = &mut unit;
     bilibi_walkthrough_fixture::install(db).await?;
+    bilibi_walkthrough_fixture::set_instance_role(db, "development").await?;
     db.get()
         .await?
         .batch_execute(
@@ -217,6 +218,8 @@ async fn main() -> Result<(), Error> {
         )
         .await?;
     let app: &'static bilibi_web::App = Box::leak(Box::new(bilibi_web::App::new(&pool, &origin)?));
+    let modules = bilibi_web::modules()?;
+    bilibi_database::seeds::run(db, &modules, app.services.catalog()?, &app.services).await?;
     app.step_up.set_enforced(false);
     app.services
         .get::<Grants>("base/authz.grants")?
@@ -355,6 +358,9 @@ async fn main() -> Result<(), Error> {
             &PostingRequest {
                 request_id: "seed-raw-stock".into(),
                 evidence: "Initial fixture stock receipt".into(),
+                effective_at: Some(
+                    std::time::SystemTime::now() - std::time::Duration::from_secs(3600),
+                ),
                 lines: vec![
                     StockLine {
                         item_id: raw_a.id,

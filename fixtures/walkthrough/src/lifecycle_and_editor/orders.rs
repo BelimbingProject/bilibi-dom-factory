@@ -263,7 +263,45 @@ pub(crate) async fn prove_orders(
     verify(
         "order transitioned Started -> Ended",
         ended.html.contains("Production order ended and closed.")
+            && ended.html.contains("Status history")
+            && ended.html.contains("order-history-")
             && pe.get_order(db, &manager.scope, 1, order_id).await?.status == OrderStatus::Ended,
+    )?;
+    let workflow = app
+        .services
+        .get::<bilibi_workflow::Engine>(bilibi_workflow::SERVICE)?;
+    let ui_history = workflow
+        .history(
+            db,
+            &manager.scope,
+            "factory.production_order",
+            order_id,
+            None,
+            50,
+        )
+        .await?;
+    let ui_outbox: i64 = db
+        .get()
+        .await?
+        .query_one(
+            "SELECT count(*) FROM base_workflow_transition_outbox o JOIN base_workflow_status_history h ON h.id=o.history_id JOIN base_workflow_bindings b ON b.id=h.binding_id WHERE b.tenant_id=1 AND b.subject_type='factory.production_order' AND b.subject_id=$1",
+            &[&order_id],
+        )
+        .await?
+        .get(0);
+    verify(
+        "UI order lifecycle records Workflow history, TAT, and outbox rows",
+        ui_history.entries.len() == 3
+            && ui_history.entries[0].from_status == "created"
+            && ui_history.entries[0].status == "released"
+            && ui_history.entries[0].tat.is_none()
+            && ui_history.entries[1].from_status == "released"
+            && ui_history.entries[1].status == "started"
+            && ui_history.entries[1].tat.is_some()
+            && ui_history.entries[2].from_status == "started"
+            && ui_history.entries[2].status == "ended"
+            && ui_history.entries[2].tat.is_some()
+            && ui_outbox == 3,
     )?;
 
     // Live completion on Ended order refused
