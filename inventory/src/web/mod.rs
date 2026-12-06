@@ -48,6 +48,8 @@ mod posting;
 mod posting_catalog;
 mod posting_view;
 mod stock;
+mod stock_exceptions;
+mod stock_exceptions_view;
 mod stock_view;
 mod units;
 mod valuation;

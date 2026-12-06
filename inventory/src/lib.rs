@@ -26,6 +26,7 @@ use std::sync::Arc;
 mod access;
 mod agent_identity;
 mod agent_operations;
+mod agent_receiving;
 mod agent_valuation;
 mod authority;
 mod balance;
@@ -47,6 +48,7 @@ mod material_types;
 mod materials;
 mod posting_cost;
 mod property;
+mod receiving;
 mod revaluation;
 mod settings;
 mod units;
@@ -71,6 +73,10 @@ pub use locations::{Location, NewLocation};
 pub use material_types::{MaterialType, MaterialTypeUpdate, NewMaterialType};
 pub use materials::{Material, MaterialTyping};
 pub use property::{PropertyDefinition, VALUE_TYPES};
+pub use receiving::{
+    PurchaseReceipt, PurchaseReceiptKind, PurchaseReceiptStatus, ResolvePurchaseReceipt,
+    SUBSCRIBER as RECEIVING_SUBSCRIBER, WORKER_ID as RECEIVING_WORKER,
+};
 pub use rust_decimal::Decimal;
 pub use serde_json::{Map, Value};
 pub use settings::ItemSettings;
@@ -97,6 +103,7 @@ pub struct Inventory {
     mutations: Arc<MutationBoundary>,
     pub(crate) settings: Arc<Settings>,
     authentication: Arc<Authentication>,
+    pub(crate) ports: Arc<bilibi_ports::Ports>,
     /// The production posting authorities contributed at link time.
     authorities: Vec<&'static PostingAuthority>,
 }
@@ -1333,8 +1340,8 @@ inventory::submit! {
         layer: Layer::Domains,
         dependencies: &[
             "base/agent_api", "base/authz", "base/database", "base/datetime", "base/events",
-            "base/locale", "base/menu", "base/module_registry", "base/party_ids", "base/queue",
-            "base/settings", "base/tenancy", "base/ui", "core/company",
+            "base/locale", "base/menu", "base/module_registry", "base/party_ids", "base/ports",
+            "base/queue", "base/settings", "base/tenancy", "base/ui", "core/company",
         ],
         migrations: &[
             (
@@ -1361,6 +1368,10 @@ inventory::submit! {
                 "factory-inventory-006-delivery-deductions",
                 include_str!("../migrations/006-delivery-deductions.sql"),
             ),
+            (
+                "factory-inventory-007-receiving-receipts",
+                include_str!("../migrations/007-receiving-receipts.sql"),
+            ),
         ],
         services: &[Service {
             id: SERVICE,
@@ -1369,6 +1380,7 @@ inventory::submit! {
                     mutations: services.get("base/database.mutations")?,
                     settings: services.get("base/settings.store")?,
                     authentication: services.get("base/tenancy.authentication")?,
+                    ports: services.get(bilibi_ports::SERVICE)?,
                     // Services.catalog is published after factories, as Settings notes.
                     authorities: authority::registered(
                         bilibi_module_registry::Catalog::discover(&bilibi_module_registry::discover()?)?
@@ -1393,6 +1405,9 @@ inventory::submit! {
         }, Service {
             id: delivery::WORKER_SERVICE,
             factory: |services| Ok(delivery::worker_service(services.get(SERVICE)?)),
+        }, Service {
+            id: receiving::WORKER_SERVICE,
+            factory: |services| Ok(receiving::worker_service(services.get(SERVICE)?)),
         }],
     }
 }

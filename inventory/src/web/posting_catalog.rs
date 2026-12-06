@@ -1,6 +1,6 @@
 //! Choices and labels shared by the stock and lot pages.
 use super::{valuation_shared::quantity_with_unit, Ctx, Notice};
-use crate::{ledger_request::Observation, IdentityKind, Location, MaterialTransaction};
+use crate::{ledger_request::Observation, IdentityKind, Location, MaterialTransaction, Unit};
 use bilibi_database::{Db, Error, Result};
 use bilibi_ui::Choice;
 use std::collections::HashMap;
@@ -11,12 +11,14 @@ pub(super) struct MaterialChoice {
     pub(super) sku: String,
     pub(super) title: String,
     pub(super) unit_code: String,
+    pub(super) lot_tracked: bool,
 }
 
 #[derive(Clone, Debug)]
 pub(super) struct Catalog {
     pub(super) materials: Vec<MaterialChoice>,
     pub(super) locations: Vec<Location>,
+    pub(super) units: Vec<Unit>,
     pub(super) identities: Vec<crate::ListedIdentity>,
     pub(super) transactions: Vec<MaterialTransaction>,
 }
@@ -26,23 +28,33 @@ impl Catalog {
         Self {
             materials: Vec::new(),
             locations: Vec::new(),
+            units: Vec::new(),
             identities: Vec::new(),
             transactions: Vec::new(),
         }
     }
 
     pub(super) async fn load(db: &Db, ctx: &Ctx<'_>, notice: &mut Notice) -> Result<Option<Self>> {
+        Self::load_for(db, ctx, ctx.company(), notice).await
+    }
+
+    pub(super) async fn load_for(
+        db: &Db,
+        ctx: &Ctx<'_>,
+        company_id: i64,
+        notice: &mut Notice,
+    ) -> Result<Option<Self>> {
         let inventory = ctx.inventory();
         let Some(materials) = notice.take(
             inventory
-                .list_materials(db, ctx.scope, ctx.company(), Some(500))
+                .list_materials(db, ctx.scope, company_id, Some(500))
                 .await,
         )?
         else {
             return Ok(None);
         };
         let titles = match inventory
-            .list_items(db, ctx.scope, ctx.company(), None, Some(500))
+            .list_items(db, ctx.scope, company_id, None, Some(500))
             .await
         {
             Ok(rows) => rows
@@ -57,7 +69,15 @@ impl Catalog {
         };
         let Some(locations) = notice.take(
             inventory
-                .list_locations(db, ctx.scope, ctx.company(), Some(500))
+                .list_locations(db, ctx.scope, company_id, Some(500))
+                .await,
+        )?
+        else {
+            return Ok(None);
+        };
+        let Some(units) = notice.take(
+            inventory
+                .list_units(db, ctx.scope, company_id, Some(500))
                 .await,
         )?
         else {
@@ -65,7 +85,7 @@ impl Catalog {
         };
         let Some(identities) = notice.take(
             inventory
-                .list_identities(db, ctx.scope, ctx.company(), None, None, None, Some(500))
+                .list_identities(db, ctx.scope, company_id, None, None, None, Some(500))
                 .await,
         )?
         else {
@@ -73,7 +93,7 @@ impl Catalog {
         };
         let Some(transactions) = notice.take(
             inventory
-                .list_transactions(db, ctx.scope, ctx.company(), None, None, Some(100))
+                .list_transactions(db, ctx.scope, company_id, None, None, Some(100))
                 .await,
         )?
         else {
@@ -90,9 +110,11 @@ impl Catalog {
                         .cloned()
                         .unwrap_or(material.sku),
                     unit_code: material.native_unit.code,
+                    lot_tracked: material.lot_tracked,
                 })
                 .collect(),
             locations,
+            units,
             identities,
             transactions,
         }))

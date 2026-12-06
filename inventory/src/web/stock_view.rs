@@ -8,13 +8,82 @@ use super::{
 };
 use bilibi_database::{Db, Result};
 use bilibi_ui::{
-    choices, list_state::PageCounts, status_badge, BadgeKind, Card, Cell, EmptyState,
-    FilterToolbar, FlexRow, FlexTable, Html, PageVariant, Pagination, RecordLink, TableEmpty,
-    ToolbarControl,
+    choices, list_state::PageCounts, params, status_badge, BadgeKind, Card, Cell, EmptyState,
+    FilterToolbar, FlexRow, FlexTable, Html, PageVariant, Pagination, RecordLink, Tab, TableEmpty,
+    Tabs, ToolbarControl,
 };
+use std::collections::HashMap;
 
 pub(super) async fn render(page: &mut Stock, db: &Db, ctx: &Ctx<'_>) -> Result<String> {
     let manage = ctx.can_manage(db).await?;
+    let exceptions_tab = page.is_exceptions_tab();
+
+    let mut movements_query = HashMap::new();
+    let mut exceptions_query = HashMap::from([("tab".into(), "exceptions".into())]);
+    if let Some(company) = page.company_query.as_deref().filter(|c| !c.is_empty()) {
+        movements_query.insert("company".into(), company.to_owned());
+        exceptions_query.insert("company".into(), company.to_owned());
+    }
+    let movements_href = params::address("/factory/stock", &movements_query);
+    let exceptions_href = params::address("/factory/stock", &exceptions_query);
+    let exceptions_label = if page.exceptions.open_count > 0 {
+        format!("Receiving exceptions ({})", page.exceptions.open_count)
+    } else {
+        "Receiving exceptions".into()
+    };
+
+    let mut body = super::render(Tabs {
+        id: "stock-tabs",
+        label: "Stock views",
+        class: "mt-4",
+        tabs: vec![
+            Tab {
+                id: "stock-tab-movements",
+                ..Tab::patch(&movements_href, "Movements", !exceptions_tab)
+            },
+            Tab {
+                id: "stock-tab-exceptions",
+                ..Tab::patch(&exceptions_href, &exceptions_label, exceptions_tab)
+            },
+        ],
+    })?;
+
+    if exceptions_tab {
+        body.push(
+            &super::stock_exceptions_view::render_tab(
+                &mut page.exceptions,
+                &page.pages,
+                db,
+                ctx,
+                &page.list,
+                &page.catalog,
+                page.framed,
+                manage,
+            )
+            .await?,
+        );
+        let actions = if manage && page.exceptions.company_id.is_some() {
+            super::buttons(vec![action(
+                "stock-receiving-location-header",
+                "Receiving location",
+                "open_receiving_location",
+                None,
+            )?])?
+        } else {
+            Html::EMPTY
+        };
+        return posting_view::shell(
+            "stock-index",
+            PageVariant::List,
+            "Stock",
+            DESCRIPTION,
+            Html::EMPTY,
+            actions,
+            &page.notice,
+            body,
+        );
+    }
+
     let display = super::valuation_shared::display_context(&page.pages, db, ctx.scope).await?;
     let _ = page.columns.load(&page.rows, |row| row.id.to_string());
     let rows = page
@@ -53,7 +122,7 @@ pub(super) async fn render(page: &mut Stock, db: &Db, ctx: &Ctx<'_>) -> Result<S
         })
         .collect::<Result<Vec<_>>>()?;
     let form = page.list.filters_form();
-    let mut body = super::render(FilterToolbar {
+    body.push(&super::render(FilterToolbar {
         class: "mt-4",
         ..FilterToolbar::new(
             "stock-filters",
@@ -99,7 +168,7 @@ pub(super) async fn render(page: &mut Stock, db: &Db, ctx: &Ctx<'_>) -> Result<S
                 ),
             ],
         )
-    })?;
+    })?);
     let materials = page.catalog.materials.len();
     let locations = page.catalog.locations.len();
     let allowed = |name: &str| {

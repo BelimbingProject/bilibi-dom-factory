@@ -49,6 +49,7 @@ bilibi-tenancy = { path = "../../../../base/tenancy" }
 bilibi-factory-inventory = { path = "../../inventory" }
 bilibi-factory-product-definition = { path = "../../product_definition" }
 bilibi-factory-production-execution = { path = "../../production_execution" }
+bilibi-ports = { path = "../../../../base/ports" }
 bilibi-audit = { path = "../../../../base/audit" }
 bilibi-walkthrough-fixture = { path = "../../../../../fixtures/walkthrough" }
 bilibi-web = { path = "../../../../web" }
@@ -109,3 +110,8 @@ path = "src/page_parity.rs"
 [[bin]]
 name = "stock-pages"
 path = "src/stock_pages.rs"
+
+# Supply Chain purchase receiving subscriber, lot tracking, and exceptions proof.
+[[bin]]
+name = "purchase-receipts"
+path = "src/purchase_receipts.rs"
