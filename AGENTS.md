@@ -25,9 +25,9 @@ confirmations verbatim.
   and optional synchronous reads when mounted use Base ports (`apps/base/ports/README.md`,
   handling `Unavailable`). Factory Inventory subscribes to
   `commerce/sales.delivery_delivered` version 1 (`inventory/README.md`, Delivery issues),
-  `supply_chain/receiving.goods_received` / `receipt_reversed` version 1
-  (`inventory/README.md`, Purchase receiving), and
-  `supply_chain/warehouse.shipment_shipped` / `receipt_received` / `order_closed`
+  `supply_chain/receiving.goods_received` / `receipt_reversed` / `landed_cost_posted` /
+  `landed_cost_reversed` version 1 (`inventory/README.md`, Purchase receiving & Landed costs),
+  and `supply_chain/warehouse.shipment_shipped` / `receipt_received` / `order_closed`
   version 1 (`inventory/README.md`, Warehouse transfers).
 - Between modules of this Domain, depend only on a facade, declared in the
   module's descriptor and `Cargo.toml`, only where Bilimbi has the same edge
@@ -87,7 +87,10 @@ confirmations verbatim.
 - Keep native ledger arithmetic in PostgreSQL, not `rust_decimal`: its
   `numeric(36,12)` quantities exceed Decimal's precision. Use the Inventory
   posting facade, not entry inserts, to preserve locking and retry semantics
-  (contract: `inventory/README.md`, "Material Transaction ledger").
+  (contract: `inventory/README.md`, "Material Transaction ledger"). Post open-period
+  landed cost adjustments via `landed_cost::settlement` (carrying explicit
+  `effective_at` and `counterpart_role`, never `cost_basis` rows or rewriting
+  closed periods).
 - Post production only through Inventory's four production postings, passing
   your module's private `static PostingAuthority` contributed to
   `POSTING_AUTHORITIES` (`inventory/src/authority.rs`); never carry production

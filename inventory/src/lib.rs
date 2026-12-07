@@ -26,6 +26,7 @@ use std::sync::Arc;
 mod access;
 mod accounting_events;
 mod agent_identity;
+mod agent_landed_cost;
 mod agent_operations;
 mod agent_receiving;
 mod agent_sales_return;
@@ -44,6 +45,7 @@ mod error;
 mod genealogy;
 mod import;
 mod items;
+mod landed_cost;
 mod ledger;
 mod ledger_math;
 mod ledger_reads;
@@ -74,6 +76,10 @@ pub use delivery::{
 pub use error::{Error, FieldError};
 pub use genealogy::{Identity, IdentityPosition, ListedIdentity, Trace, TraceLink};
 pub use items::{Item, ItemUpdate, NewItem};
+pub use landed_cost::{
+    LandedCostEvent, LandedCostEventKind, LandedCostEventStatus,
+    SUBSCRIBER as LANDED_COST_SUBSCRIBER, WORKER_ID as LANDED_COST_WORKER,
+};
 pub use ledger::{Entry, GenealogyLink, MaterialTransaction, StockPosition};
 pub(crate) use ledger_request::TransactionKind;
 pub use ledger_request::{
@@ -121,6 +127,7 @@ fn limit(requested: Option<i64>) -> Result<i64> {
 pub struct Inventory {
     pub(crate) mutations: Arc<MutationBoundary>,
     pub(crate) settings: Arc<Settings>,
+    pub(crate) currencies: Arc<bilibi_currency::Currencies>,
     pub(crate) ports: Arc<bilibi_ports::Ports>,
     pub(crate) events: Arc<bilibi_events::Events>,
     /// The production posting authorities contributed at link time.
@@ -170,6 +177,7 @@ inventory::submit! {
             "base/agent_api", "base/authz", "base/database", "base/datetime", "base/events",
             "base/locale", "base/menu", "base/module_registry", "base/party_ids", "base/ports",
             "base/queue", "base/settings", "base/tenancy", "base/ui", "core/company",
+            "core/currency",
         ],
         migrations: &[
             (
@@ -216,6 +224,10 @@ inventory::submit! {
                 "factory-inventory-011-sales-returns",
                 include_str!("../migrations/011-sales-returns.sql"),
             ),
+            (
+                "factory-inventory-012-landed-costs",
+                include_str!("../migrations/012-landed-costs.sql"),
+            ),
         ],
         services: &[Service {
             id: SERVICE,
@@ -223,6 +235,7 @@ inventory::submit! {
                 let inventory = Arc::new(Inventory {
                     mutations: services.get("base/database.mutations")?,
                     settings: services.get("base/settings.store")?,
+                    currencies: services.get(bilibi_currency::SERVICE)?,
                     ports: services.get(bilibi_ports::SERVICE)?,
                     events: services.get(bilibi_events::SERVICE)?,
                     // Services.catalog is published after factories, as Settings notes.
@@ -258,6 +271,9 @@ inventory::submit! {
         }, Service {
             id: sales_return::WORKER_SERVICE,
             factory: |services| Ok(sales_return::worker_service(services.get(SERVICE)?)),
+        }, Service {
+            id: landed_cost::WORKER_SERVICE,
+            factory: |services| Ok(landed_cost::worker_service(services.get(SERVICE)?)),
         }],
     }
 }

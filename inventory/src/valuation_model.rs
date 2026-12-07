@@ -14,6 +14,7 @@ pub enum CostEntryKind {
     CostBasis,
     Revaluation,
     PeriodAdjustment,
+    LandedCost,
 }
 
 impl CostEntryKind {
@@ -23,6 +24,7 @@ impl CostEntryKind {
             Self::CostBasis => "cost_basis",
             Self::Revaluation => "revaluation",
             Self::PeriodAdjustment => "period_adjustment",
+            Self::LandedCost => "landed_cost",
         }
     }
 
@@ -32,6 +34,7 @@ impl CostEntryKind {
             "cost_basis" => Some(Self::CostBasis),
             "revaluation" => Some(Self::Revaluation),
             "period_adjustment" => Some(Self::PeriodAdjustment),
+            "landed_cost" => Some(Self::LandedCost),
             _ => None,
         }
     }
@@ -46,6 +49,7 @@ pub enum CostSource {
     WacdIssue,
     Transfer,
     PeriodRecalculation,
+    LandedCost,
 }
 
 impl CostSource {
@@ -56,6 +60,7 @@ impl CostSource {
             Self::WacdIssue => "wacd_issue",
             Self::Transfer => "transfer",
             Self::PeriodRecalculation => "period_recalculation",
+            Self::LandedCost => "landed_cost",
         }
     }
 
@@ -66,6 +71,7 @@ impl CostSource {
             "wacd_issue" => Some(Self::WacdIssue),
             "transfer" => Some(Self::Transfer),
             "period_recalculation" => Some(Self::PeriodRecalculation),
+            "landed_cost" => Some(Self::LandedCost),
             _ => None,
         }
     }

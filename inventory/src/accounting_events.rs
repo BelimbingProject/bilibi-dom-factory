@@ -89,6 +89,7 @@ struct CostEventRow {
     tx_kind: String,
     entry_kind: String,
     cost_source: String,
+    explicit_counterpart_role: Option<String>,
     item_id: i64,
     sku: String,
     lot_id: Option<i64>,
@@ -189,6 +190,15 @@ impl CostEventRow {
     }
 
     fn counterpart_role(&self) -> &'static str {
+        if let Some(role) = self.explicit_counterpart_role.as_deref() {
+            return match role {
+                "goods_received_not_invoiced" => "goods_received_not_invoiced",
+                "work_in_progress" => "work_in_progress",
+                "cost_of_goods_sold" => "cost_of_goods_sold",
+                "inventory_transfer" => "inventory_transfer",
+                _ => "variance",
+            };
+        }
         match self.tx_kind.as_str() {
             "receipt" => {
                 if self.is_sales_return {
@@ -240,7 +250,7 @@ impl CostEventRow {
 
     fn movement_kind(&self) -> &'static str {
         match self.entry_kind.as_str() {
-            "cost_basis" => "cost_basis_adjustment",
+            "cost_basis" | "landed_cost" => "cost_basis_adjustment",
             "revaluation" => "revaluation",
             "period_adjustment" => "period_adjustment",
             _ => match self.tx_kind.as_str() {
@@ -450,6 +460,7 @@ pub(crate) async fn emit_for_cost_entries(
                t.kind AS tx_kind,
                c.entry_kind,
                c.cost_source,
+               c.counterpart_role AS explicit_counterpart_role,
                m.item_id,
                i.sku,
                e.identity_id AS lot_id,
@@ -460,8 +471,8 @@ pub(crate) async fn emit_for_cost_entries(
                c.unit_cost::text AS unit_cost,
                c.extended_cost::text AS amount,
                c.currency_code,
-               (t.effective_at AT TIME ZONE $4)::date::text AS effective_date,
-               to_char((t.effective_at AT TIME ZONE $4)::date, 'YYYY-MM') AS effective_period,
+               (COALESCE(c.effective_at, t.effective_at) AT TIME ZONE $4)::date::text AS effective_date,
+               to_char((COALESCE(c.effective_at, t.effective_at) AT TIME ZONE $4)::date, 'YYYY-MM') AS effective_period,
                c.closing_id,
                CASE WHEN cl.id IS NOT NULL THEN to_char(cl.period_start, 'YYYY-MM') ELSE NULL END AS closing_period,
                cl.run_number AS closing_run_number,
@@ -574,6 +585,7 @@ pub(crate) async fn emit_for_cost_entries(
             tx_kind: row.get("tx_kind"),
             entry_kind: row.get("entry_kind"),
             cost_source: row.get("cost_source"),
+            explicit_counterpart_role: row.get("explicit_counterpart_role"),
             item_id: row.get("item_id"),
             sku: row.get("sku"),
             lot_id: row.get("lot_id"),

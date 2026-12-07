@@ -167,6 +167,7 @@ pub(super) fn entry_kind_badge(kind: CostEntryKind) -> Html {
         CostEntryKind::CostBasis => status_badge(BadgeKind::Success, "Cost basis"),
         CostEntryKind::Revaluation => status_badge(BadgeKind::Warning, "WACD revaluation"),
         CostEntryKind::PeriodAdjustment => status_badge(BadgeKind::Warning, "Period adjustment"),
+        CostEntryKind::LandedCost => status_badge(BadgeKind::Success, "Landed cost"),
     }
 }
 
@@ -177,6 +178,7 @@ pub(super) fn cost_source_label(source: CostSource) -> &'static str {
         CostSource::WacdIssue => "WACD issue",
         CostSource::Transfer => "Transfer",
         CostSource::PeriodRecalculation => "Period recalculation",
+        CostSource::LandedCost => "Landed cost",
     }
 }
 

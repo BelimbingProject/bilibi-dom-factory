@@ -169,15 +169,25 @@ pub(crate) async fn plan_open_wacd(
             "SELECT
                COALESCE(
                  (SELECT (GREATEST(max(period_end), $4::text::date) + 1)::text FROM factory_inventory_closings WHERE tenant_id=$1 AND company_id=$2),
-                 (SELECT min((t.effective_at AT TIME ZONE $3)::date)::text
+                 LEAST(
+                   (SELECT min((t.effective_at AT TIME ZONE $3)::date)::text
+                    FROM factory_inventory_transactions t
+                    WHERE t.tenant_id=$1 AND t.company_id=$2
+                      AND EXISTS(SELECT 1 FROM factory_inventory_transaction_entries e WHERE e.company_id=t.company_id AND e.transaction_id=t.id AND e.role='stock')),
+                   (SELECT min((c.effective_at AT TIME ZONE $3)::date)::text
+                    FROM factory_inventory_cost_entries c
+                    WHERE c.tenant_id=$1 AND c.company_id=$2 AND c.entry_kind='landed_cost')
+                 )
+               ) AS p_start,
+               GREATEST(
+                 (SELECT max((t.effective_at AT TIME ZONE $3)::date)::text
                   FROM factory_inventory_transactions t
                   WHERE t.tenant_id=$1 AND t.company_id=$2
-                    AND EXISTS(SELECT 1 FROM factory_inventory_transaction_entries e WHERE e.company_id=t.company_id AND e.transaction_id=t.id AND e.role='stock'))
-               ) AS p_start,
-               (SELECT max((t.effective_at AT TIME ZONE $3)::date)::text
-                FROM factory_inventory_transactions t
-                WHERE t.tenant_id=$1 AND t.company_id=$2
-                  AND EXISTS(SELECT 1 FROM factory_inventory_transaction_entries e WHERE e.company_id=t.company_id AND e.transaction_id=t.id AND e.role='stock')) AS p_end",
+                    AND EXISTS(SELECT 1 FROM factory_inventory_transaction_entries e WHERE e.company_id=t.company_id AND e.transaction_id=t.id AND e.role='stock')),
+                 (SELECT max((c.effective_at AT TIME ZONE $3)::date)::text
+                  FROM factory_inventory_cost_entries c
+                  WHERE c.tenant_id=$1 AND c.company_id=$2 AND c.entry_kind='landed_cost')
+               ) AS p_end",
             &[&tenant, &company, &timezone, &closing_end],
         )
         .await?;

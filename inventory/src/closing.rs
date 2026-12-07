@@ -179,6 +179,13 @@ async fn check_period_sequence(
                JOIN factory_inventory_transaction_entries e ON e.company_id=t.company_id AND e.transaction_id=t.id
                WHERE t.tenant_id=$1 AND t.company_id=$2 AND e.role='stock'
                  AND (t.effective_at AT TIME ZONE $4)::date < $3::text::date
+               UNION
+               SELECT DISTINCT
+                 EXTRACT(YEAR FROM (c.effective_at AT TIME ZONE $4)::date)::integer AS yr,
+                 EXTRACT(MONTH FROM (c.effective_at AT TIME ZONE $4)::date)::integer AS mo
+               FROM factory_inventory_cost_entries c
+               WHERE c.tenant_id=$1 AND c.company_id=$2 AND c.entry_kind='landed_cost'
+                 AND (c.effective_at AT TIME ZONE $4)::date < $3::text::date
              )
              SELECT m.yr, m.mo
              FROM months m

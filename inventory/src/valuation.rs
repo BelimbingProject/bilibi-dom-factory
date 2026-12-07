@@ -421,15 +421,15 @@ pub(crate) async fn get_valuation_authorized(
                    FROM factory_inventory_cost_entries c
                    JOIN factory_inventory_transactions t ON t.company_id=c.company_id AND t.id=c.transaction_id
                    WHERE c.tenant_id=$1 AND c.company_id=$2 AND c.material_id=$3
-                     AND ($4::text IS NULL OR (t.effective_at AT TIME ZONE $5)::date <= $4::text::date)
+                     AND ($4::text IS NULL OR (COALESCE(c.effective_at, t.effective_at) AT TIME ZONE $5)::date <= $4::text::date)
                  ), 0) AS val,
                  COALESCE((
                    SELECT c.unit_cost
                    FROM factory_inventory_cost_entries c
                    JOIN factory_inventory_transactions t ON t.company_id=c.company_id AND t.id=c.transaction_id
                    WHERE c.tenant_id=$1 AND c.company_id=$2 AND c.material_id=$3
-                     AND ($4::text IS NULL OR (t.effective_at AT TIME ZONE $5)::date <= $4::text::date)
-                   ORDER BY (t.effective_at AT TIME ZONE $5)::date DESC, c.id DESC LIMIT 1
+                     AND ($4::text IS NULL OR (COALESCE(c.effective_at, t.effective_at) AT TIME ZONE $5)::date <= $4::text::date)
+                   ORDER BY (COALESCE(c.effective_at, t.effective_at) AT TIME ZONE $5)::date DESC, c.id DESC LIMIT 1
                  ), 0) AS last_uc,
                  (
                    SELECT max((t.effective_at AT TIME ZONE $5)::date)::text
@@ -546,8 +546,8 @@ impl Inventory {
                        AND ($4::bigint IS NULL OR c.transaction_id=$4)
                        AND ($5::bigint IS NULL OR c.closing_id=$5)
                        AND ($6::text IS NULL OR c.entry_kind=$6)
-                       AND ($7::text IS NULL OR (t.effective_at AT TIME ZONE $10)::date >= $7::text::date)
-                       AND ($8::text IS NULL OR (t.effective_at AT TIME ZONE $10)::date <= $8::text::date)
+                       AND ($7::text IS NULL OR (COALESCE(c.effective_at, t.effective_at) AT TIME ZONE $10)::date >= $7::text::date)
+                       AND ($8::text IS NULL OR (COALESCE(c.effective_at, t.effective_at) AT TIME ZONE $10)::date <= $8::text::date)
                        AND ($9 = '' OR strpos(lower(i.sku), $9) > 0 OR strpos(lower(COALESCE(cl.material_title, i.title)), $9) > 0
                          OR strpos(lower(l.code), $9) > 0 OR strpos(lower(c.evidence), $9) > 0)";
         let args: [&(dyn tokio_postgres::types::ToSql + Sync); 10] = [
@@ -576,7 +576,7 @@ impl Inventory {
         let offset = offset.min(total.saturating_sub(1).max(0) / limit * limit);
         let rows = client
             .query(
-                &format!("SELECT {COST_ENTRY_COLUMNS}, (t.effective_at AT TIME ZONE $10)::date::text AS effective_date FROM {COST_ENTRY_FROM} {predicate} ORDER BY c.id DESC LIMIT $11 OFFSET $12"),
+                &format!("SELECT {COST_ENTRY_COLUMNS}, (COALESCE(c.effective_at, t.effective_at) AT TIME ZONE $10)::date::text AS effective_date FROM {COST_ENTRY_FROM} {predicate} ORDER BY c.id DESC LIMIT $11 OFFSET $12"),
                 &[&args[..], &[&limit, &offset]].concat(),
             )
             .await?;
@@ -649,15 +649,15 @@ impl Inventory {
                        FROM factory_inventory_cost_entries c
                        JOIN factory_inventory_transactions t ON t.company_id=c.company_id AND t.id=c.transaction_id
                        WHERE c.tenant_id=$1 AND c.company_id=$2 AND c.material_id=m.id
-                         AND ($4::text IS NULL OR (t.effective_at AT TIME ZONE $5)::date <= $4::text::date)
+                         AND ($4::text IS NULL OR (COALESCE(c.effective_at, t.effective_at) AT TIME ZONE $5)::date <= $4::text::date)
                      ), 0) AS val,
                      COALESCE((
                        SELECT c.unit_cost
                        FROM factory_inventory_cost_entries c
                        JOIN factory_inventory_transactions t ON t.company_id=c.company_id AND t.id=c.transaction_id
                        WHERE c.tenant_id=$1 AND c.company_id=$2 AND c.material_id=m.id
-                         AND ($4::text IS NULL OR (t.effective_at AT TIME ZONE $5)::date <= $4::text::date)
-                       ORDER BY (t.effective_at AT TIME ZONE $5)::date DESC, c.id DESC LIMIT 1
+                         AND ($4::text IS NULL OR (COALESCE(c.effective_at, t.effective_at) AT TIME ZONE $5)::date <= $4::text::date)
+                       ORDER BY (COALESCE(c.effective_at, t.effective_at) AT TIME ZONE $5)::date DESC, c.id DESC LIMIT 1
                      ), 0) AS last_uc,
                      (
                        SELECT max((t.effective_at AT TIME ZONE $5)::date)::text

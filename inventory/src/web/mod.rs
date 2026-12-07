@@ -50,6 +50,8 @@ mod posting_view;
 mod stock;
 mod stock_exceptions;
 mod stock_exceptions_view;
+mod stock_landed_costs;
+mod stock_landed_costs_view;
 mod stock_returns;
 mod stock_returns_view;
 mod stock_transfers;

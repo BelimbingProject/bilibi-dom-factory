@@ -149,10 +149,10 @@ async fn material_pool(
                    JOIN factory_inventory_transactions t ON t.company_id=c.company_id AND t.id=c.transaction_id
                    WHERE c.tenant_id=$1 AND c.company_id=$2 AND c.material_id=$3
                      AND (
-                       (t.effective_at AT TIME ZONE $6)::date < $4::text::date
+                       (COALESCE(c.effective_at, t.effective_at) AT TIME ZONE $6)::date < $4::text::date
                        OR (
-                         (t.effective_at AT TIME ZONE $6)::date = $4::text::date
-                         AND (t.kind IN ('receipt', 'output') OR t.effective_at <= $5::timestamptz)
+                         (COALESCE(c.effective_at, t.effective_at) AT TIME ZONE $6)::date = $4::text::date
+                         AND ((c.entry_kind <> 'landed_cost' AND t.kind IN ('receipt', 'output')) OR COALESCE(c.effective_at, t.effective_at) <= $5::timestamptz)
                        )
                      )
                  ), 0) AS v_date,
@@ -162,13 +162,13 @@ async fn material_pool(
                    JOIN factory_inventory_transactions t ON t.company_id=c.company_id AND t.id=c.transaction_id
                    WHERE c.tenant_id=$1 AND c.company_id=$2 AND c.material_id=$3
                      AND (
-                       (t.effective_at AT TIME ZONE $6)::date < $4::text::date
+                       (COALESCE(c.effective_at, t.effective_at) AT TIME ZONE $6)::date < $4::text::date
                        OR (
-                         (t.effective_at AT TIME ZONE $6)::date = $4::text::date
-                         AND (t.kind IN ('receipt', 'output') OR t.effective_at <= $5::timestamptz)
+                         (COALESCE(c.effective_at, t.effective_at) AT TIME ZONE $6)::date = $4::text::date
+                         AND ((c.entry_kind <> 'landed_cost' AND t.kind IN ('receipt', 'output')) OR COALESCE(c.effective_at, t.effective_at) <= $5::timestamptz)
                        )
                      )
-                   ORDER BY (t.effective_at AT TIME ZONE $6)::date DESC, c.id DESC
+                   ORDER BY (COALESCE(c.effective_at, t.effective_at) AT TIME ZONE $6)::date DESC, c.id DESC
                    LIMIT 1
                  ), 0) AS last_uc_date,
                  COALESCE((
@@ -176,7 +176,7 @@ async fn material_pool(
                    FROM factory_inventory_cost_entries c
                    JOIN factory_inventory_transactions t ON t.company_id=c.company_id AND t.id=c.transaction_id
                    WHERE c.tenant_id=$1 AND c.company_id=$2 AND c.material_id=$3
-                   ORDER BY (t.effective_at AT TIME ZONE $6)::date DESC, c.id DESC
+                   ORDER BY (COALESCE(c.effective_at, t.effective_at) AT TIME ZONE $6)::date DESC, c.id DESC
                    LIMIT 1
                  ), 0) AS last_uc_all
              )

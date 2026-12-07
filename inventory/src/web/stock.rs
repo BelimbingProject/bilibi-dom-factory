@@ -4,6 +4,7 @@ use super::{
     event, grid,
     posting::{self, Catalog, LocationForm, PostForm, Preset},
     stock_exceptions::ReceivingExceptions,
+    stock_landed_costs::LandedCostExceptions,
     stock_returns::ReturnExceptions,
     stock_transfers::TransferExceptions,
     Ctx, Notice, Pages,
@@ -34,6 +35,7 @@ static SPEC: LazyLock<Arc<ListSpec>> = LazyLock::new(|| {
                         "exceptions",
                         "transfer_exceptions",
                         "return_exceptions",
+                        "landed_cost_exceptions",
                     ],
                     "movements",
                 ),
@@ -69,6 +71,13 @@ static SPEC: LazyLock<Arc<ListSpec>> = LazyLock::new(|| {
                 "return_status".into(),
                 Filter::one_of(&["", "all", "posted", "pending", "acknowledged"], ""),
             ),
+            (
+                "landed_cost_status".into(),
+                Filter::one_of(
+                    &["", "all", "posted", "pending", "acknowledged", "cancelled"],
+                    "",
+                ),
+            ),
         ]),
         omit_blank: vec![
             "search".into(),
@@ -76,6 +85,7 @@ static SPEC: LazyLock<Arc<ListSpec>> = LazyLock::new(|| {
             "receipt_status".into(),
             "transfer_status".into(),
             "return_status".into(),
+            "landed_cost_status".into(),
         ],
         omit_defaults: true,
         ..ListSpec::default()
@@ -101,6 +111,7 @@ pub(super) struct Stock {
     pub(super) exceptions: ReceivingExceptions,
     pub(super) transfers: TransferExceptions,
     pub(super) returns: ReturnExceptions,
+    pub(super) landed_costs: LandedCostExceptions,
     pub(super) notice: Notice,
 }
 
@@ -142,6 +153,7 @@ impl Stock {
             exceptions: ReceivingExceptions::new()?,
             transfers: TransferExceptions::new()?,
             returns: ReturnExceptions::new()?,
+            landed_costs: LandedCostExceptions::new()?,
             notice: Notice::default(),
         };
         page.load(db, ctx).await?;
@@ -169,6 +181,13 @@ impl Stock {
             .is_some_and(|tab| tab == "return_exceptions")
     }
 
+    pub(super) fn is_landed_cost_exceptions_tab(&self) -> bool {
+        self.list
+            .filters
+            .get("tab")
+            .is_some_and(|tab| tab == "landed_cost_exceptions")
+    }
+
     pub(super) fn query(&self) -> HashMap<String, String> {
         let mut query = self.list.to_params();
         if let Some(company) = &self.company_query {
@@ -191,6 +210,7 @@ impl Stock {
         let catalog_company = if self.is_exceptions_tab()
             || self.is_transfer_exceptions_tab()
             || self.is_return_exceptions_tab()
+            || self.is_landed_cost_exceptions_tab()
         {
             active_company
         } else {
@@ -205,6 +225,9 @@ impl Stock {
         if self.is_exceptions_tab() {
             self.transfers.load_counts(db, ctx, active_company).await?;
             self.returns.load_counts(db, ctx, active_company).await?;
+            self.landed_costs
+                .load_counts(db, ctx, active_company)
+                .await?;
             let status_filter = self
                 .list
                 .filters
@@ -235,6 +258,9 @@ impl Stock {
         if self.is_transfer_exceptions_tab() {
             self.exceptions.load_counts(db, ctx, active_company).await?;
             self.returns.load_counts(db, ctx, active_company).await?;
+            self.landed_costs
+                .load_counts(db, ctx, active_company)
+                .await?;
             let status_filter = self
                 .list
                 .filters
@@ -265,6 +291,9 @@ impl Stock {
         if self.is_return_exceptions_tab() {
             self.exceptions.load_counts(db, ctx, active_company).await?;
             self.transfers.load_counts(db, ctx, active_company).await?;
+            self.landed_costs
+                .load_counts(db, ctx, active_company)
+                .await?;
             let status_filter = self
                 .list
                 .filters
@@ -292,9 +321,43 @@ impl Stock {
             self.total = 0;
             return Ok(());
         }
+        if self.is_landed_cost_exceptions_tab() {
+            self.exceptions.load_counts(db, ctx, active_company).await?;
+            self.transfers.load_counts(db, ctx, active_company).await?;
+            self.returns.load_counts(db, ctx, active_company).await?;
+            let status_filter = self
+                .list
+                .filters
+                .get("landed_cost_status")
+                .map(String::as_str)
+                .unwrap_or("");
+            let search = self.list.search.clone();
+            self.landed_costs
+                .load(
+                    db,
+                    ctx,
+                    &mut self.notice,
+                    active_company,
+                    status_filter,
+                    &search,
+                    self.list.page,
+                    self.list.page_size,
+                )
+                .await?;
+            self.list.clamp_to_last_page(
+                self.landed_costs.total.div_ceil(self.list.page_size.max(1)),
+                true,
+            );
+            self.rows.clear();
+            self.total = 0;
+            return Ok(());
+        }
         self.exceptions.load_counts(db, ctx, active_company).await?;
         self.transfers.load_counts(db, ctx, active_company).await?;
         self.returns.load_counts(db, ctx, active_company).await?;
+        self.landed_costs
+            .load_counts(db, ctx, active_company)
+            .await?;
         let kind = self
             .list
             .filters
@@ -377,6 +440,7 @@ impl Stock {
                 if !self.is_exceptions_tab()
                     && !self.is_transfer_exceptions_tab()
                     && !self.is_return_exceptions_tab()
+                    && !self.is_landed_cost_exceptions_tab()
                 {
                     self.company_query = Some(String::new());
                 }
@@ -386,6 +450,7 @@ impl Stock {
                     ("receipt_status".into(), String::new()),
                     ("transfer_status".into(), String::new()),
                     ("return_status".into(), String::new()),
+                    ("landed_cost_status".into(), String::new()),
                 ]));
                 self.notice.error = None;
                 self.load(db, ctx).await?;
@@ -417,6 +482,15 @@ impl Stock {
                 if self
                     .returns
                     .on_event(db, ctx, &self.catalog, &mut self.notice, credential, value)
+                    .await?
+                {
+                    self.load(db, ctx).await?;
+                }
+            }
+            name if LandedCostExceptions::handles_event(name) => {
+                if self
+                    .landed_costs
+                    .on_event(db, ctx, &mut self.notice, credential, value)
                     .await?
                 {
                     self.load(db, ctx).await?;
