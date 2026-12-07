@@ -313,7 +313,7 @@ impl ReadHandler for ValuationRead {
                         Some(raw) => Some(CostEntryKind::parse(&raw).ok_or_else(|| {
                             bilibi_agent_api::invalid(
                                 "entry_kind",
-                                "must be posting, cost_basis, revaluation or period_adjustment",
+                                "must be posting, cost_basis, revaluation, period_adjustment or landed_cost",
                             )
                         })?),
                     };
@@ -588,7 +588,7 @@ fn cost_entries_schema() -> Value {
             "item_id": {"type": "integer", "minimum": 1, "nullable": true},
             "transaction_id": {"type": "integer", "minimum": 1, "nullable": true},
             "closing_id": {"type": "integer", "minimum": 1, "nullable": true},
-            "entry_kind": {"type": "string", "enum": ["posting", "cost_basis", "revaluation", "period_adjustment"], "nullable": true},
+            "entry_kind": {"type": "string", "enum": ["posting", "cost_basis", "revaluation", "period_adjustment", "landed_cost"], "nullable": true},
             "from_date": {"type": "string", "format": "date", "nullable": true},
             "to_date": {"type": "string", "format": "date", "nullable": true},
             "limit": limit_schema(),

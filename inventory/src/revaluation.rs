@@ -1,6 +1,6 @@
 //! Open-period Weighted Average Date (WACD) propagation when a back-dated
-//! stock movement or open-period inflow cost-basis settlement shifts the pool
-//! value of subsequent open-period stock entries.
+//! stock movement, open-period inflow cost-basis settlement, or landed cost
+//! shifts the pool value of subsequent open-period stock entries.
 use crate::{
     closing::{pending_material_closings, PendingPeriods},
     ledger_request::TransactionKind,
@@ -87,6 +87,15 @@ pub(crate) async fn prepare_posting_locks(
                    AND (kind IN ('receipt','output') OR (effective_at AT TIME ZONE $4::text)::date < ($3::timestamptz AT TIME ZONE $4::text)::date)
                ))
              ))
+         ) OR EXISTS(
+           SELECT 1 FROM factory_inventory_cost_entries c
+           JOIN factory_inventory_transactions t
+             ON t.company_id=c.company_id AND t.id=c.transaction_id
+           JOIN factory_inventory_materials m
+             ON m.company_id=c.company_id AND m.id=c.material_id
+           WHERE c.tenant_id=$1 AND c.company_id=$2 AND c.entry_kind='landed_cost'
+             AND m.item_id=ANY($5::bigint[])
+             AND COALESCE(c.effective_at, t.effective_at) >= $3::timestamptz
          )",
         &[&tenant, &company, &effective_at, &timezone, &items, &direct_items, &request.corrects_transaction_id],
     ).await?.get(0);
@@ -137,6 +146,12 @@ pub(crate) async fn propagate_open_wacd(
 #[derive(Serialize, Deserialize)]
 pub(crate) struct ReplayAdjustment {
     material_id: i64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    landed_cost_event_id: Option<i64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    effective_at: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    counterpart_role: Option<String>,
     #[serde(flatten)]
     pub adjustment: PlannedCostAdjustment,
 }
@@ -169,15 +184,25 @@ pub(crate) async fn plan_open_wacd(
             "SELECT
                COALESCE(
                  (SELECT (GREATEST(max(period_end), $4::text::date) + 1)::text FROM factory_inventory_closings WHERE tenant_id=$1 AND company_id=$2),
-                 (SELECT min((t.effective_at AT TIME ZONE $3)::date)::text
+                 LEAST(
+                   (SELECT min((t.effective_at AT TIME ZONE $3)::date)::text
+                    FROM factory_inventory_transactions t
+                    WHERE t.tenant_id=$1 AND t.company_id=$2
+                      AND EXISTS(SELECT 1 FROM factory_inventory_transaction_entries e WHERE e.company_id=t.company_id AND e.transaction_id=t.id AND e.role='stock')),
+                   (SELECT min((c.effective_at AT TIME ZONE $3)::date)::text
+                    FROM factory_inventory_cost_entries c
+                    WHERE c.tenant_id=$1 AND c.company_id=$2 AND c.entry_kind='landed_cost')
+                 )
+               ) AS p_start,
+               GREATEST(
+                 (SELECT max((t.effective_at AT TIME ZONE $3)::date)::text
                   FROM factory_inventory_transactions t
                   WHERE t.tenant_id=$1 AND t.company_id=$2
-                    AND EXISTS(SELECT 1 FROM factory_inventory_transaction_entries e WHERE e.company_id=t.company_id AND e.transaction_id=t.id AND e.role='stock'))
-               ) AS p_start,
-               (SELECT max((t.effective_at AT TIME ZONE $3)::date)::text
-                FROM factory_inventory_transactions t
-                WHERE t.tenant_id=$1 AND t.company_id=$2
-                  AND EXISTS(SELECT 1 FROM factory_inventory_transaction_entries e WHERE e.company_id=t.company_id AND e.transaction_id=t.id AND e.role='stock')) AS p_end",
+                    AND EXISTS(SELECT 1 FROM factory_inventory_transaction_entries e WHERE e.company_id=t.company_id AND e.transaction_id=t.id AND e.role='stock')),
+                 (SELECT max((c.effective_at AT TIME ZONE $3)::date)::text
+                  FROM factory_inventory_cost_entries c
+                  WHERE c.tenant_id=$1 AND c.company_id=$2 AND c.entry_kind='landed_cost')
+               ) AS p_end",
             &[&tenant, &company, &timezone, &closing_end],
         )
         .await?;
@@ -257,26 +282,54 @@ pub(crate) async fn append_open_revaluations(
     planned: &[ReplayAdjustment],
     changes: &mut Vec<Change>,
 ) -> Result<Vec<i64>, bilibi_database::Error> {
+    append_recalculation_entries(
+        sql,
+        (tenant, company, actor),
+        None,
+        "revaluation",
+        evidence,
+        reason,
+        planned,
+        changes,
+    )
+    .await
+}
+
+pub(crate) async fn append_recalculation_entries(
+    sql: &tokio_postgres::Transaction<'_>,
+    (tenant, company, actor): (i64, i64, i64),
+    closing_id: Option<i64>,
+    entry_kind: &str,
+    evidence: &str,
+    reason: Option<&str>,
+    planned: &[ReplayAdjustment],
+    changes: &mut Vec<Change>,
+) -> Result<Vec<i64>, bilibi_database::Error> {
     let mut inserted_ids = Vec::with_capacity(planned.len());
     for row in planned {
         let a = &row.adjustment;
         let saved = sql
             .query_one(
-                "INSERT INTO factory_inventory_cost_entries(tenant_id,company_id,transaction_id,transaction_entry_id,closing_id,material_id,location_id,native_unit_id,currency_code,entry_kind,cost_source,native_quantity,unit_cost,extended_cost,request_id,request_fingerprint,actor_type,actor_id,evidence,reason,recorded_at) VALUES($1,$2,$3,$4,NULL,$5,$6,$7,$8,'revaluation','period_recalculation',0,$9::text::numeric,$10::text::numeric,NULL,NULL,'user',$11,$12,$13,clock_timestamp()) RETURNING id,to_jsonb(factory_inventory_cost_entries) AS saved",
+                "INSERT INTO factory_inventory_cost_entries(tenant_id,company_id,transaction_id,transaction_entry_id,closing_id,material_id,location_id,native_unit_id,currency_code,entry_kind,cost_source,native_quantity,unit_cost,extended_cost,request_id,request_fingerprint,actor_type,actor_id,evidence,reason,effective_at,counterpart_role,landed_cost_event_id,recorded_at) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,'period_recalculation',0,$11::text::numeric,$12::text::numeric,NULL,NULL,'user',$13,$14,$15,$16::text::timestamptz,$17,$18,clock_timestamp()) RETURNING id,to_jsonb(factory_inventory_cost_entries) AS saved",
                 &[
                     &tenant,
                     &company,
                     &a.transaction_id,
                     &a.transaction_entry_id,
+                    &closing_id,
                     &row.material_id,
                     &a.location_id,
                     &a.native_unit_id,
                     &a.currency_code,
+                    &entry_kind,
                     &a.recalculated_unit_cost,
                     &a.adjustment_extended_cost,
                     &actor,
                     &evidence,
                     &reason,
+                    &row.effective_at,
+                    &row.counterpart_role,
+                    &row.landed_cost_event_id,
                 ],
             )
             .await?;

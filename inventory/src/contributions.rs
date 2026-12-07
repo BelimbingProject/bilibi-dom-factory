@@ -265,6 +265,8 @@ inventory::submit! { Contribution::new(bilibi_module_registry::contributions::PA
         ("retry_sales_return", crate::agent_sales_return::SALES_RETURN_RETRY),
         ("resolve_sales_return", crate::agent_sales_return::SALES_RETURN_RETRY),
         ("acknowledge_sales_return", crate::agent_sales_return::SALES_RETURN_ACKNOWLEDGE),
+        ("retry_landed_cost", crate::agent_landed_cost::LANDED_COST_RETRY),
+        ("acknowledge_landed_cost", crate::agent_landed_cost::LANDED_COST_ACKNOWLEDGE),
     ],
     pending: bilibi_module_registry::contributions::Pending::None,
 }) }

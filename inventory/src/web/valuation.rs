@@ -67,6 +67,7 @@ static SPEC: LazyLock<Arc<ListSpec>> = LazyLock::new(|| {
                         "cost_basis",
                         "revaluation",
                         "period_adjustment",
+                        "landed_cost",
                     ],
                     "all",
                 ),

@@ -179,6 +179,13 @@ async fn check_period_sequence(
                JOIN factory_inventory_transaction_entries e ON e.company_id=t.company_id AND e.transaction_id=t.id
                WHERE t.tenant_id=$1 AND t.company_id=$2 AND e.role='stock'
                  AND (t.effective_at AT TIME ZONE $4)::date < $3::text::date
+               UNION
+               SELECT DISTINCT
+                 EXTRACT(YEAR FROM (c.effective_at AT TIME ZONE $4)::date)::integer AS yr,
+                 EXTRACT(MONTH FROM (c.effective_at AT TIME ZONE $4)::date)::integer AS mo
+               FROM factory_inventory_cost_entries c
+               WHERE c.tenant_id=$1 AND c.company_id=$2 AND c.entry_kind='landed_cost'
+                 AND (c.effective_at AT TIME ZONE $4)::date < $3::text::date
              )
              SELECT m.yr, m.mo
              FROM months m
@@ -234,6 +241,7 @@ async fn calculate(
     (
         ClosingPreview,
         Vec<RawPreviewLine>,
+        Vec<revaluation::ReplayAdjustment>,
         Vec<revaluation::ReplayAdjustment>,
     ),
     Error,
@@ -337,6 +345,9 @@ async fn calculate(
     let adjustments: Vec<PlannedCostAdjustment> =
         serde_json::from_value(calculated["adjustments"].clone())
             .map_err(|_| bilibi_database::Error::Invalid)?;
+    let period_replays: Vec<revaluation::ReplayAdjustment> =
+        serde_json::from_value(calculated["adjustments"].clone())
+            .map_err(|_| bilibi_database::Error::Invalid)?;
     let totals: Vec<CurrencyClosingTotal> = serde_json::from_value(calculated["totals"].clone())
         .map_err(|_| bilibi_database::Error::Invalid)?;
     let already_current =
@@ -432,6 +443,7 @@ async fn calculate(
                 .collect(),
         },
         raw_lines,
+        period_replays,
         open_revaluations,
     ))
 }
@@ -486,7 +498,7 @@ pub(crate) async fn close_on(
 
     crate::revaluation::lock_all_materials(tx.sql(), tenant, company).await?;
 
-    let (preview, raw_lines, open_revaluations) = calculate(
+    let (preview, raw_lines, period_replays, open_revaluations) = calculate(
         tx.sql(),
         settings,
         scope,
@@ -507,25 +519,6 @@ pub(crate) async fn close_on(
             "is required when recalculating a closed period",
         ));
     }
-
-    let adjust_materials: std::collections::BTreeMap<i64, i64> = tx
-        .sql()
-        .query(
-            "SELECT id, material_id FROM factory_inventory_transaction_entries WHERE tenant_id=$1 AND company_id=$2 AND id=ANY($3)",
-            &[
-                &tenant,
-                &company,
-                &preview
-                    .adjustments
-                    .iter()
-                    .map(|a| a.transaction_entry_id)
-                    .collect::<Vec<_>>(),
-            ],
-        )
-        .await?
-        .iter()
-        .map(|r| (r.get(0), r.get(1)))
-        .collect();
 
     let reviewed_open = preview.open_revaluations;
     let emit_timezone = preview.timezone.clone();
@@ -601,39 +594,17 @@ pub(crate) async fn close_on(
                         new: saved.get("saved"),
                     });
                 }
-                let mut cost_entry_ids = Vec::with_capacity(preview.adjustments.len() + open_revaluations.len());
-                for adj in &preview.adjustments {
-                    let material_id = adjust_materials[&adj.transaction_entry_id];
-                    let saved = sql
-                        .query_one(
-                            "INSERT INTO factory_inventory_cost_entries(tenant_id,company_id,transaction_id,transaction_entry_id,closing_id,material_id,location_id,native_unit_id,currency_code,entry_kind,cost_source,native_quantity,unit_cost,extended_cost,request_id,request_fingerprint,actor_type,actor_id,evidence,reason,recorded_at) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,'period_adjustment','period_recalculation',0,$10::text::numeric,$11::text::numeric,NULL,NULL,'user',$12,$13,$14,clock_timestamp()) RETURNING id,to_jsonb(factory_inventory_cost_entries) AS saved",
-                            &[
-                                &tenant,
-                                &company,
-                                &adj.transaction_id,
-                                &adj.transaction_entry_id,
-                                &id,
-                                &material_id,
-                                &adj.location_id,
-                                &adj.native_unit_id,
-                                &adj.currency_code,
-                                &adj.recalculated_unit_cost,
-                                &adj.adjustment_extended_cost,
-                                &actor,
-                                &evidence,
-                                &request.note,
-                            ],
-                        )
-                        .await?;
-                    let cost_id: i64 = saved.get("id");
-                    cost_entry_ids.push(cost_id);
-                    changes.push(Change {
-                        kind: "factory_inventory_cost_entries".into(),
-                        id: cost_id,
-                        old: json!({}),
-                        new: saved.get("saved"),
-                    });
-                }
+                let mut cost_entry_ids = revaluation::append_recalculation_entries(
+                    sql,
+                    (tenant, company, actor),
+                    Some(id),
+                    "period_adjustment",
+                    &evidence,
+                    request.note.as_deref(),
+                    &period_replays,
+                    &mut changes,
+                )
+                .await?;
                 let rev_ids = revaluation::append_open_revaluations(
                     sql, (tenant, company, actor), &evidence, request.note.as_deref(), &open_revaluations, &mut changes,
                 ).await?;

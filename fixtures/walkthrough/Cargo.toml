@@ -40,6 +40,7 @@ path = "src/production_execution.rs"
 bilibi-agent = { path = "../../../../core/agent" }
 bilibi-agent-api = { path = "../../../../base/agent_api" }
 bilibi-authz = { path = "../../../../base/authz" }
+bilibi-currency = { path = "../../../../core/currency" }
 bilibi-database = { path = "../../../../base/database" }
 bilibi-events = { path = "../../../../base/events" }
 bilibi-queue = { path = "../../../../base/queue" }
@@ -126,3 +127,8 @@ path = "src/warehouse_transfers.rs"
 [[bin]]
 name = "sales-returns"
 path = "src/sales_returns.rs"
+
+# Supply Chain landed cost subscriber, WACD / variance split, closed-period posting, and exceptions proof.
+[[bin]]
+name = "landed-costs"
+path = "src/landed_costs/main.rs"
