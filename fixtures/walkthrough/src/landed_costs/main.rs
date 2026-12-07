@@ -129,11 +129,14 @@ async fn main() -> Result<(), Error> {
     let mut unit = pool.open();
     let db = &mut unit;
     bilibi_walkthrough_fixture::install(db).await?;
+    bilibi_walkthrough_fixture::set_instance_role(db, "development").await?;
     let origin = std::env::var("APP_ORIGIN").unwrap_or_else(|_| "http://localhost:34112".into());
     std::env::set_var("APP_ORIGIN", &origin);
     std::env::set_var("BILIBI_ENV", "development");
 
     let app: &'static bilibi_web::App = Box::leak(Box::new(bilibi_web::App::new(&pool, &origin)?));
+    let modules = bilibi_web::modules()?;
+    bilibi_database::seeds::run(db, &modules, app.services.catalog()?, &app.services).await?;
     app.step_up.set_enforced(false);
     app.services
         .get::<Grants>("base/authz.grants")?

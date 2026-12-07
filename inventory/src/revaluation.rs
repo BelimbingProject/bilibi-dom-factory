@@ -95,14 +95,7 @@ pub(crate) async fn prepare_posting_locks(
              ON m.company_id=c.company_id AND m.id=c.material_id
            WHERE c.tenant_id=$1 AND c.company_id=$2 AND c.entry_kind='landed_cost'
              AND m.item_id=ANY($5::bigint[])
-             AND (COALESCE(c.effective_at, t.effective_at) >= $3::timestamptz OR (
-               m.item_id=ANY($6::bigint[])
-               AND (COALESCE(c.effective_at, t.effective_at) AT TIME ZONE $4::text)::date = ($3::timestamptz AT TIME ZONE $4::text)::date
-               AND ($7::bigint IS NULL OR EXISTS(
-                 SELECT 1 FROM roots WHERE corrects_transaction_id IS NULL
-                   AND (kind IN ('receipt','output') OR (effective_at AT TIME ZONE $4::text)::date < ($3::timestamptz AT TIME ZONE $4::text)::date)
-               ))
-             ))
+             AND COALESCE(c.effective_at, t.effective_at) >= $3::timestamptz
          )",
         &[&tenant, &company, &effective_at, &timezone, &items, &direct_items, &request.corrects_transaction_id],
     ).await?.get(0);

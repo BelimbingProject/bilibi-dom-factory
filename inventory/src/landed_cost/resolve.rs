@@ -314,7 +314,7 @@ pub(super) async fn pool_at_effective_at(
                    (t.effective_at AT TIME ZONE $5)::date < $6::text::date
                    OR (
                      (t.effective_at AT TIME ZONE $5)::date = $6::text::date
-                     AND (t.kind IN ('receipt', 'output') OR t.effective_at <= $7::timestamptz)
+                     AND t.effective_at <= $7::timestamptz
                    )
                  )
              ), v AS (
@@ -327,10 +327,7 @@ pub(super) async fn pool_at_effective_at(
                    (COALESCE(c.effective_at, t.effective_at) AT TIME ZONE $5)::date < $6::text::date
                    OR (
                      (COALESCE(c.effective_at, t.effective_at) AT TIME ZONE $5)::date = $6::text::date
-                     AND (
-                       (c.counterpart_role IS NULL AND t.kind IN ('receipt', 'output'))
-                       OR COALESCE(c.effective_at, t.effective_at) <= $7::timestamptz
-                     )
+                     AND COALESCE(c.effective_at, t.effective_at) <= $7::timestamptz
                    )
                  )
              )

@@ -65,10 +65,10 @@ DECLARE
  v_iss_qty jsonb := '{}'::jsonb; v_iss_val jsonb := '{}'::jsonb;
  v_adj_val jsonb := '{}'::jsonb;
  v_entry_uc jsonb := '{}'::jsonb; v_entry_ec jsonb := '{}'::jsonb;
- v_lot_qty jsonb := '{}'::jsonb; v_lc_target jsonb := '{}'::jsonb;
+ v_lot_qty jsonb := '{}'::jsonb; v_lc_target jsonb := '{}'::jsonb; v_day_inflows jsonb;
  v_day date; r_mat record; r_ent record; r_tx record;
  v_mkey text; v_ekey text; v_lkey text;
- v_cur_q numeric; v_cur_v numeric; v_avail_q numeric;
+ v_cur_q numeric; v_cur_v numeric; v_avail_q numeric; v_future_q numeric; v_future_lot_q numeric;
  v_uc numeric; v_ec numeric; v_net_lc numeric;
  v_absorbed numeric; v_explicit_out numeric;
  v_derived_curr text; v_input_curr text; v_input_currencies integer;
@@ -157,6 +157,7 @@ BEGIN
   ) days
   ORDER BY eff_date
  LOOP
+  v_day_inflows := '[]'::jsonb;
   -- 2a. Direct positive inflows (receipts, standalone outputs, explicit or
   -- settled transform outputs, and positive corrections of receipts, outputs,
   -- or earlier-day transactions) pool BEFORE transforms and day outflows.
@@ -172,7 +173,7 @@ BEGIN
     WHERE c.tenant_id = p_tenant_id AND c.company_id = p_company_id
    )
    SELECT
-    e.id AS entry_id, e.transaction_id, e.material_id, e.identity_id, e.native_quantity, t.kind, rt.root_kind,
+    e.id AS entry_id, e.transaction_id, e.material_id, e.identity_id, e.native_quantity, t.kind, rt.root_kind, t.effective_at,
     CASE WHEN t.kind = 'correction' THEN p.explicit_extended_cost ELSE COALESCE((
      SELECT sum(cb.extended_cost) FROM factory_inventory_cost_entries cb
      WHERE cb.company_id = p_company_id AND cb.transaction_entry_id = e.id
@@ -224,6 +225,7 @@ BEGIN
    END IF;
    v_entry_uc := jsonb_set(v_entry_uc, ARRAY[v_ekey], to_jsonb(v_uc::text));
    v_entry_ec := jsonb_set(v_entry_ec, ARRAY[v_ekey], to_jsonb(v_ec::text));
+   v_day_inflows := v_day_inflows || jsonb_build_array(jsonb_build_object('m', r_ent.material_id, 'i', r_ent.identity_id, 'q', r_ent.native_quantity::text, 'at', r_ent.effective_at));
    IF r_ent.identity_id IS NOT NULL THEN
     v_lkey := r_ent.identity_id::text;
     v_lot_qty := jsonb_set(v_lot_qty, ARRAY[v_lkey], to_jsonb((COALESCE((v_lot_qty->>v_lkey)::numeric, 0) + r_ent.native_quantity)::text));
@@ -268,9 +270,15 @@ BEGIN
     v_mkey := r_tx.material_id::text;
     v_cur_q := COALESCE((v_pool_qty->>v_mkey)::numeric, 0);
     v_cur_v := COALESCE((v_pool_val->>v_mkey)::numeric, 0);
-    v_avail_q := CASE WHEN r_tx.identity_id IS NOT NULL
-     THEN LEAST(v_cur_q, GREATEST(0::numeric, COALESCE((v_lot_qty->>(r_tx.identity_id::text))::numeric, 0)))
-     ELSE v_cur_q END;
+    SELECT COALESCE(sum((x->>'q')::numeric), 0),
+           COALESCE(sum((x->>'q')::numeric) FILTER (WHERE (x->>'i')::bigint = r_tx.identity_id), 0)
+    INTO v_future_q, v_future_lot_q
+    FROM jsonb_array_elements(v_day_inflows) AS x
+    WHERE (x->>'m')::bigint = r_tx.material_id AND (x->>'at')::timestamptz > r_tx.effective_at;
+    v_avail_q := GREATEST(0::numeric, v_cur_q - v_future_q);
+    IF r_tx.identity_id IS NOT NULL THEN
+     v_avail_q := LEAST(v_avail_q, GREATEST(0::numeric, COALESCE((v_lot_qty->>(r_tx.identity_id::text))::numeric, 0) - v_future_lot_q));
+    END IF;
     IF r_tx.lc_kind = 'allocation' THEN
      v_net_lc := CASE
       WHEN v_avail_q <= 0 OR r_tx.target_qty <= 0 OR r_tx.target_amt <= 0 THEN 0
