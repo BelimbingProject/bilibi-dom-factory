@@ -96,6 +96,17 @@ pub(crate) async fn prove_orders(
                 .is_some_and(|(_, m)| m == "Production order created."),
     )?;
     let order_id: i64 = redirect.rsplit('/').next().unwrap().parse()?;
+    let (traveller_order, traveller) = pe
+        .get_order_traveller(db, &manager.scope, 1, order_id)
+        .await?;
+    verify(
+        "public get_order_traveller returns frozen plan and routing steps",
+        traveller_order.id == order_id
+            && traveller.quantity.as_deref() == Some("5")
+            && traveller.unit.as_deref() == Some("ea")
+            && traveller.due_on.as_deref() == Some("2026-12-15")
+            && !traveller.operations.is_empty(),
+    )?;
 
     // Illegal transitions refused on Created order
     let bad_start = plans

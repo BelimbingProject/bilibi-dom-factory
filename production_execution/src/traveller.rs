@@ -24,8 +24,9 @@ pub struct WorkInstruction {
     pub instructions: String,
 }
 
+/// Frozen work traveller snapshot stored on a production order at creation.
 #[derive(Clone, Debug, PartialEq, Eq, Deserialize, Serialize)]
-pub(crate) struct Traveller {
+pub struct Traveller {
     pub issuer: String,
     pub quantity: Option<String>,
     pub unit: Option<String>,
@@ -33,8 +34,9 @@ pub(crate) struct Traveller {
     pub operations: Vec<TravellerStep>,
 }
 
+/// One routed step in a frozen work traveller snapshot.
 #[derive(Clone, Debug, PartialEq, Eq, Deserialize, Serialize)]
-pub(crate) struct TravellerStep {
+pub struct TravellerStep {
     pub sequence: i64,
     pub code: String,
     pub instructions: Option<String>,

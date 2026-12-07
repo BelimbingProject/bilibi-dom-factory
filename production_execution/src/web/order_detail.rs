@@ -7,11 +7,20 @@ use bilibi_database::{Db, Error, Result};
 use bilibi_datetime::DisplayContext;
 use bilibi_factory_inventory::{Item, Location, Material, Unit};
 use bilibi_factory_product_definition::{Resource, SelectedRevisions};
+use bilibi_module_registry::contributions::Viewer;
 use bilibi_tenancy::Scope;
-use bilibi_ui::{BuiltinColumn, ColumnType, ListColumns};
+use bilibi_ui::{page::PanelSpec, BuiltinColumn, ColumnType, ListColumns};
 use bilibi_workflow::HistoryFact;
 use serde_json::{json, Value};
 use std::collections::HashMap;
+
+pub(super) const HEADER_ACTION_SLOT: &str = "record.production_order.actions";
+
+#[derive(Clone)]
+pub(super) struct OrderPanel {
+    pub(super) spec: PanelSpec,
+    pub(super) slot: &'static str,
+}
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) enum PendingTransition {
@@ -38,6 +47,7 @@ pub(super) struct OrderDetail {
     pub(super) history_columns: ListColumns,
     pub(super) routing_columns: ListColumns,
     pub(super) formula_columns: ListColumns,
+    pub(super) panels: Vec<OrderPanel>,
     pub(super) can_manage: bool,
     pub(super) can_override: bool,
     pub(super) display: DisplayContext,
@@ -118,6 +128,7 @@ impl OrderDetail {
                     ("details", "Details"),
                 ],
             )?,
+            panels: Vec::new(),
             can_manage: false,
             can_override: false,
             display: DisplayContext::anonymous(),
@@ -126,6 +137,10 @@ impl OrderDetail {
             error: None,
             success: None,
         })
+    }
+
+    pub(super) fn panel_specs(&self) -> Vec<PanelSpec> {
+        self.panels.iter().map(|panel| panel.spec.clone()).collect()
     }
 
     pub(super) fn title_name(&self) -> Option<String> {
@@ -145,6 +160,7 @@ impl OrderDetail {
         self.units.clear();
         self.locations.clear();
         self.resources.clear();
+        self.panels.clear();
         self.can_manage = s::can(db, scope, caps::MANAGE).await?;
         self.can_override = s::can(db, scope, caps::HOLD_OVERRIDE).await?;
         if !self.can_manage {
@@ -159,13 +175,28 @@ impl OrderDetail {
             self.error = Some("Company not found".into());
             return Ok(());
         };
-        let c = db.get().await?;
-        let locale = self.pages.locales.resolve(&**c, scope, None).await?.locale;
-        self.display = self
-            .pages
-            .display
-            .display(&**c, scope, scope.current_company(), locale)
-            .await?;
+        let (locale_resolved, held, is_operator, is_owner) = {
+            let c = db.get().await?;
+            let locale = self.pages.locales.resolve(&**c, scope, None).await?.locale;
+            self.display = self
+                .pages
+                .display
+                .display(&**c, scope, scope.current_company(), locale)
+                .await?;
+            let held = bilibi_authz::effective_capabilities(&**c, scope).await?;
+            let is_operator = match bilibi_tenancy::prove_operator(&**c, scope).await {
+                Ok(_) => true,
+                Err(Error::Forbidden) => false,
+                Err(error) => return Err(error),
+            };
+            let is_owner = match bilibi_tenancy::prove_owner(&**c, scope).await {
+                Ok(_) => true,
+                Err(Error::Forbidden) => false,
+                Err(error) => return Err(error),
+            };
+            (locale, held, is_operator, is_owner)
+        };
+        let _ = locale_resolved;
         let (order, traveller) = match self
             .pages
             .execution
@@ -261,6 +292,33 @@ impl OrderDetail {
         )?
         .unwrap_or_default();
 
+        let viewer = Viewer {
+            capabilities: &held,
+            operator: is_operator,
+            owner: is_owner,
+        };
+        self.panels = self
+            .pages
+            .panels
+            .iter()
+            .filter(|panel| panel.access.admits(&viewer))
+            .map(|panel| OrderPanel {
+                slot: panel.slot,
+                spec: PanelSpec {
+                    id: panel.id.clone(),
+                    embed: panel.embed.into(),
+                    path: [
+                        ("id".into(), order.id.to_string()),
+                        ("order_id".into(), order.id.to_string()),
+                        ("company_id".into(), order.company_id.to_string()),
+                        ("panel".into(), panel.id.clone()),
+                        ("kinds".into(), "factory_production_orders".into()),
+                    ]
+                    .into(),
+                    query: HashMap::new(),
+                },
+            })
+            .collect();
         self.order = Some(order);
         self.traveller = Some(traveller);
         self.exec_columns
