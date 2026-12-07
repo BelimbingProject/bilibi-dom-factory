@@ -500,16 +500,24 @@ impl Inventory {
         require_unsettled: bool,
     ) -> Result<crate::MaterialTransaction, Error> {
         let tenant = scope.tenant();
-        let row = tx
+        let company_id: i64 = tx
             .sql()
             .query_opt(
-                "SELECT company_id,item_id,quantity::text AS quantity,unit_code,event_key,delivery_id,delivery_number,line_number,order_id,order_number,transaction_id FROM factory_inventory_delivery_deductions WHERE tenant_id=$1 AND id=$2 FOR UPDATE",
+                "SELECT company_id FROM factory_inventory_delivery_deductions WHERE tenant_id=$1 AND id=$2",
                 &[&tenant, &deduction_id],
             )
             .await?
-            .ok_or(Error::TransactionNotFound)?;
-        let company_id: i64 = row.get("company_id");
+            .ok_or(Error::TransactionNotFound)?
+            .get(0);
         access::writable(tx.sql(), scope, company_id).await?;
+        let row = tx
+            .sql()
+            .query_opt(
+                "SELECT item_id,quantity::text AS quantity,unit_code,event_key,delivery_id,delivery_number,line_number,order_id,order_number,transaction_id FROM factory_inventory_delivery_deductions WHERE tenant_id=$1 AND company_id=$2 AND id=$3 FOR UPDATE",
+                &[&tenant, &company_id, &deduction_id],
+            )
+            .await?
+            .ok_or(Error::TransactionNotFound)?;
         if let Some(transaction_id) = row.get::<_, Option<i64>>("transaction_id") {
             if require_unsettled {
                 return Err(invalid(
