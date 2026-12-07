@@ -40,6 +40,7 @@ mod closing;
 mod closing_read;
 mod contributions;
 mod conversions;
+mod cost_basis;
 mod delivery;
 mod error;
 mod genealogy;
