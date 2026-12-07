@@ -105,7 +105,9 @@ async fn main() -> Result<(), Error> {
              ALTER TABLE factory_inventory_delivery_deductions DISABLE TRIGGER factory_inventory_delivery_deductions_no_truncate;
              ALTER TABLE factory_inventory_purchase_receipts DISABLE TRIGGER factory_inventory_purchase_receipts_no_truncate;
              ALTER TABLE factory_inventory_warehouse_transfers DISABLE TRIGGER factory_inventory_warehouse_transfers_no_truncate;
-             TRUNCATE factory_inventory_transactions,factory_inventory_transaction_entries,factory_inventory_identities,factory_inventory_genealogy_links,factory_inventory_cost_entries,factory_inventory_closing_lines,factory_inventory_closings,factory_inventory_finished_yields,factory_inventory_delivery_deductions,factory_inventory_purchase_receipts,factory_inventory_warehouse_transfers;
+             ALTER TABLE factory_inventory_sales_returns DISABLE TRIGGER factory_inventory_sales_returns_no_truncate;
+             ALTER TABLE factory_inventory_landed_costs DISABLE TRIGGER factory_inventory_landed_costs_no_truncate;
+             TRUNCATE factory_inventory_transactions,factory_inventory_transaction_entries,factory_inventory_identities,factory_inventory_genealogy_links,factory_inventory_cost_entries,factory_inventory_closing_lines,factory_inventory_closings,factory_inventory_finished_yields,factory_inventory_delivery_deductions,factory_inventory_purchase_receipts,factory_inventory_warehouse_transfers,factory_inventory_sales_returns,factory_inventory_landed_costs;
              ALTER TABLE factory_inventory_transactions ENABLE TRIGGER factory_inventory_transactions_no_truncate;
              ALTER TABLE factory_inventory_transaction_entries ENABLE TRIGGER factory_inventory_entries_no_truncate;
              ALTER TABLE factory_inventory_identities ENABLE TRIGGER factory_inventory_identities_no_truncate;
@@ -117,6 +119,8 @@ async fn main() -> Result<(), Error> {
              ALTER TABLE factory_inventory_delivery_deductions ENABLE TRIGGER factory_inventory_delivery_deductions_no_truncate;
              ALTER TABLE factory_inventory_purchase_receipts ENABLE TRIGGER factory_inventory_purchase_receipts_no_truncate;
              ALTER TABLE factory_inventory_warehouse_transfers ENABLE TRIGGER factory_inventory_warehouse_transfers_no_truncate;
+             ALTER TABLE factory_inventory_sales_returns ENABLE TRIGGER factory_inventory_sales_returns_no_truncate;
+             ALTER TABLE factory_inventory_landed_costs ENABLE TRIGGER factory_inventory_landed_costs_no_truncate;
              ALTER TABLE factory_inventory_unit_conversions DISABLE TRIGGER factory_inventory_unit_conversions_append_only;
              DELETE FROM factory_inventory_unit_conversions;
              ALTER TABLE factory_inventory_unit_conversions ENABLE TRIGGER factory_inventory_unit_conversions_append_only;

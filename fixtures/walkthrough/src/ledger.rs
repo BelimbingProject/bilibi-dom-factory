@@ -345,6 +345,47 @@ pub(super) async fn run(
             .list_transactions(db, viewer, 1, Some(item), None, Some(1))
             .await?,
     );
+    // Paged two at a time, the movement read answers the same rows in the same
+    // order as one page, oldest first.
+    let until = SystemTime::now() + Duration::from_secs(60);
+    let whole = inventory
+        .list_stock_movements(db, viewer, 1, until, None, Some(500))
+        .await?;
+    let mut paged = Vec::new();
+    let mut after = None;
+    loop {
+        let page = inventory
+            .list_stock_movements(db, viewer, 1, until, after, Some(2))
+            .await?;
+        after = page.last().map(|row| row.entry_id);
+        if page.is_empty() {
+            break;
+        }
+        paged.extend(page);
+    }
+    assert!(whole.len() > 2 && whole.len() < 500);
+    assert_eq!(paged, whole);
+    assert!(whole.windows(2).all(|pair| {
+        (
+            pair[0].effective_at,
+            pair[0].transaction_id,
+            pair[0].entry_id,
+        ) < (
+            pair[1].effective_at,
+            pair[1].transaction_id,
+            pair[1].entry_id,
+        )
+    }));
+    assert!(inventory
+        .list_stock_movements(db, viewer, 1, SystemTime::UNIX_EPOCH, None, None)
+        .await?
+        .is_empty());
+    refused(
+        "staff cannot read movements",
+        inventory
+            .list_stock_movements(db, staff, 1, until, None, None)
+            .await,
+    );
     refused(
         "invalid list bound",
         inventory
