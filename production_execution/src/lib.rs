@@ -34,7 +34,7 @@ pub use model::{
     Order, OrderKind, OrderListFilter, OrderPage, OrderStatus, Source,
 };
 pub use outcomes::{ProductionTrace, RunYield, TraceOrder, TraceRun, UnitYield, YieldBalance};
-pub use traveller::{WorkInstruction, WorkPlan};
+pub use traveller::{Traveller, TravellerStep, WorkInstruction, WorkPlan};
 
 const PAGES: &str = "factory/production_execution.pages";
 pub const SERVICE: &str = "factory/production_execution.production_execution";
@@ -322,7 +322,11 @@ impl ProductionExecution {
         orders::list_orders_filtered(client, scope, company, filter, limit).await
     }
 
-    pub(crate) async fn get_order_traveller(
+    /// Reads a production order and its frozen work traveller snapshot
+    /// (issuer, target quantity, unit, due date, and ordered routing steps
+    /// with instructions). Requires `factory.production-execution.floor.view`
+    /// and a live company.
+    pub async fn get_order_traveller(
         &self,
         db: &bilibi_database::Db,
         scope: &Scope,
@@ -729,6 +733,7 @@ inventory::submit! { Module {
         product_definition: services.get(bilibi_factory_product_definition::SERVICE)?,
         products: services.get(bilibi_product::SERVICE)?,
         contracts: services.get(bilibi_agent_api::page::SERVICE)?,
+        panels: web::record_panels()?,
         display: services.get("base/datetime.display")?,
         locales: services.get("base/locale.locales")?,
     })))) }],

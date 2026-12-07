@@ -20,13 +20,53 @@ use bilibi_database::Error;
 use bilibi_datetime::DisplayPolicy;
 use bilibi_factory_inventory::Inventory;
 use bilibi_factory_product_definition::ProductDefinition;
+use bilibi_module_registry::{
+    contributions::{Access, Embed, EmbedContext, EMBEDS},
+    Contribution,
+};
 use bilibi_product::Products;
 use bilibi_tenancy::Scope;
 use bilibi_ui::page::{
     LiveBody, LiveFuture, LiveInput, LiveRequest, LiveState, MountFuture, Page, PageBody,
-    PageFuture, PageRequest,
+    PageFuture, PageRequest, PanelSpec,
 };
 use std::sync::Arc;
+
+#[derive(Clone)]
+pub(crate) struct RecordPanel {
+    pub(crate) id: String,
+    pub(crate) slot: &'static str,
+    pub(crate) embed: &'static str,
+    pub(crate) access: Access,
+}
+
+pub(crate) fn record_panels() -> bilibi_module_registry::Result<Vec<RecordPanel>> {
+    let mut panels = Vec::new();
+    for entry in inventory::iter::<Contribution>
+        .into_iter()
+        .filter(|entry| entry.consumer == EMBEDS)
+    {
+        let embed = entry.get::<Embed>()?;
+        if matches!(
+            embed.context,
+            EmbedContext::Record {
+                kind: "factory/production_order"
+            }
+        ) {
+            panels.push(RecordPanel {
+                id: format!(
+                    "production-order-panel-{}",
+                    entry.id.replace(['.', '/'], "-")
+                ),
+                slot: embed.slot,
+                embed: entry.id,
+                access: embed.access,
+            });
+        }
+    }
+    panels.sort_by(|a, b| a.embed.cmp(b.embed));
+    Ok(panels)
+}
 
 #[derive(Clone)]
 pub(crate) struct Pages {
@@ -35,6 +75,7 @@ pub(crate) struct Pages {
     pub(crate) product_definition: Arc<ProductDefinition>,
     pub(crate) products: Arc<Products>,
     pub(crate) contracts: Arc<PageContracts>,
+    pub(crate) panels: Vec<RecordPanel>,
     pub(crate) display: Arc<DisplayPolicy>,
     pub(crate) locales: Arc<bilibi_locale::Locales>,
 }
@@ -157,6 +198,10 @@ impl LiveState<Scope, Error> for orders_list::OrdersList {
 }
 
 impl LiveState<Scope, Error> for order_detail::OrderDetail {
+    fn panels(&self) -> Vec<PanelSpec> {
+        self.panel_specs()
+    }
+
     fn update<'a>(&'a mut self, request: LiveRequest<'a, Scope>) -> LiveFuture<'a, Error> {
         Box::pin(async move {
             match request.input {

@@ -2,7 +2,7 @@
 //! actions, confirmation dialogs, recorded executions, frozen routing, and
 //! frozen formula with BOM physical & technical properties.
 use super::{
-    order_detail::{OrderDetail, PendingTransition},
+    order_detail::{OrderDetail, PendingTransition, HEADER_ACTION_SLOT},
     order_shared::{self as os, PageShell, Stack},
     shared as s,
 };
@@ -10,8 +10,8 @@ use crate::{Order, OrderKind, OrderStatus};
 use bilibi_database::{Error, Result};
 use bilibi_ui::{
     Alert, BackLink, Button, ButtonVariant, Card, Cell, ConfirmDialog, EmptyState, Fact, Facts,
-    FlexRow, FlexTable, Html, PageVariant, SectionHeading, StatItem, StatStrip, StatusKind,
-    TableEmpty, NO_FLASH,
+    FlexRow, FlexTable, Html, LivePanelAnchor, LivePanelStack, PageVariant, SectionHeading,
+    StatItem, StatStrip, StatusKind, TableEmpty, NO_FLASH,
 };
 use serde_json::Value;
 use std::time::SystemTime;
@@ -541,6 +541,11 @@ impl OrderDetail {
             body: Html::text("Print traveller"),
             ..Button::default()
         })?);
+        for panel in &self.panels {
+            if panel.slot == HEADER_ACTION_SLOT {
+                actions.push(&s::render(LivePanelAnchor { id: &panel.spec.id })?);
+            }
+        }
         Ok(actions)
     }
 
@@ -641,6 +646,12 @@ impl OrderDetail {
         parts.push(self.routing_card()?);
         parts.push(self.formula_card()?);
 
+        let bottom_panels: Vec<&str> = self
+            .panels
+            .iter()
+            .filter(|panel| panel.slot != HEADER_ACTION_SLOT)
+            .map(|panel| panel.spec.id.as_str())
+            .collect();
         let subtitle = format!(
             "{} · Formula v{} · Routing v{}",
             os::product_label(&self.product_names, order.product_id),
@@ -658,7 +669,10 @@ impl OrderDetail {
             subtitle: &subtitle,
             title_actions,
             actions,
-            body: s::render(Stack { parts })?,
+            body: s::render(LivePanelStack {
+                parts: &parts,
+                panel_ids: &bottom_panels,
+            })?,
             dialog: self.dialog()?,
         })?
         .as_str()
