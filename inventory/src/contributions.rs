@@ -40,6 +40,8 @@ pub(crate) const DEFAULT_CURRENCY_KEY: &str = "factory.inventory.default_currenc
 pub(crate) const DELIVERY_LOCATION_KEY: &str = "factory.inventory.delivery_location_code";
 /// Default location code where received purchase order goods are stocked.
 pub(crate) const RECEIVING_LOCATION_KEY: &str = "factory.inventory.receiving_location_code";
+/// Dedicated location code where returned Commerce sales goods are stocked.
+pub(crate) const RETURN_LOCATION_KEY: &str = "factory.inventory.return_location_code";
 /// Posts delivery deductions and purchase receipt stock movements. The declaration grants nothing by itself.
 pub(crate) const DELIVERY_PRINCIPAL: &str = "factory-inventory";
 
@@ -173,6 +175,11 @@ inventory::submit! { Contribution::new(DEFINITIONS, RECEIVING_LOCATION_KEY, prov
     validator: Some(Validator { accepts: delivery_location_valid, message: "Enter a location code in uppercase, or leave this empty" }),
     editor: Some(Editor { group: "Factory", label: "Purchase receiving location", help: "Enter the default location code where received purchase order goods are stocked when a receipt does not name one. Example: RECEIVING. Leave empty to send receipts without a location to receiving exceptions.", capability: Some(CONFIGURATION_MANAGE), reveal_duration_ms: 5_000 }),
 })) }
+inventory::submit! { Contribution::new(DEFINITIONS, RETURN_LOCATION_KEY, provenance!(), &Setting::Definition(Definition {
+    value_type: ValueType::String, scopes: TENANT_OR_COMPANY, default: || json!(null), nullable: true, encrypted: false, minimum: None, maximum: None,
+    validator: Some(Validator { accepts: delivery_location_valid, message: "Enter a location code in uppercase, or leave this empty" }),
+    editor: Some(Editor { group: "Factory", label: "Sales return location", help: "Enter the location code where returned goods from Commerce sales returns are stocked. Example: RETURNS. Returned goods stay segregated here until inspected; leave empty to hold sales returns as exceptions.", capability: Some(CONFIGURATION_MANAGE), reveal_duration_ms: 5_000 }),
+})) }
 
 // Bilimbi `priv/web_routes.exs`: five pages behind the configuration view
 // capability. Each is checked again on every live event.
@@ -254,6 +261,10 @@ inventory::submit! { Contribution::new(bilibi_module_registry::contributions::PA
         ("retry_warehouse_transfer", crate::agent_transfer::WAREHOUSE_TRANSFER_RETRY),
         ("resolve_warehouse_transfer", crate::agent_transfer::WAREHOUSE_TRANSFER_RETRY),
         ("acknowledge_warehouse_transfer", crate::agent_transfer::WAREHOUSE_TRANSFER_ACKNOWLEDGE),
+        ("save_return_location", crate::agent_sales_return::RETURN_LOCATION_CONFIGURE),
+        ("retry_sales_return", crate::agent_sales_return::SALES_RETURN_RETRY),
+        ("resolve_sales_return", crate::agent_sales_return::SALES_RETURN_RETRY),
+        ("acknowledge_sales_return", crate::agent_sales_return::SALES_RETURN_ACKNOWLEDGE),
     ],
     pending: bilibi_module_registry::contributions::Pending::None,
 }) }

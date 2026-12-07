@@ -121,3 +121,8 @@ path = "src/purchase_receipts.rs"
 [[bin]]
 name = "warehouse-transfers"
 path = "src/warehouse_transfers.rs"
+
+# Commerce sales return subscriber, return location, valuation, lot tracking, and exceptions proof.
+[[bin]]
+name = "sales-returns"
+path = "src/sales_returns.rs"

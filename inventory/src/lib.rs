@@ -28,6 +28,7 @@ mod accounting_events;
 mod agent_identity;
 mod agent_operations;
 mod agent_receiving;
+mod agent_sales_return;
 mod agent_transfer;
 mod agent_valuation;
 mod authority;
@@ -55,6 +56,7 @@ mod posting_cost;
 mod property;
 mod receiving;
 mod revaluation;
+mod sales_return;
 mod settings;
 mod transfer;
 mod units;
@@ -87,6 +89,10 @@ pub use receiving::{
     SUBSCRIBER as RECEIVING_SUBSCRIBER, WORKER_ID as RECEIVING_WORKER,
 };
 pub use rust_decimal::Decimal;
+pub use sales_return::{
+    ResolveSalesReturn, SalesReturn, SalesReturnStatus, SUBSCRIBER as SALES_RETURN_SUBSCRIBER,
+    WORKER_ID as SALES_RETURN_WORKER,
+};
 pub use serde_json::{Map, Value};
 pub use settings::ItemSettings;
 pub use transfer::{
@@ -206,6 +212,10 @@ inventory::submit! {
                 "factory-inventory-010-delivery-deduction-retry",
                 include_str!("../migrations/010-delivery-deduction-retry.sql"),
             ),
+            (
+                "factory-inventory-011-sales-returns",
+                include_str!("../migrations/011-sales-returns.sql"),
+            ),
         ],
         services: &[Service {
             id: SERVICE,
@@ -245,6 +255,9 @@ inventory::submit! {
         }, Service {
             id: transfer::WORKER_SERVICE,
             factory: |services| Ok(transfer::worker_service(services.get(SERVICE)?)),
+        }, Service {
+            id: sales_return::WORKER_SERVICE,
+            factory: |services| Ok(sales_return::worker_service(services.get(SERVICE)?)),
         }],
     }
 }

@@ -1,0 +1,495 @@
+//! Reviewed safe writes and reads for Commerce sales returns, return
+//! exceptions, and the company's Sales return location.
+use crate::{
+    agent_operations::{integer, inventory, limit, optional, refuse},
+    agent_valuation::instant,
+    contributions::{CONFIGURATION_MANAGE, CONFIGURATION_VIEW, RETURN_LOCATION_KEY},
+    sales_return::{self, ResolveSalesReturn, SalesReturn},
+    settings, Decimal,
+};
+use bilibi_agent_api::{
+    json::{Data, Output},
+    Channels, Definitions, Guide, Handler, Operation, OperationClient, OperationFuture,
+    ReadHandler, WriteHandler, DEFINITIONS,
+};
+use bilibi_database::MutationTransaction;
+use bilibi_module_registry::{Contribution, Provenance};
+use bilibi_tenancy::Scope;
+use rust_decimal::prelude::FromStr;
+use serde_json::{json, Value};
+
+pub(crate) const RETURN_LOCATION_READ: &str = "factory.inventory.return_location.read";
+pub(crate) const RETURN_LOCATION_CONFIGURE: &str = "factory.inventory.return_location.configure";
+pub(crate) const SALES_RETURN_LIST: &str = "factory.inventory.sales_return.list";
+pub(crate) const SALES_RETURN_GET: &str = "factory.inventory.sales_return.get";
+pub(crate) const SALES_RETURN_RETRY: &str = "factory.inventory.sales_return.retry";
+pub(crate) const SALES_RETURN_ACKNOWLEDGE: &str = "factory.inventory.sales_return.acknowledge";
+
+type Refusal = bilibi_agent_api::Error;
+type Outcome<T> = Result<T, Refusal>;
+
+fn sales_return_json(row: &SalesReturn, review: bool) -> Value {
+    let mut map = serde_json::Map::new();
+    let header = json!({
+        "id": row.id,
+        "company_id": row.company_id,
+        "event_key": row.event_key,
+        "status": row.status.as_str(),
+        "occurred_at": instant(row.occurred_at),
+        "return_id": row.return_id,
+        "return_number": row.return_number,
+        "revision": row.revision,
+        "line_number": row.line_number,
+        "order_id": row.order_id,
+        "order_number": row.order_number,
+        "order_line_number": row.order_line_number,
+        "product_id": row.product_id,
+        "reference": row.reference,
+        "reason": row.reason,
+        "description": row.description,
+    });
+    let details = json!({
+        "unit_code": row.unit_code,
+        "quantity": row.quantity,
+        "event_location_code": row.event_location_code,
+        "event_lot_code": row.event_lot_code,
+        "event_condition": row.event_condition,
+        "resolved_item_id": row.resolved_item_id,
+        "resolved_location_id": row.resolved_location_id,
+        "resolved_unit_id": row.resolved_unit_id,
+        "resolved_lot_code": row.resolved_lot_code,
+        "resolved_unit_cost": row.resolved_unit_cost,
+        "exception_code": row.exception_code,
+        "exception_message": row.exception_message,
+        "transaction_id": row.transaction_id,
+        "identity_id": row.identity_id,
+        "delivery_transaction_id": row.delivery_transaction_id,
+    });
+    for part in [header, details] {
+        if let Value::Object(entries) = part {
+            map.extend(entries);
+        }
+    }
+    if review {
+        map.remove("transaction_id");
+        map.remove("identity_id");
+        map.remove("delivery_transaction_id");
+    }
+    Value::Object(map)
+}
+
+fn optional_text(input: &Value, field: &str) -> Option<String> {
+    input
+        .get(field)
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+        .map(str::to_owned)
+}
+
+fn optional_cost(input: &Value, field: &str) -> Outcome<Option<Decimal>> {
+    match input.get(field) {
+        None | Some(Value::Null) => Ok(None),
+        Some(Value::String(text)) if text.trim().is_empty() => Ok(None),
+        Some(Value::String(text)) => Decimal::from_str(text.trim())
+            .map(|d| Some(d.normalize()))
+            .map_err(|_| bilibi_agent_api::invalid(field, "must be a decimal string")),
+        Some(Value::Number(num)) => Decimal::from_str(&num.to_string())
+            .map(|d| Some(d.normalize()))
+            .map_err(|_| bilibi_agent_api::invalid(field, "must be a decimal string")),
+        _ => Err(bilibi_agent_api::invalid(field, "must be a decimal string")),
+    }
+}
+
+fn parse_resolution(input: &Value) -> Outcome<ResolveSalesReturn> {
+    Ok(ResolveSalesReturn {
+        item_id: optional(input, "item_id")?,
+        location_id: optional(input, "location_id")?,
+        unit_id: optional(input, "unit_id")?,
+        lot_code: optional_text(input, "lot_code"),
+        unit_cost: optional_cost(input, "unit_cost")?,
+    })
+}
+
+enum Read {
+    ReturnLocation,
+    List,
+    Get,
+}
+
+impl ReadHandler for Read {
+    fn owner(&self) -> &'static str {
+        "factory/inventory"
+    }
+
+    fn call<'a>(
+        &'a self,
+        client: &'a dyn OperationClient,
+        scope: &'a Scope,
+        input: &'a Value,
+    ) -> OperationFuture<'a> {
+        Box::pin(async move {
+            let owner = inventory()?;
+            let conn = client.sql_client().await?;
+            let company = integer(input, "company_id")?;
+            let value = match self {
+                Self::ReturnLocation => {
+                    crate::access::readable(conn, scope, company)
+                        .await
+                        .map_err(refuse)?;
+                    let code = settings::read_location_setting(
+                        conn,
+                        &owner.settings,
+                        scope,
+                        company,
+                        RETURN_LOCATION_KEY,
+                    )
+                    .await
+                    .map_err(refuse)?;
+                    json!({ "location_code": code })
+                }
+                Self::List => {
+                    let status = optional_text(input, "status");
+                    let limit = limit(input)?;
+                    let rows =
+                        sales_return::list_on(conn, scope, company, status.as_deref(), limit)
+                            .await
+                            .map_err(refuse)?;
+                    Value::Array(
+                        rows.iter()
+                            .map(|row| sales_return_json(row, false))
+                            .collect(),
+                    )
+                }
+                Self::Get => {
+                    let id = integer(input, "sales_return_id")?;
+                    let row = sales_return::get_on(conn, scope, company, id)
+                        .await
+                        .map_err(refuse)?;
+                    sales_return_json(&row, false)
+                }
+            };
+            Ok(value.into())
+        })
+    }
+}
+
+enum Write {
+    ConfigureLocation,
+    Retry,
+    Acknowledge,
+}
+
+impl Write {
+    async fn execute(
+        &self,
+        tx: &mut MutationTransaction<'_>,
+        scope: &Scope,
+        input: &Value,
+        review: bool,
+    ) -> Outcome<Value> {
+        let owner = inventory()?;
+        let company = integer(input, "company_id")?;
+        let value = match self {
+            Self::ConfigureLocation => {
+                let code = match input.get("location_code") {
+                    None | Some(Value::Null) => None,
+                    Some(Value::String(text)) => Some(text.as_str()),
+                    _ => {
+                        return Err(bilibi_agent_api::invalid(
+                            "location_code",
+                            "must be a location code string or null",
+                        ));
+                    }
+                };
+                let saved = settings::configure_location_setting_on(
+                    tx,
+                    &owner.settings,
+                    scope,
+                    company,
+                    RETURN_LOCATION_KEY,
+                    code,
+                )
+                .await
+                .map_err(refuse)?;
+                json!({
+                    "summary": match saved.as_deref() {
+                        Some(code) => format!("Set Sales return location to {code}"),
+                        None => "Clear Sales return location".into(),
+                    },
+                    "record": { "location_code": saved },
+                })
+            }
+            Self::Retry => {
+                let id = integer(input, "sales_return_id")?;
+                let resolution = parse_resolution(input)?;
+                let saved = owner
+                    .retry_sales_return_on(tx, scope, company, id, &resolution)
+                    .await
+                    .map_err(refuse)?;
+                json!({
+                    "summary": format!(
+                        "Retry sales return #{} line {} (status: {})",
+                        saved.return_number,
+                        saved.line_number,
+                        saved.status.as_str()
+                    ),
+                    "record": sales_return_json(&saved, review),
+                })
+            }
+            Self::Acknowledge => {
+                let id = integer(input, "sales_return_id")?;
+                let reason = optional_text(input, "reason").unwrap_or_default();
+                let saved = owner
+                    .acknowledge_sales_return_on(tx, scope, company, id, &reason)
+                    .await
+                    .map_err(refuse)?;
+                json!({
+                    "summary": format!(
+                        "Dismiss sales return exception for return #{} line {}",
+                        saved.return_number, saved.line_number
+                    ),
+                    "record": sales_return_json(&saved, review),
+                })
+            }
+        };
+        Ok(value)
+    }
+}
+
+impl WriteHandler for Write {
+    fn owner(&self) -> &'static str {
+        "factory/inventory"
+    }
+
+    fn preview<'a>(
+        &'a self,
+        _client: &'a dyn OperationClient,
+        _scope: &'a Scope,
+        _input: &'a Value,
+    ) -> OperationFuture<'a> {
+        Box::pin(async { Err(bilibi_agent_api::Error::ChannelNotAllowed) })
+    }
+
+    fn simulates_preview(&self) -> bool {
+        true
+    }
+
+    fn simulate_preview<'a>(
+        &'a self,
+        tx: &'a mut MutationTransaction<'_>,
+        scope: &'a Scope,
+        input: &'a Value,
+    ) -> OperationFuture<'a> {
+        Box::pin(async move { Ok(self.execute(tx, scope, input, true).await?.into()) })
+    }
+
+    fn commit<'a>(
+        &'a self,
+        tx: &'a mut MutationTransaction<'_>,
+        scope: &'a Scope,
+        input: &'a Value,
+    ) -> OperationFuture<'a> {
+        Box::pin(async move {
+            Ok(Output::Data(Data::from(
+                self.execute(tx, scope, input, false).await?,
+            )))
+        })
+    }
+}
+
+fn object(required: &[&str], properties: Value) -> Value {
+    json!({
+        "type": "object",
+        "additionalProperties": false,
+        "required": required,
+        "properties": properties
+    })
+}
+
+fn id_schema() -> Value {
+    json!({"type": "integer", "minimum": 1})
+}
+
+fn nullable_id() -> Value {
+    json!({"type": "integer", "minimum": 1, "nullable": true})
+}
+
+fn company_input() -> Value {
+    object(&["company_id"], json!({"company_id": id_schema()}))
+}
+
+fn configure_location_input() -> Value {
+    object(
+        &["company_id", "location_code"],
+        json!({
+            "company_id": id_schema(),
+            "location_code": {"type": "string", "maxLength": 64, "nullable": true, "description": "Stock location code for returned sales goods, or null to clear."}
+        }),
+    )
+}
+
+fn list_input() -> Value {
+    object(
+        &["company_id"],
+        json!({
+            "company_id": id_schema(),
+            "status": {"type": "string", "enum": ["pending", "posted", "exception", "acknowledged"]},
+            "limit": {"type": "integer", "minimum": 1, "maximum": 500}
+        }),
+    )
+}
+
+fn get_input() -> Value {
+    object(
+        &["company_id", "sales_return_id"],
+        json!({"company_id": id_schema(), "sales_return_id": id_schema()}),
+    )
+}
+
+fn retry_input() -> Value {
+    object(
+        &["company_id", "sales_return_id"],
+        json!({
+            "company_id": id_schema(),
+            "sales_return_id": id_schema(),
+            "item_id": nullable_id(),
+            "location_id": nullable_id(),
+            "unit_id": nullable_id(),
+            "lot_code": {"type": "string", "maxLength": 255, "nullable": true},
+            "unit_cost": {"type": "string", "maxLength": 40, "nullable": true, "description": "Optional non-negative cost per native unit in the item's currency."}
+        }),
+    )
+}
+
+fn acknowledge_input() -> Value {
+    object(
+        &["company_id", "sales_return_id", "reason"],
+        json!({
+            "company_id": id_schema(),
+            "sales_return_id": id_schema(),
+            "reason": {"type": "string", "maxLength": 500}
+        }),
+    )
+}
+
+fn record_output() -> Value {
+    json!({"type": "object", "description": "The sales return line and its settlement status."})
+}
+
+fn list_output() -> Value {
+    json!({"type": "array", "items": {"type": "object"}, "description": "Sales return lines newest first."})
+}
+
+fn location_output() -> Value {
+    json!({"type": "object", "description": "The company's Sales return location code."})
+}
+
+macro_rules! read {
+    ($key:expr, $title:literal, $summary:literal, $input:ident, $output:ident, $handler:ident) => {
+        Operation {
+            key: $key,
+            title: $title,
+            summary: $summary,
+            keywords: &[
+                "return",
+                "sales return",
+                "exception",
+                "location",
+                "lot",
+                "inventory",
+            ],
+            capability: CONFIGURATION_VIEW,
+            input: $input,
+            output: $output,
+            handler: Handler::Read(&Read::$handler),
+            channels: Channels::Every,
+            step_up: &[],
+        }
+    };
+}
+
+macro_rules! write {
+    ($key:expr, $title:literal, $summary:literal, $input:ident, $output:ident, $handler:expr) => {
+        Operation {
+            key: $key,
+            title: $title,
+            summary: $summary,
+            keywords: &[
+                "return",
+                "sales return",
+                "exception",
+                "location",
+                "lot",
+                "inventory",
+            ],
+            capability: CONFIGURATION_MANAGE,
+            input: $input,
+            output: $output,
+            handler: Handler::SafeWrite(&$handler),
+            channels: Channels::Every,
+            step_up: &[],
+        }
+    };
+}
+
+inventory::submit! { Contribution::new(DEFINITIONS, "factory/inventory.sales_returns", Provenance { module: "factory/inventory", source: file!(), line: line!() }, &Definitions {
+    operations: &[
+        read!(
+            RETURN_LOCATION_READ,
+            "Read Sales return location",
+            "Read the company's configured stock location code for incoming Commerce sales returns.",
+            company_input,
+            location_output,
+            ReturnLocation
+        ),
+        read!(
+            SALES_RETURN_LIST,
+            "List sales returns and exceptions",
+            "List incoming Commerce sales return lines, newest first, optionally filtered by status (such as exception).",
+            list_input,
+            list_output,
+            List
+        ),
+        read!(
+            SALES_RETURN_GET,
+            "Read a sales return line",
+            "Read one incoming Commerce sales return line or return exception.",
+            get_input,
+            record_output,
+            Get
+        ),
+        write!(
+            RETURN_LOCATION_CONFIGURE,
+            "Configure Sales return location",
+            "Set or clear the company's dedicated stock location code for Commerce sales returns.",
+            configure_location_input,
+            location_output,
+            Write::ConfigureLocation
+        ),
+        write!(
+            SALES_RETURN_RETRY,
+            "Retry or resolve a sales return",
+            "Resolve missing location, item, unit, lot or cost details and restock the returned goods.",
+            retry_input,
+            record_output,
+            Write::Retry
+        ),
+        write!(
+            SALES_RETURN_ACKNOWLEDGE,
+            "Dismiss a sales return exception",
+            "Acknowledge and close a sales return exception with an audit reason without posting stock.",
+            acknowledge_input,
+            record_output,
+            Write::Acknowledge
+        ),
+    ],
+    guides: &[Guide {
+        key: "factory.inventory.sales_returns",
+        title: "Commerce sales returns and exceptions",
+        summary: "Automatic stock intake from Commerce sales returns into the dedicated Sales return location, valuing from the original delivery issue or effective-date WACD.",
+        keywords: &["sales return", "return", "exception", "location", "lot", "inventory"],
+        capability: CONFIGURATION_VIEW,
+        body: "Inventory subscribes to Commerce sales.return_received v1 events and restocks tracked finished goods into the configured Sales return location (never into the sellable Finished goods issue location automatically). Returns are valued at the original delivery deduction's cost when present or effective-date WACD, and return into the original delivered lot when a single lot was deducted or create RET-<return_number>-<line_number> for lot-tracked materials.\n\nLines that cannot be posted automatically (missing Sales return location, damaged/inspection flag, missing conversion, or retired material) land in exception status and appear on Stock -> Return exceptions and via factory.inventory.sales_return.list(status: \"exception\"). Configure factory.inventory.return_location.configure and call factory.inventory.sales_return.retry, or dismiss with factory.inventory.sales_return.acknowledge.",
+    }],
+}) }

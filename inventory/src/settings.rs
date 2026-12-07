@@ -217,6 +217,21 @@ pub(crate) async fn configure_location_setting_on(
             message: "must be 1 to 64 uppercase characters without control characters".into(),
         }]));
     }
+    if let Some(ref code) = normalized {
+        let exists = tx
+            .sql()
+            .query_opt(
+                "SELECT 1 FROM factory_inventory_locations WHERE tenant_id=$1 AND company_id=$2 AND code=$3",
+                &[&scope.tenant(), &company_id, code],
+            )
+            .await?;
+        if exists.is_none() {
+            return Err(Error::Invalid(vec![crate::FieldError {
+                field: "location_code",
+                message: "does not match a location".into(),
+            }]));
+        }
+    }
     if value.is_null() {
         settings
             .delete(tx, scope, target, key)
