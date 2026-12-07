@@ -5,6 +5,7 @@
 //! migrated disposable database; it checks each runtime outcome and exits
 //! nonzero on an unexpected one. Plan codes are never printed.
 mod agent_http;
+mod desks;
 
 use agent_http::{connect, curl};
 use bilibi_agent_api::{
@@ -138,6 +139,7 @@ async fn main() -> Result<(), Error> {
     let mut unit = pool.open();
     let db = &mut unit;
     bilibi_walkthrough_fixture::install(db).await?;
+    desks::assign_viewer_and_manager(db, &[]).await?;
     // One App per process: its services bind module-wide singletons.
     let app: &'static bilibi_web::App = Box::leak(Box::new(bilibi_web::App::new(
         &pool,
@@ -191,7 +193,7 @@ async fn main() -> Result<(), Error> {
         .search(
             &**client,
             &viewer.scope,
-            "",
+            "factory.inventory",
             SearchOptions {
                 limit: 50,
                 ..Default::default()

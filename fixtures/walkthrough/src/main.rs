@@ -15,6 +15,7 @@ use bilibi_factory_inventory::{
 use bilibi_tenancy::Scope;
 use std::fmt::Debug;
 
+mod desks;
 mod ledger;
 
 bilibi_walkthrough_fixture::walkthrough_vocabulary!();
@@ -61,6 +62,7 @@ async fn main() -> Result<(), Error> {
     let mut unit = pool.open();
     let db = &mut unit;
     bilibi_walkthrough_fixture::install(db).await?;
+    desks::assign_viewer_and_manager(db, &[2, 3]).await?;
     let app = bilibi_web::App::new(&pool, "http://localhost:35591")?;
     app.services
         .get::<Grants>("base/authz.grants")?
@@ -90,17 +92,31 @@ async fn main() -> Result<(), Error> {
         .get(0);
     client
         .batch_execute(
-            // Conversion versions are append-only; only this disposable reset
-            // lifts the trigger to start again.
+            // Conversion versions and ledger/cost/event records are append-only;
+            // only this disposable reset lifts their triggers to start again.
             "ALTER TABLE factory_inventory_transactions DISABLE TRIGGER factory_inventory_transactions_no_truncate;
              ALTER TABLE factory_inventory_transaction_entries DISABLE TRIGGER factory_inventory_entries_no_truncate;
              ALTER TABLE factory_inventory_identities DISABLE TRIGGER factory_inventory_identities_no_truncate;
              ALTER TABLE factory_inventory_genealogy_links DISABLE TRIGGER factory_inventory_genealogy_links_no_truncate;
-             TRUNCATE factory_inventory_transactions,factory_inventory_transaction_entries,factory_inventory_identities,factory_inventory_genealogy_links;
+             ALTER TABLE factory_inventory_cost_entries DISABLE TRIGGER factory_inventory_cost_entries_no_truncate;
+             ALTER TABLE factory_inventory_closing_lines DISABLE TRIGGER factory_inventory_closing_lines_no_truncate;
+             ALTER TABLE factory_inventory_closings DISABLE TRIGGER factory_inventory_closings_no_truncate;
+             ALTER TABLE factory_inventory_finished_yields DISABLE TRIGGER factory_inventory_finished_yields_no_truncate;
+             ALTER TABLE factory_inventory_delivery_deductions DISABLE TRIGGER factory_inventory_delivery_deductions_no_truncate;
+             ALTER TABLE factory_inventory_purchase_receipts DISABLE TRIGGER factory_inventory_purchase_receipts_no_truncate;
+             ALTER TABLE factory_inventory_warehouse_transfers DISABLE TRIGGER factory_inventory_warehouse_transfers_no_truncate;
+             TRUNCATE factory_inventory_transactions,factory_inventory_transaction_entries,factory_inventory_identities,factory_inventory_genealogy_links,factory_inventory_cost_entries,factory_inventory_closing_lines,factory_inventory_closings,factory_inventory_finished_yields,factory_inventory_delivery_deductions,factory_inventory_purchase_receipts,factory_inventory_warehouse_transfers;
              ALTER TABLE factory_inventory_transactions ENABLE TRIGGER factory_inventory_transactions_no_truncate;
              ALTER TABLE factory_inventory_transaction_entries ENABLE TRIGGER factory_inventory_entries_no_truncate;
              ALTER TABLE factory_inventory_identities ENABLE TRIGGER factory_inventory_identities_no_truncate;
              ALTER TABLE factory_inventory_genealogy_links ENABLE TRIGGER factory_inventory_genealogy_links_no_truncate;
+             ALTER TABLE factory_inventory_cost_entries ENABLE TRIGGER factory_inventory_cost_entries_no_truncate;
+             ALTER TABLE factory_inventory_closing_lines ENABLE TRIGGER factory_inventory_closing_lines_no_truncate;
+             ALTER TABLE factory_inventory_closings ENABLE TRIGGER factory_inventory_closings_no_truncate;
+             ALTER TABLE factory_inventory_finished_yields ENABLE TRIGGER factory_inventory_finished_yields_no_truncate;
+             ALTER TABLE factory_inventory_delivery_deductions ENABLE TRIGGER factory_inventory_delivery_deductions_no_truncate;
+             ALTER TABLE factory_inventory_purchase_receipts ENABLE TRIGGER factory_inventory_purchase_receipts_no_truncate;
+             ALTER TABLE factory_inventory_warehouse_transfers ENABLE TRIGGER factory_inventory_warehouse_transfers_no_truncate;
              ALTER TABLE factory_inventory_unit_conversions DISABLE TRIGGER factory_inventory_unit_conversions_append_only;
              DELETE FROM factory_inventory_unit_conversions;
              ALTER TABLE factory_inventory_unit_conversions ENABLE TRIGGER factory_inventory_unit_conversions_append_only;
@@ -469,6 +485,7 @@ async fn main() -> Result<(), Error> {
                 &NewMaterialType {
                     code: "type-b".into(),
                     name: "Type B".into(),
+                    inventory_role: None,
                     property_definitions: vec![PropertyDefinition {
                         unit: Some("mm".into()),
                         ..definitions[1].clone()

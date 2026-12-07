@@ -377,7 +377,7 @@ async fn main() -> Result<(), Error> {
     .await?;
 
     let formula = json!({"lines":[
-        {"item_id":input,"unit_id":unit.id,"role":"input","quantity":"2.75","material_hold_rule":{"policy":"company-defined"}},
+        {"item_id":input,"unit_id":unit.id,"role":"input","quantity":"2.75","material_hold_rule":{"hours":2}},
         {"item_id":output,"unit_id":unit.id,"role":"output","quantity":1,"output_role":"primary"},
         {"item_id":extra,"unit_id":unit.id,"role":"output","quantity":"0.25"}
     ],"process_config":{"process_family":"fixture","tolerances":{"quantity":"0.1"}}});
@@ -727,8 +727,8 @@ async fn main() -> Result<(), Error> {
             },
         )
         .await,
-        // An archived company is no longer a work target for a desk.
-        "Access denied",
+        // An archived company keeps its desks and refuses writes as read-only.
+        "This company is archived and read-only",
     )?;
     client
         .execute(
