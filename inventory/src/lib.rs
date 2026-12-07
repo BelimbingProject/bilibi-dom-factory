@@ -54,6 +54,7 @@ mod ledger_request;
 mod locations;
 mod material_types;
 mod materials;
+mod movements;
 mod posting;
 mod posting_cost;
 mod property;
@@ -90,6 +91,7 @@ pub use ledger_request::{
 pub use locations::{Location, NewLocation};
 pub use material_types::{MaterialType, MaterialTypeUpdate, NewMaterialType};
 pub use materials::{Material, MaterialTyping};
+pub use movements::StockMovement;
 pub use property::{PropertyDefinition, VALUE_TYPES};
 pub use receiving::{
     PurchaseReceipt, PurchaseReceiptKind, PurchaseReceiptStatus, ResolvePurchaseReceipt,
@@ -228,6 +230,10 @@ inventory::submit! {
             (
                 "factory-inventory-012-landed-costs",
                 include_str!("../migrations/012-landed-costs.sql"),
+            ),
+            (
+                "factory-inventory-013-movement-order",
+                include_str!("../migrations/013-movement-order.sql"),
             ),
         ],
         services: &[Service {
