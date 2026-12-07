@@ -246,8 +246,8 @@ BEGIN
   -- 2b. Chronological intra-day pass over transforms, transfers, consumptions,
   -- remaining corrections, and landed cost adjustments on v_day.
   FOR r_tx IN
-   SELECT id, kind, effective_at, sort_order, material_id, lc_kind, target_qty, target_amt, grni_sum, identity_id FROM (
-    SELECT t.id, t.kind::text AS kind, t.effective_at, 0 AS sort_order,
+   SELECT id, kind, effective_at, sort_order, settle_order, material_id, lc_kind, target_qty, target_amt, grni_sum, identity_id FROM (
+    SELECT t.id, t.kind::text AS kind, t.effective_at, 0 AS sort_order, 0::bigint AS settle_order,
            NULL::bigint AS material_id, NULL::text AS lc_kind, 0::numeric AS target_qty,
            0::numeric AS target_amt, 0::numeric AS grni_sum, NULL::bigint AS identity_id
     FROM factory_inventory_transactions t
@@ -255,7 +255,7 @@ BEGIN
       AND t.kind IN ('transform', 'transfer', 'consumption', 'correction')
       AND (t.effective_at AT TIME ZONE p_timezone)::date = v_day
     UNION ALL
-    SELECT lc.id, 'landed_cost'::text AS kind, lc.effective_at, 1 AS sort_order,
+    SELECT lc.id, 'landed_cost'::text AS kind, lc.effective_at, 1 AS sort_order, lc.grni_cost_entry_id AS settle_order,
            lc.material_id, lc.kind AS lc_kind, lc.on_hand_quantity AS target_qty,
            lc.on_hand_amount AS target_amt, grni.extended_cost AS grni_sum, rcpt_e.identity_id
     FROM factory_inventory_landed_costs lc
@@ -264,7 +264,7 @@ BEGIN
     WHERE lc.tenant_id = p_tenant_id AND lc.company_id = p_company_id
       AND lc.status = 'posted' AND (lc.effective_at AT TIME ZONE p_timezone)::date = v_day
    ) events
-   ORDER BY effective_at, sort_order, id
+   ORDER BY effective_at, sort_order, settle_order, id
   LOOP
    IF r_tx.kind = 'landed_cost' THEN
     v_mkey := r_tx.material_id::text;
@@ -606,7 +606,7 @@ BEGIN
   JOIN factory_inventory_locations l ON l.company_id = grni.company_id AND l.id = grni.location_id
   WHERE lc.tenant_id = p_tenant_id AND lc.company_id = p_company_id AND lc.status = 'posted'
     AND (lc.effective_at AT TIME ZONE p_timezone)::date BETWEEN p_period_start AND p_period_end
-  ORDER BY lc.effective_at, lc.id
+  ORDER BY lc.effective_at, lc.grni_cost_entry_id, lc.id
  LOOP
   v_mkey := r_ent.material_id::text;
   v_ec := COALESCE((v_lc_target->>(r_ent.lc_id::text))::numeric, 0)::numeric(48,12);

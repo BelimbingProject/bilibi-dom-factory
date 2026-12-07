@@ -166,24 +166,6 @@ pub(super) async fn post_cost_entries_and_settle(
                     None
                 };
 
-                if need_reval {
-                    let rev_ids = revaluation::propagate_open_wacd(
-                        sql,
-                        &revaluation::RevaluationScope {
-                            tenant,
-                            company: company_id,
-                            actor,
-                            timezone: &tz_owned,
-                            seed_materials: &[material_id],
-                            evidence: &rev_evidence_owned,
-                            reason: reason_owned.as_deref(),
-                        },
-                        &mut changes,
-                    )
-                    .await?;
-                    inserted_ids.extend(rev_ids);
-                }
-
                 let affected = sql
                     .execute(
                         "UPDATE factory_inventory_landed_costs \
@@ -233,6 +215,24 @@ pub(super) async fn post_cost_entries_and_settle(
                         "variance_cost_entry_id": var_id,
                     }),
                 });
+
+                if need_reval {
+                    let rev_ids = revaluation::propagate_open_wacd(
+                        sql,
+                        &revaluation::RevaluationScope {
+                            tenant,
+                            company: company_id,
+                            actor,
+                            timezone: &tz_owned,
+                            seed_materials: &[material_id],
+                            evidence: &rev_evidence_owned,
+                            reason: reason_owned.as_deref(),
+                        },
+                        &mut changes,
+                    )
+                    .await?;
+                    inserted_ids.extend(rev_ids);
+                }
                 Ok((inserted_ids, changes))
             })
         })
