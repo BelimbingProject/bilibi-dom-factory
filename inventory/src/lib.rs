@@ -20,7 +20,7 @@
 use bilibi_database::MutationBoundary;
 use bilibi_module_registry::{Layer, Module, Service};
 use bilibi_settings::Settings;
-use bilibi_tenancy::{Authentication, Scope};
+use bilibi_tenancy::Scope;
 use std::sync::Arc;
 
 mod access;
@@ -66,7 +66,9 @@ pub use accounting_events::{InventoryRole, COST_POSTED_EVENT, COST_REVERSED_EVEN
 pub use authority::{PostingAuthority, ProductionImport, POSTING_AUTHORITIES};
 pub use balance::{Balance, BalanceConversion, CrossUnitBalance, UnitBalance};
 pub use conversions::Conversion;
-pub use delivery::{SUBSCRIBER as DELIVERY_SUBSCRIBER, WORKER_ID as DELIVERY_WORKER};
+pub use delivery::{
+    DeliveryDeduction, SUBSCRIBER as DELIVERY_SUBSCRIBER, WORKER_ID as DELIVERY_WORKER,
+};
 pub use error::{Error, FieldError};
 pub use genealogy::{Identity, IdentityPosition, ListedIdentity, Trace, TraceLink};
 pub use items::{Item, ItemUpdate, NewItem};
@@ -113,7 +115,6 @@ fn limit(requested: Option<i64>) -> Result<i64> {
 pub struct Inventory {
     pub(crate) mutations: Arc<MutationBoundary>,
     pub(crate) settings: Arc<Settings>,
-    authentication: Arc<Authentication>,
     pub(crate) ports: Arc<bilibi_ports::Ports>,
     pub(crate) events: Arc<bilibi_events::Events>,
     /// The production posting authorities contributed at link time.
@@ -201,6 +202,10 @@ inventory::submit! {
                 "factory-inventory-009-warehouse-transfers",
                 include_str!("../migrations/009-warehouse-transfers.sql"),
             ),
+            (
+                "factory-inventory-010-delivery-deduction-retry",
+                include_str!("../migrations/010-delivery-deduction-retry.sql"),
+            ),
         ],
         services: &[Service {
             id: SERVICE,
@@ -208,7 +213,6 @@ inventory::submit! {
                 let inventory = Arc::new(Inventory {
                     mutations: services.get("base/database.mutations")?,
                     settings: services.get("base/settings.store")?,
-                    authentication: services.get("base/tenancy.authentication")?,
                     ports: services.get(bilibi_ports::SERVICE)?,
                     events: services.get(bilibi_events::SERVICE)?,
                     // Services.catalog is published after factories, as Settings notes.

@@ -9,8 +9,8 @@ use bilibi_authz::{
 use bilibi_database_pool::Pool;
 use bilibi_events::Recorded;
 use bilibi_factory_inventory::{
-    Decimal, Inventory, MaterialTyping, NewItem, NewLocation, NewUnit, PostingRequest, StockLine,
-    DELIVERY_SUBSCRIBER, DELIVERY_WORKER,
+    Decimal, IdentityKind, Inventory, MaterialTyping, NewIdentity, NewItem, NewLocation, NewUnit,
+    PostingRequest, StockLine, DELIVERY_SUBSCRIBER, DELIVERY_WORKER,
 };
 use bilibi_factory_product_definition::{NewDefinition, ProductDefinition};
 use bilibi_tenancy::Scope;
@@ -224,19 +224,55 @@ async fn posted_transaction(db: &mut bilibi_database::Db, key: &str) -> Result<O
     Ok(id)
 }
 
-async fn wait_error(db: &mut bilibi_database::Db, key: &str) -> Result<(), Error> {
-    for _ in 0..80 {
-        if delivery_row(db, key)
+async fn deduction_error(
+    db: &mut bilibi_database::Db,
+    key: &str,
+) -> Result<Option<(Option<String>, Option<i64>)>, Error> {
+    let found = {
+        let client = db.get().await?;
+        client
+            .query_opt(
+                "SELECT last_error, transaction_id FROM factory_inventory_delivery_deductions WHERE event_key=$1",
+                &[&key],
+            )
             .await?
-            .as_ref()
-            .and_then(|row| row.0.as_deref())
-            == Some("subscriber_conflict")
-        {
+            .map(|row| (row.get(0), row.get(1)))
+    };
+    db.release();
+    Ok(found)
+}
+
+async fn wait_error(db: &mut bilibi_database::Db, key: &str, expected: &str) -> Result<(), Error> {
+    for _ in 0..80 {
+        if let Some((Some(code), None)) = deduction_error(db, key).await? {
+            if code == expected {
+                return Ok(());
+            }
+        }
+        tokio::time::sleep(Duration::from_millis(250)).await;
+    }
+    Err(format!("delivery {key} did not record {expected}").into())
+}
+
+async fn wait_job_cancelled(db: &mut bilibi_database::Db, deduction_id: i64) -> Result<(), Error> {
+    for _ in 0..80 {
+        let state: Option<String> = {
+            let client = db.get().await?;
+            client
+                .query_opt(
+                    "SELECT state FROM base_queue_jobs WHERE worker_id=$1 AND (args->>'deduction_id')::bigint=$2 ORDER BY id DESC LIMIT 1",
+                    &[&DELIVERY_WORKER, &deduction_id],
+                )
+                .await?
+                .map(|row| row.get(0))
+        };
+        db.release();
+        if state.as_deref() == Some("cancelled") {
             return Ok(());
         }
         tokio::time::sleep(Duration::from_millis(250)).await;
     }
-    Err(format!("delivery {key} was not refused").into())
+    Err(format!("delivery deduction {deduction_id} job was not cancelled").into())
 }
 
 async fn wait_ack(db: &mut bilibi_database::Db, key: &str) -> Result<(), Error> {
@@ -456,7 +492,7 @@ async fn main() -> Result<(), Error> {
         ),
     )?;
     let (shutdown, running) = spawn_jobs(&app, &pool);
-    wait_error(db, first).await?;
+    wait_error(db, first, "delivery_location").await?;
     stop_jobs(shutdown, running).await?;
     check(
         "missing location waits",
@@ -648,7 +684,7 @@ async fn main() -> Result<(), Error> {
         &delivered(5, "DO-5", 1, Some(product), "1", "pallet"),
     )
     .await?;
-    wait_error(db, bad_unit).await?;
+    wait_error(db, bad_unit, "unit").await?;
     check(
         "an unknown unit waits",
         posted_transaction(db, bad_unit).await?.is_none(),
@@ -674,7 +710,327 @@ async fn main() -> Result<(), Error> {
             .same_quantity(db, &manager, 1, &after.quantity, "5")
             .await?,
     )?;
+
+    // Retry after unknown unit (revision:2 with valid unit is NOT blocked by revision:1).
+    let fixed_unit = "delivery:5:revision:2:delivered:line:1";
+    publish(
+        &boundary,
+        db,
+        &events,
+        &manager,
+        "delivery:5",
+        fixed_unit,
+        &delivered(5, "DO-5", 1, Some(product), "1", "each"),
+    )
+    .await?;
+    wait_posted(db, fixed_unit).await?;
+    let after_unit_retry = inventory
+        .get_stock_position(db, &manager, 1, item, location)
+        .await?;
+    check(
+        "retry event after unknown unit deducts stock",
+        inventory
+            .same_quantity(db, &manager, 1, &after_unit_retry.quantity, "4")
+            .await?,
+    )?;
     stop_jobs(shutdown, running).await?;
+
+    // Auto-retry once unit and conversion are defined for an earlier waiting delivery.
+    let waiting_unit = "delivery:8:revision:1:delivered:line:1";
+    publish(
+        &boundary,
+        db,
+        &events,
+        &manager,
+        "delivery:8",
+        waiting_unit,
+        &delivered(8, "DO-8", 1, Some(product), "1", "box"),
+    )
+    .await?;
+    let (shutdown, running) = spawn_jobs(&app, &pool);
+    wait_error(db, waiting_unit, "unit").await?;
+    stop_jobs(shutdown, running).await?;
+    let box_unit = inventory
+        .create_unit(
+            db,
+            &manager,
+            1,
+            &NewUnit {
+                code: "box".into(),
+                name: "Box".into(),
+            },
+        )
+        .await?
+        .id;
+    inventory
+        .define_conversion(db, &manager, 1, item, box_unit, Decimal::from(2))
+        .await?;
+    let (shutdown, running) = spawn_jobs(&app, &pool);
+    wait_posted(db, waiting_unit).await?;
+    let after_conv = inventory
+        .get_stock_position(db, &manager, 1, item, location)
+        .await?;
+    check(
+        "converted unit auto-retries and deducts native quantity",
+        inventory
+            .same_quantity(db, &manager, 1, &after_conv.quantity, "2")
+            .await?,
+    )?;
+    stop_jobs(shutdown, running).await?;
+
+    // Short stock at an empty location leaves deduction unposted, then location fix + retry event deducts once.
+    let _empty_loc = inventory
+        .create_location(
+            db,
+            &manager,
+            1,
+            &NewLocation {
+                code: "EMPTY".into(),
+                name: "Empty store".into(),
+                cost_center: None,
+            },
+        )
+        .await?
+        .id;
+    inventory
+        .configure_delivery_location(db, &manager, 1, Some("EMPTY"))
+        .await?;
+    let d7_first = "delivery:7:revision:1:delivered:line:1";
+    publish(
+        &boundary,
+        db,
+        &events,
+        &manager,
+        "delivery:7",
+        d7_first,
+        &delivered(7, "DO-7", 1, Some(product), "2", "each"),
+    )
+    .await?;
+    let (shutdown, running) = spawn_jobs(&app, &pool);
+    wait_error(db, d7_first, "insufficient_stock").await?;
+    stop_jobs(shutdown, running).await?;
+    check(
+        "delivery:7 recorded with no deduction (short stock at EMPTY)",
+        posted_transaction(db, d7_first).await?.is_none(),
+    )?;
+    inventory
+        .configure_delivery_location(db, &manager, 1, Some("MAIN"))
+        .await?;
+    let d7_retry = "delivery:7:revision:2:delivered:line:1";
+    publish(
+        &boundary,
+        db,
+        &events,
+        &manager,
+        "delivery:7",
+        d7_retry,
+        &delivered(7, "DO-7", 1, Some(product), "2", "each"),
+    )
+    .await?;
+    let (shutdown, running) = spawn_jobs(&app, &pool);
+    let d7_tx = wait_posted(db, d7_retry).await?;
+    let after_d7 = inventory
+        .get_stock_position(db, &manager, 1, item, location)
+        .await?;
+    check(
+        "retry event after fixing location deducts stock",
+        inventory
+            .same_quantity(db, &manager, 1, &after_d7.quantity, "0")
+            .await?,
+    )?;
+    let d7_dup = "delivery:7:revision:3:delivered:line:1";
+    publish(
+        &boundary,
+        db,
+        &events,
+        &manager,
+        "delivery:7",
+        d7_dup,
+        &delivered(7, "DO-7", 1, Some(product), "2", "each"),
+    )
+    .await?;
+    wait_ack(db, d7_dup).await?;
+    check(
+        "posted deduction still blocks duplicate revision:3",
+        posted_transaction(db, d7_dup).await?.is_none()
+            && posted_transaction(db, d7_retry).await? == Some(d7_tx),
+    )?;
+    stop_jobs(shutdown, running).await?;
+
+    // Stock held only in a lot refuses as insufficient_unidentified_stock, then retry after unidentified receipt deducts.
+    inventory
+        .record_receipt(
+            db,
+            &manager,
+            1,
+            &PostingRequest {
+                request_id: "fg-lot-only".into(),
+                evidence: "lot finished goods".into(),
+                lines: vec![StockLine {
+                    item_id: item,
+                    location_id: Some(location),
+                    quantity: Decimal::from(3),
+                    unit_cost: Some(Decimal::from(2)),
+                    observation: bilibi_factory_inventory::Observation::Declared,
+                    identity: Some(NewIdentity {
+                        kind: IdentityKind::Lot,
+                        code: "LOT-FG-1".into(),
+                        dimensions: Default::default(),
+                    }),
+                    ..StockLine::default()
+                }],
+                ..PostingRequest::default()
+            },
+        )
+        .await?;
+    let d9_first = "delivery:9:revision:1:delivered:line:1";
+    publish(
+        &boundary,
+        db,
+        &events,
+        &manager,
+        "delivery:9",
+        d9_first,
+        &delivered(9, "DO-9", 1, Some(product), "2", "each"),
+    )
+    .await?;
+    let (shutdown, running) = spawn_jobs(&app, &pool);
+    wait_error(db, d9_first, "insufficient_unidentified_stock").await?;
+    stop_jobs(shutdown, running).await?;
+    inventory
+        .record_receipt(
+            db,
+            &manager,
+            1,
+            &PostingRequest {
+                request_id: "fg-unidentified-topup".into(),
+                evidence: "unidentified stock".into(),
+                lines: vec![line(item, location, 3, 2)],
+                ..PostingRequest::default()
+            },
+        )
+        .await?;
+    let d9_retry = "delivery:9:revision:2:delivered:line:1";
+    publish(
+        &boundary,
+        db,
+        &events,
+        &manager,
+        "delivery:9",
+        d9_retry,
+        &delivered(9, "DO-9", 1, Some(product), "2", "each"),
+    )
+    .await?;
+    let (shutdown, running) = spawn_jobs(&app, &pool);
+    wait_posted(db, d9_retry).await?;
+    stop_jobs(shutdown, running).await?;
+    let after_d9 = inventory
+        .get_stock_position(db, &manager, 1, item, location)
+        .await?;
+    check(
+        "retry after unidentified receipt deducts from unidentified pool",
+        inventory
+            .same_quantity(db, &manager, 1, &after_d9.quantity, "4")
+            .await?,
+    )?;
+
+    // Cancelled worker (actor_refused) leaves deduction pending and retryable via retry_delivery_deduction.
+    grants
+        .set_system(
+            db,
+            &admin,
+            "factory-inventory",
+            "factory.inventory.configuration.manage",
+            None,
+        )
+        .await?;
+    let d10_first = "delivery:10:revision:1:delivered:line:1";
+    publish(
+        &boundary,
+        db,
+        &events,
+        &manager,
+        "delivery:10",
+        d10_first,
+        &delivered(10, "DO-10", 1, Some(product), "1", "each"),
+    )
+    .await?;
+    let (shutdown, running) = spawn_jobs(&app, &pool);
+    wait_ack(db, d10_first).await?;
+    let pending = inventory
+        .list_delivery_deductions(db, &manager, 1, true, None)
+        .await?;
+    check(
+        "unposted delivery appears in pending delivery deductions",
+        pending.len() == 1 && pending[0].delivery_id == 10 && pending[0].transaction_id.is_none(),
+    )?;
+    let pending_id = pending[0].id;
+    wait_job_cancelled(db, pending_id).await?;
+    stop_jobs(shutdown, running).await?;
+    grants
+        .set_system(
+            db,
+            &admin,
+            "factory-inventory",
+            "factory.inventory.configuration.manage",
+            Some(true),
+        )
+        .await?;
+    let retried_tx = inventory
+        .retry_delivery_deduction(db, &manager, 1, pending_id)
+        .await?;
+    check(
+        "manual retry posts cancelled delivery deduction",
+        retried_tx.kind == "consumption"
+            && posted_transaction(db, d10_first).await? == Some(retried_tx.id),
+    )?;
+    check(
+        "pending delivery deductions list is empty after retry",
+        inventory
+            .list_delivery_deductions(db, &manager, 1, true, None)
+            .await?
+            .is_empty(),
+    )?;
+    let double_retry = inventory
+        .retry_delivery_deduction(db, &manager, 1, pending_id)
+        .await;
+    check(
+        "retrying an already-settled delivery deduction is refused",
+        double_retry.is_err(),
+    )?;
+    let after_d10 = inventory
+        .get_stock_position(db, &manager, 1, item, location)
+        .await?;
+    check(
+        "stock after manual retry is exact",
+        inventory
+            .same_quantity(db, &manager, 1, &after_d10.quantity, "3")
+            .await?,
+    )?;
+
+    // Database immutability backstop: posted row cannot be updated or deleted.
+    {
+        let client = db.get().await?;
+        let del_err = client
+            .execute(
+                "DELETE FROM factory_inventory_delivery_deductions WHERE id=$1",
+                &[&pending_id],
+            )
+            .await
+            .is_err();
+        let upd_err = client
+            .execute(
+                "UPDATE factory_inventory_delivery_deductions SET event_key='tampered' WHERE id=$1",
+                &[&pending_id],
+            )
+            .await
+            .is_err();
+        check(
+            "posted delivery deduction is frozen by database trigger",
+            del_err && upd_err,
+        )?;
+    }
+    db.release();
     let operator = login(db, &app, "ai@agent.my").await?;
     let settings = app
         .services
