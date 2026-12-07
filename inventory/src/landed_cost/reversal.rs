@@ -118,6 +118,14 @@ pub(super) async fn settle_reversal(
             let target =
                 lock_and_read_target(tx, tenant, company_id, purchase_receipt_id, transaction_id)
                     .await?;
+            crate::closing::ensure_materials_current(
+                tx.sql(),
+                tenant,
+                company_id,
+                &[target.material_id],
+            )
+            .await
+            .map_err(Blocker::from)?;
             let timezone =
                 settings::valuation_timezone(tx.sql(), &inventory.settings, scope, company_id)
                     .await

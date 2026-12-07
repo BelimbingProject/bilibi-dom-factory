@@ -268,7 +268,7 @@ pub(crate) async fn get_authorized(
     let adj_rows = client
         .query(
             &format!(
-                "SELECT {COST_ENTRY_COLUMNS}, (t.effective_at AT TIME ZONE $4)::date::text AS effective_date FROM {COST_ENTRY_FROM}
+                "SELECT {COST_ENTRY_COLUMNS}, (COALESCE(c.effective_at, t.effective_at) AT TIME ZONE $4)::date::text AS effective_date FROM {COST_ENTRY_FROM}
                  WHERE c.tenant_id=$1 AND c.company_id=$2 AND c.closing_id=$3
                  ORDER BY effective_date, c.transaction_id, c.id"
             ),

@@ -328,7 +328,7 @@ pub(super) async fn pool_at_effective_at(
                    OR (
                      (COALESCE(c.effective_at, t.effective_at) AT TIME ZONE $5)::date = $6::text::date
                      AND (
-                       (c.entry_kind <> 'landed_cost' AND t.kind IN ('receipt', 'output'))
+                       (c.counterpart_role IS NULL AND t.kind IN ('receipt', 'output'))
                        OR COALESCE(c.effective_at, t.effective_at) <= $7::timestamptz
                      )
                    )
@@ -369,6 +369,14 @@ pub(super) async fn needs_open_revaluation(
                  ON se.company_id=t.company_id AND se.transaction_id=t.id AND se.role='stock'
                WHERE t.tenant_id=$1 AND t.company_id=$2 AND se.material_id=$3
                  AND t.effective_at > $4::timestamptz
+             ) OR EXISTS(
+               SELECT 1
+               FROM factory_inventory_cost_entries c
+               JOIN factory_inventory_transactions t
+                 ON t.company_id=c.company_id AND t.id=c.transaction_id
+               WHERE c.tenant_id=$1 AND c.company_id=$2 AND c.material_id=$3
+                 AND c.entry_kind='landed_cost'
+                 AND COALESCE(c.effective_at, t.effective_at) > $4::timestamptz
              )",
             &[&tenant, &company_id, &material_id, &effective_at],
         )
@@ -447,11 +455,16 @@ async fn settle_allocation(
             }
         }
     };
+    let settled_dec = settled_dec.round_dp(12).normalize();
     if settled_dec <= Decimal::ZERO {
         return mark_acknowledged(tx, tenant, row, Some(purchase_receipt_id))
             .await
             .map_err(Blocker::Fatal);
     }
+
+    crate::closing::ensure_materials_current(tx.sql(), tenant, company_id, &[target.material_id])
+        .await
+        .map_err(Blocker::from)?;
 
     let timezone = settings::valuation_timezone(tx.sql(), &inventory.settings, scope, company_id)
         .await

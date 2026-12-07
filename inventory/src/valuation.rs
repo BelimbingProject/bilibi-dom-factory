@@ -244,6 +244,7 @@ pub(crate) async fn record_cost_basis_on(
                SELECT COALESCE(sum(extended_cost), 0) AS basis
                FROM factory_inventory_cost_entries
                WHERE tenant_id=$1 AND company_id=$2 AND transaction_entry_id=$3
+                 AND entry_kind <> 'landed_cost' AND counterpart_role IS NULL
              ), tgt AS (
                SELECT CASE
                  WHEN $6::numeric IS NOT NULL THEN round($6::numeric, 12)
@@ -349,7 +350,7 @@ pub(crate) async fn record_cost_basis_on(
     let row = tx
         .sql()
         .query_one(
-            &format!("SELECT {COST_ENTRY_COLUMNS}, (t.effective_at AT TIME ZONE $4)::date::text AS effective_date FROM {COST_ENTRY_FROM} WHERE c.tenant_id=$1 AND c.company_id=$2 AND c.id=$3"),
+            &format!("SELECT {COST_ENTRY_COLUMNS}, (COALESCE(c.effective_at, t.effective_at) AT TIME ZONE $4)::date::text AS effective_date FROM {COST_ENTRY_FROM} WHERE c.tenant_id=$1 AND c.company_id=$2 AND c.id=$3"),
             &[&tenant, &company, &id, &timezone],
         )
         .await?;
@@ -428,6 +429,7 @@ pub(crate) async fn get_valuation_authorized(
                    FROM factory_inventory_cost_entries c
                    JOIN factory_inventory_transactions t ON t.company_id=c.company_id AND t.id=c.transaction_id
                    WHERE c.tenant_id=$1 AND c.company_id=$2 AND c.material_id=$3
+                     AND c.entry_kind <> 'landed_cost' AND c.counterpart_role IS NULL
                      AND ($4::text IS NULL OR (COALESCE(c.effective_at, t.effective_at) AT TIME ZONE $5)::date <= $4::text::date)
                    ORDER BY (COALESCE(c.effective_at, t.effective_at) AT TIME ZONE $5)::date DESC, c.id DESC LIMIT 1
                  ), 0) AS last_uc,
@@ -656,6 +658,7 @@ impl Inventory {
                        FROM factory_inventory_cost_entries c
                        JOIN factory_inventory_transactions t ON t.company_id=c.company_id AND t.id=c.transaction_id
                        WHERE c.tenant_id=$1 AND c.company_id=$2 AND c.material_id=m.id
+                         AND c.entry_kind <> 'landed_cost' AND c.counterpart_role IS NULL
                          AND ($4::text IS NULL OR (COALESCE(c.effective_at, t.effective_at) AT TIME ZONE $5)::date <= $4::text::date)
                        ORDER BY (COALESCE(c.effective_at, t.effective_at) AT TIME ZONE $5)::date DESC, c.id DESC LIMIT 1
                      ), 0) AS last_uc,

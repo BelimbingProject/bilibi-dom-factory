@@ -7,6 +7,7 @@
 
 mod scenarios;
 mod support;
+mod variance;
 
 use bilibi_agent_api::plans::Plans;
 use bilibi_authz::{
@@ -584,13 +585,17 @@ async fn main() -> Result<(), Error> {
         currencies: &currencies,
         plans: &plans,
         actor: &actor,
+        kg_unit_id: kg.id,
         recv_loc_id: recv_loc.id,
+        steel_item_id: steel.item_id,
         lot_item_id: lot_mat.item_id,
+        prev_ym: &prev_ym,
         today_str: &today_str,
         today_ts: &today_ts,
         frozen_lc_id: lc1.id,
     };
     run_lot_and_fx_scenarios(&mut ctx).await?;
+    variance::run_variance_and_regression_scenarios(&mut ctx).await?;
     verify_reconciliation_and_pages(&mut ctx).await?;
 
     stop_jobs(shutdown, running).await?;
