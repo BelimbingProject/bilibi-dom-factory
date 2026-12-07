@@ -68,7 +68,7 @@ DECLARE
  v_lot_qty jsonb := '{}'::jsonb; v_lc_target jsonb := '{}'::jsonb; v_day_inflows jsonb;
  v_day date; r_mat record; r_ent record; r_tx record;
  v_mkey text; v_ekey text; v_lkey text;
- v_cur_q numeric; v_cur_v numeric; v_avail_q numeric; v_future_q numeric; v_future_lot_q numeric;
+ v_cur_q numeric; v_cur_v numeric; v_avail_q numeric; v_avail_v numeric; v_future_q numeric; v_future_v numeric; v_future_lot_q numeric;
  v_uc numeric; v_ec numeric; v_net_lc numeric;
  v_absorbed numeric; v_explicit_out numeric;
  v_derived_curr text; v_input_curr text; v_input_currencies integer;
@@ -225,7 +225,7 @@ BEGIN
    END IF;
    v_entry_uc := jsonb_set(v_entry_uc, ARRAY[v_ekey], to_jsonb(v_uc::text));
    v_entry_ec := jsonb_set(v_entry_ec, ARRAY[v_ekey], to_jsonb(v_ec::text));
-   v_day_inflows := v_day_inflows || jsonb_build_array(jsonb_build_object('m', r_ent.material_id, 'i', r_ent.identity_id, 'q', r_ent.native_quantity::text, 'at', r_ent.effective_at));
+   v_day_inflows := v_day_inflows || jsonb_build_array(jsonb_build_object('m', r_ent.material_id, 'i', r_ent.identity_id, 'q', r_ent.native_quantity::text, 'v', v_ec::text, 'at', r_ent.effective_at));
    IF r_ent.identity_id IS NOT NULL THEN
     v_lkey := r_ent.identity_id::text;
     v_lot_qty := jsonb_set(v_lot_qty, ARRAY[v_lkey], to_jsonb((COALESCE((v_lot_qty->>v_lkey)::numeric, 0) + r_ent.native_quantity)::text));
@@ -271,11 +271,13 @@ BEGIN
     v_cur_q := COALESCE((v_pool_qty->>v_mkey)::numeric, 0);
     v_cur_v := COALESCE((v_pool_val->>v_mkey)::numeric, 0);
     SELECT COALESCE(sum((x->>'q')::numeric), 0),
+           COALESCE(sum((x->>'v')::numeric), 0),
            COALESCE(sum((x->>'q')::numeric) FILTER (WHERE (x->>'i')::bigint = r_tx.identity_id), 0)
-    INTO v_future_q, v_future_lot_q
+    INTO v_future_q, v_future_v, v_future_lot_q
     FROM jsonb_array_elements(v_day_inflows) AS x
     WHERE (x->>'m')::bigint = r_tx.material_id AND (x->>'at')::timestamptz > r_tx.effective_at;
     v_avail_q := GREATEST(0::numeric, v_cur_q - v_future_q);
+    v_avail_v := GREATEST(0::numeric, v_cur_v - v_future_v);
     IF r_tx.identity_id IS NOT NULL THEN
      v_avail_q := LEAST(v_avail_q, GREATEST(0::numeric, COALESCE((v_lot_qty->>(r_tx.identity_id::text))::numeric, 0) - v_future_lot_q));
     END IF;
@@ -287,9 +289,9 @@ BEGIN
      END;
     ELSE
      v_net_lc := CASE
-      WHEN v_avail_q <= 0 OR v_cur_v <= 0 OR r_tx.target_qty <= 0 OR r_tx.target_amt <= 0 THEN 0
-      WHEN v_avail_q >= r_tx.target_qty THEN -LEAST(v_cur_v, r_tx.target_amt)
-      ELSE -LEAST(v_cur_v, r_tx.target_amt, round(r_tx.target_amt * v_avail_q / r_tx.target_qty, 12))
+      WHEN v_avail_q <= 0 OR v_avail_v <= 0 OR r_tx.target_qty <= 0 OR r_tx.target_amt <= 0 THEN 0
+      WHEN v_avail_q >= r_tx.target_qty THEN -LEAST(v_avail_v, r_tx.target_amt)
+      ELSE -LEAST(v_avail_v, r_tx.target_amt, round(r_tx.target_amt * v_avail_q / r_tx.target_qty, 12))
      END;
     END IF;
     v_cur_v := GREATEST(0::numeric, v_cur_v + v_net_lc);
