@@ -20,6 +20,8 @@ use bilibi_walkthrough_fixture::registry::{
 };
 use std::{collections::BTreeMap, fmt::Debug};
 
+mod desks;
+
 bilibi_walkthrough_fixture::walkthrough_vocabulary!();
 bilibi_walkthrough_fixture::walkthrough_module_roles!();
 bilibi_walkthrough_fixture::inventory::submit! { Contribution::new(VOCABULARY,"factory.xi3.roles",Provenance {module:"base/authz",source:file!(),line:line!()}, &VocabularyContribution {
@@ -139,6 +141,7 @@ async fn main() -> Result<(), Error> {
     let mut unit = pool.open();
     let db = &mut unit;
     bilibi_walkthrough_fixture::install(db).await?;
+    desks::assign_viewer_and_manager(db, &[2]).await?;
     let app = bilibi_web::App::new(&pool, "http://localhost:35591")?;
     app.services
         .get::<Grants>("base/authz.grants")?
