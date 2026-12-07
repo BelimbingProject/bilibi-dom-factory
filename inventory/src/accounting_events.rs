@@ -136,6 +136,7 @@ struct CostEventRow {
     root_operation_execution_ref: Option<String>,
     root_shipment_ref: Option<String>,
     root_is_delivery_issue: bool,
+    root_is_sales_return: bool,
 }
 
 impl CostEventRow {
@@ -212,7 +213,13 @@ impl CostEventRow {
                     return "variance";
                 }
                 match self.root_kind.as_deref() {
-                    Some("receipt") => "goods_received_not_invoiced",
+                    Some("receipt") => {
+                        if self.root_is_sales_return {
+                            "cost_of_goods_sold"
+                        } else {
+                            "goods_received_not_invoiced"
+                        }
+                    }
                     Some("transfer") => "inventory_transfer",
                     Some("output" | "transform") => "work_in_progress",
                     Some("consumption") => {
@@ -265,6 +272,8 @@ impl CostEventRow {
                 "correction" => {
                     if self.observation.as_deref() == Some("counted") {
                         "count_adjustment"
+                    } else if self.is_sales_return {
+                        "sales_return"
                     } else {
                         "correction"
                     }
@@ -519,7 +528,14 @@ pub(crate) async fn emit_for_cost_entries(
                    ON rt.tenant_id = c.tenant_id AND rt.company_id = c.company_id AND rt.id = r.root_tx_id
                  WHERE dd.tenant_id = c.tenant_id AND dd.company_id = c.company_id
                    AND (dd.transaction_id = rt.id OR dd.event_key = rt.request_id)
-               ) AS root_is_delivery_issue
+               ) AS root_is_delivery_issue,
+               EXISTS(
+                 SELECT 1 FROM factory_inventory_sales_returns sr
+                 JOIN factory_inventory_transactions rt
+                   ON rt.tenant_id = c.tenant_id AND rt.company_id = c.company_id AND rt.id = r.root_tx_id
+                 WHERE sr.tenant_id = c.tenant_id AND sr.company_id = c.company_id
+                   AND (sr.transaction_id = rt.id OR sr.event_key = rt.request_id)
+               ) AS root_is_sales_return
              FROM factory_inventory_cost_entries c
              JOIN factory_inventory_transactions t
                ON t.company_id = c.company_id AND t.id = c.transaction_id
@@ -605,6 +621,7 @@ pub(crate) async fn emit_for_cost_entries(
             root_operation_execution_ref: row.get("root_operation_execution_ref"),
             root_shipment_ref: row.get("root_shipment_ref"),
             root_is_delivery_issue: row.get("root_is_delivery_issue"),
+            root_is_sales_return: row.get("root_is_sales_return"),
         })
         .collect();
 

@@ -213,8 +213,8 @@ inventory::submit! {
                 include_str!("../migrations/010-delivery-deduction-retry.sql"),
             ),
             (
-                "factory-inventory-010-sales-returns",
-                include_str!("../migrations/010-sales-returns.sql"),
+                "factory-inventory-011-sales-returns",
+                include_str!("../migrations/011-sales-returns.sql"),
             ),
         ],
         services: &[Service {

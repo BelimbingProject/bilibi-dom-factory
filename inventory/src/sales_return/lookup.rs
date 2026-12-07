@@ -428,6 +428,23 @@ pub(super) async fn resolve_posting_plan(
         .as_deref()
         .map(str::trim)
         .filter(|v| !v.is_empty());
+    if !material.lot_tracked {
+        if explicit_override.is_some() {
+            return Err(Blocker::Exception {
+                code: "lot_not_tracked",
+                field: "lot_code",
+                message: format!(
+                    "Material {} is not lot-tracked and cannot take a lot code.",
+                    material.sku
+                ),
+            });
+        }
+        return Ok(PostingPlan::Receipt {
+            new_identity: None,
+            resolved_lot_code: None,
+        });
+    }
+
     let explicit = explicit_override
         .or_else(|| {
             row.resolved_lot_code
@@ -443,16 +460,6 @@ pub(super) async fn resolve_posting_plan(
         });
 
     if let Some(explicit_code) = explicit {
-        if !material.lot_tracked {
-            return Err(Blocker::Exception {
-                code: "lot_not_tracked",
-                field: "lot_code",
-                message: format!(
-                    "Material {} is not lot-tracked and cannot take a lot code.",
-                    material.sku
-                ),
-            });
-        }
         if explicit_code.len() > 255 {
             return Err(Blocker::Exception {
                 code: "lot_invalid",
@@ -511,43 +518,36 @@ pub(super) async fn resolve_posting_plan(
         });
     }
 
-    if material.lot_tracked {
-        let clean_num: String = row
-            .return_number
-            .chars()
-            .filter(|c| !c.is_control())
-            .take(200)
-            .collect();
-        let base = format!("RET-{clean_num}-{}", row.line_number);
-        let code = if find_lot_id(tx, tenant, company_id, material_id, &base)
+    let clean_num: String = row
+        .return_number
+        .chars()
+        .filter(|c| !c.is_control())
+        .take(200)
+        .collect();
+    let base = format!("RET-{clean_num}-{}", row.line_number);
+    let code = if find_lot_id(tx, tenant, company_id, material_id, &base)
+        .await?
+        .is_none()
+    {
+        base
+    } else {
+        let fallback = format!("RET-{clean_num}-{}-R{}", row.line_number, row.id);
+        if find_lot_id(tx, tenant, company_id, material_id, &fallback)
             .await?
             .is_none()
         {
-            base
+            fallback
         } else {
-            let fallback = format!("RET-{clean_num}-{}-R{}", row.line_number, row.id);
-            if find_lot_id(tx, tenant, company_id, material_id, &fallback)
-                .await?
-                .is_none()
-            {
-                fallback
-            } else {
-                format!("{fallback}-{}", row.return_id)
-            }
-        };
-        return Ok(PostingPlan::Receipt {
-            new_identity: Some(NewIdentity {
-                kind: IdentityKind::Lot,
-                code: code.clone(),
-                dimensions: BTreeMap::new(),
-            }),
-            resolved_lot_code: Some(code),
-        });
-    }
-
+            format!("{fallback}-{}", row.return_id)
+        }
+    };
     Ok(PostingPlan::Receipt {
-        new_identity: None,
-        resolved_lot_code: None,
+        new_identity: Some(NewIdentity {
+            kind: IdentityKind::Lot,
+            code: code.clone(),
+            dimensions: BTreeMap::new(),
+        }),
+        resolved_lot_code: Some(code),
     })
 }
 

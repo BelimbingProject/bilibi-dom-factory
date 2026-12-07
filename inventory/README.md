@@ -57,6 +57,9 @@ and a company ID; the company must be live and inside the scope's tenant.
 | `retry_warehouse_transfer`, `acknowledge_warehouse_transfer` | `…configuration.manage` | retries or resolves a warehouse transfer exception (optionally overriding item, locations, unit or lot code) or dismisses it with a reason |
 | `list_delivery_deductions` | `…configuration.view` | recorded finished-goods delivery deductions, newest first (optionally `pending_only` for unposted rows) |
 | `retry_delivery_deduction` | `…configuration.manage` | retries an unposted delivery deduction using the company's current issue location, unit conversion and stock |
+| `return_location`, `configure_return_location` | `…configuration.view` / `.manage` | company's Sales return location code for Commerce sales returns |
+| `list_sales_returns`, `get_sales_return` | `…configuration.view` | incoming Commerce sales return lines and exceptions, newest first |
+| `retry_sales_return`, `acknowledge_sales_return` | `…configuration.manage` | retries or resolves a sales return exception (optionally overriding item, location, unit, lot code or unit cost) or dismisses it with a reason |
 | `posting_authority_registered` | none | whether a reference is a contributed authority |
 
 Every read and write needs an explicit desk in the target company and a company that is not
@@ -74,7 +77,7 @@ button calls the same agent contract an agent calls. Production output and
 transforms stay on the shop floor and appear in the stock list. A fresh
 install also reaches the contracts through Bilibi's agent API
 (`/api/v1`, `/mcp`), contributed from `src/agent_operations.rs`,
-`src/agent_identity.rs`, `src/agent_valuation.rs`, `src/agent_receiving.rs` and `src/agent_transfer.rs` as `factory.inventory.*`
+`src/agent_identity.rs`, `src/agent_valuation.rs`, `src/agent_receiving.rs`, `src/agent_transfer.rs` and `src/agent_sales_return.rs` as `factory.inventory.*`
 operations. Every input names a `company_id`; quantities
 and conversion factors are decimal strings and results carry exact decimal
 strings, never floats. Reads need `factory.inventory.configuration.view`,
@@ -101,6 +104,9 @@ none.
 | `purchase_receipt.retry`, `.acknowledge` | reviewed safe write | `retry_purchase_receipt`, `acknowledge_purchase_receipt`: resolves and posts a receiving exception or dismisses it with an audit reason |
 | `warehouse_transfer.list`, `.get` | read | `list_warehouse_transfers`, `get_warehouse_transfer`: lists or reads incoming Supply Chain warehouse transfer order events and exceptions |
 | `warehouse_transfer.retry`, `.acknowledge` | reviewed safe write | `retry_warehouse_transfer`, `acknowledge_warehouse_transfer`: resolves and posts a warehouse transfer exception or dismisses it with an audit reason |
+| `return_location.read`, `.configure` | read / safe write | `return_location`, `configure_return_location`: reads or sets the company's Sales return location code |
+| `sales_return.list`, `.get` | read | `list_sales_returns`, `get_sales_return`: lists or reads incoming Commerce sales return lines and exceptions |
+| `sales_return.retry`, `.acknowledge` | reviewed safe write | `retry_sales_return`, `acknowledge_sales_return`: resolves and posts a sales return exception or dismisses it with an audit reason |
 
 A write is a reviewed safe write: `preview` and `commit` through
 `base/agent_api.plans`, never a direct call. The preview runs the real code
@@ -260,7 +266,7 @@ Commerce records `commerce/sales.return_received` (version 1) when a sales retur
 
 Service lines, products without a `Product Definition` yield, and items without a registered material are acknowledged without moving stock. For tracked finished goods, Inventory never returns goods automatically into the sellable `factory.inventory.delivery_location_code`: unless the event names a location or carries a damaged/inspection condition, stock is placed into the dedicated `factory.inventory.return_location_code` ("Sales return location") setting. Because `commerce/sales.return_received` v1 carries no structured damaged/inspection flag (only free-text `reason`), unconfigured `return_location_code` or explicit damaged/inspection flags hold the line in `exception` status on `/factory/stock?tab=return_exceptions` and `factory.inventory.sales_return.list` for review, resolution, or dismissal.
 
-Returned quantities are valued at the unit cost recorded on the original `factory_inventory_delivery_deductions` transaction(s) for that `(order_id, item_id)` when present, or at effective-date WACD (`posting_cost::material_wacd_unit_cost`, `0` if never valued). When the event carries a `lot_code` (or when the original delivery deducted a single lot for that order item), Inventory returns into that lot via a `Correction` of the delivery deduction (`factory/inventory.cost_reversed` with `counterpart_role = "cost_of_goods_sold"`); otherwise, `lot_tracked` materials generate a `RET-<return_number>-<line_number>` lot identity and non-lot-tracked materials receive unidentified stock via a `Receipt` emitting `factory/inventory.cost_posted` with `movement_kind = "sales_return"` and `counterpart_role = "cost_of_goods_sold"`.
+Returned quantities are valued at the unit cost recorded on the original `factory_inventory_delivery_deductions` transaction(s) for that `(order_id, item_id)` when present, or at effective-date WACD (`posting_cost::material_wacd_unit_cost`, `0` if never valued). When the event carries a `lot_code` (or when the original delivery deducted a single lot for that order item), Inventory returns into that lot via a `Correction` of the delivery deduction (`factory/inventory.cost_reversed` with `movement_kind = "sales_return"` and `counterpart_role = "cost_of_goods_sold"`); otherwise, `lot_tracked` materials generate a `RET-<return_number>-<line_number>` lot identity and non-lot-tracked materials receive unidentified stock via a `Receipt` emitting `factory/inventory.cost_posted` with `movement_kind = "sales_return"` and `counterpart_role = "cost_of_goods_sold"`.
 
 ## Purchase receiving
 
@@ -433,7 +439,7 @@ Every `factory/inventory.cost_posted` v1 and `factory/inventory.cost_reversed` v
 
 | Underlying movement | `counterpart_role` |
 | --- | --- |
-| `receipt` (and `cost_basis` / `revaluation` / `period_adjustment` on a receipt) | `goods_received_not_invoiced` |
+| `receipt` (and `cost_basis` / `revaluation` / `period_adjustment` on a receipt) | `goods_received_not_invoiced` (`cost_of_goods_sold` for `sales_return` receipts) |
 | `consumption` from a delivery deduction or shipment (`delivery_issue`) | `cost_of_goods_sold` |
 | `consumption` with production authority/context (`production_consumption`) | `work_in_progress` |
 | `output`, `transform` input and `transform` output | `work_in_progress` |
@@ -465,11 +471,12 @@ reads.
 | `factory.inventory.default_currency_code` | tenant, company | none: each item names its own currency |
 | `factory.inventory.delivery_location_code` | tenant, company | none: deliveries of tracked finished goods wait until you set a location code |
 | `factory.inventory.receiving_location_code` | tenant, company | none: purchase receipts without a named location land in receiving exceptions until set |
+| `factory.inventory.return_location_code` | tenant, company | none: tracked sales returns wait in return exceptions until set |
 
 The vocabulary and the currency are a company's configuration, never
 Inventory's. Statuses are an ordered list of distinct, unpadded, non-blank
 strings (the first is the default); a currency is three upper-case letters.
-The finished-goods issue and purchase receiving locations are location codes of
+The finished-goods issue, purchase receiving and sales return locations are location codes of
 1 to 64 characters, unpadded and upper case, or none.
 
 ## Menu
@@ -546,4 +553,4 @@ Migration `factory-inventory-009-warehouse-transfers`: creates `factory_inventor
 
 Migration `factory-inventory-010-delivery-deduction-retry`: makes `location_id` nullable on `factory_inventory_delivery_deductions`, adds `unit_code`, `last_error`, `error_message`, `updated_at`, and a partial pending index (`WHERE transaction_id IS NULL`), and updates `factory_inventory_delivery_deduction_freeze` so unposted rows stay retryable (by later retry events or worker retries) while rows with `transaction_id` set remain completely frozen.
 
-Migration `factory-inventory-010-sales-returns`: creates `factory_inventory_sales_returns` (keyed by company and `event_key`, and company, `return_id` and `line_number`) for Commerce `commerce/sales.return_received` v1 intake, lot/cost traceability back to `delivery_transaction_id`, and return exception resolution. Snapshot columns are immutable once inserted and settled rows (`posted`, `acknowledged`) are frozen by trigger (`factory_inventory_sales_return_freeze`); deletion and truncation are refused.
+Migration `factory-inventory-011-sales-returns`: creates `factory_inventory_sales_returns` (keyed by company and `event_key`, and company, `return_id` and `line_number`) for Commerce `commerce/sales.return_received` v1 intake, lot/cost traceability back to `delivery_transaction_id`, and return exception resolution. Snapshot columns are immutable once inserted and settled rows (`posted`, `acknowledged`) are frozen by trigger (`factory_inventory_sales_return_freeze`); deletion and truncation are refused.

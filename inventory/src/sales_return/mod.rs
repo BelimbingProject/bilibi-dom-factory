@@ -11,9 +11,7 @@ use bilibi_authz::SystemScope;
 use bilibi_database::{Change, Db, MutationTransaction};
 use bilibi_events::{Event, Handoff, On, Subscribe, Subscriber, SubscriberFuture, SUBSCRIBERS};
 use bilibi_module_registry::{Contribution, Provenance};
-use bilibi_party_ids::OrganisationId;
 use bilibi_queue::{HandlerBinding, Worker as QueueWorker, HANDLERS, WORKERS};
-use bilibi_settings::Target;
 use bilibi_tenancy::Scope;
 use serde_json::{json, Value};
 use std::time::SystemTime;
@@ -323,57 +321,24 @@ impl Inventory {
         scope: &Scope,
         company_id: i64,
         code: Option<&str>,
-    ) -> Result<(), Error> {
+    ) -> Result<Option<String>, Error> {
         crate::audited!(
             self,
             db,
             scope,
             "factory.inventory.configure_return_location",
             |tx| {
-                self.configure_return_location_on(&mut tx, scope, company_id, code)
-                    .await
+                settings::configure_location_setting_on(
+                    &mut tx,
+                    &self.settings,
+                    scope,
+                    company_id,
+                    contributions::RETURN_LOCATION_KEY,
+                    code,
+                )
+                .await
             }
         )
-    }
-
-    pub(crate) async fn configure_return_location_on(
-        &self,
-        tx: &mut MutationTransaction<'_>,
-        scope: &Scope,
-        company_id: i64,
-        code: Option<&str>,
-    ) -> Result<(), Error> {
-        access::writable(tx.sql(), scope, company_id).await?;
-        let normalized = code
-            .map(|c| c.trim().to_uppercase())
-            .filter(|c| !c.is_empty());
-        if let Some(ref code) = normalized {
-            let exists = tx
-                .sql()
-                .query_opt(
-                    "SELECT 1 FROM factory_inventory_locations WHERE tenant_id=$1 AND company_id=$2 AND code=$3",
-                    &[&scope.tenant(), &company_id, code],
-                )
-                .await?;
-            if exists.is_none() {
-                return Err(invalid("location_code", "does not match a location"));
-            }
-        }
-        let value = match normalized {
-            Some(code) => json!(code),
-            None => Value::Null,
-        };
-        let company = OrganisationId::new(company_id).map_err(|_| Error::CompanyNotFound)?;
-        self.settings
-            .put(
-                tx,
-                scope,
-                Target::Company(company),
-                contributions::RETURN_LOCATION_KEY,
-                value,
-            )
-            .await
-            .map_err(Error::Access)
     }
 
     pub async fn list_sales_returns(

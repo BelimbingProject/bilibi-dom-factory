@@ -81,24 +81,11 @@ pub(crate) async fn accept_event(
     let reason = optional_text(payload.get("reason"), 500)?;
 
     let event_location_code = first_text(
-        &[
-            line.get("location_code"),
-            line.get("warehouse_code"),
-            payload.get("location_code"),
-            payload.get("warehouse_code"),
-        ],
+        &[line.get("location_code"), payload.get("location_code")],
         64,
     )
     .map(|code| code.to_uppercase());
-    let event_lot_code = first_text(
-        &[
-            line.get("lot_code"),
-            line.get("batch_code"),
-            line.get("lot_number"),
-            line.get("batch_number"),
-        ],
-        255,
-    );
+    let event_lot_code = first_text(&[line.get("lot_code"), line.get("batch_code")], 255);
     let event_condition = detect_condition(payload, line);
     let occurred_at = event
         .recorded_at
@@ -173,18 +160,10 @@ fn detect_condition(payload: &Value, line: &serde_json::Map<String, Value>) -> O
     if bool_true("damaged") {
         return Some("damaged".into());
     }
-    if bool_true("for_inspection") || bool_true("inspection_required") {
+    if bool_true("for_inspection") {
         return Some("for_inspection".into());
     }
-    let text = first_text(
-        &[
-            line.get("condition"),
-            line.get("disposition"),
-            payload.get("condition"),
-            payload.get("disposition"),
-        ],
-        64,
-    )?;
+    let text = first_text(&[line.get("condition"), payload.get("condition")], 64)?;
     match text.to_ascii_lowercase().as_str() {
         "damaged" | "scrap" | "defective" => Some("damaged".into()),
         "inspection" | "for_inspection" | "quarantine" | "hold" => Some("for_inspection".into()),
