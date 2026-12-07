@@ -292,7 +292,7 @@ Supply Chain Receiving publishes `supply_chain/receiving.landed_cost_posted` and
 
 Each landed cost resolves the target `factory_inventory_purchase_receipts` row by `receipt_line_id` (retrying while the receipt is still missing or `pending`, parking as `purchase_receipt_exception` if the receipt itself is in `exception`, and acknowledging if the receipt was acknowledged or cancelled). When the landed cost currency differs from the item currency, Inventory converts the allocated amount on `effective_on` through Core `Currencies::convert` (parking as `no_exchange_rate` if no rate is present). Reversals use the original allocation's settled amount and currency so FX drift never leaves a residual balance.
 
-To respect closed periods, the landed cost effective date is clamped to the open period (`max(effective_on, receipt_date, max(period_end) + 1)` and at most today in the valuation timezone), so a landed cost targeting a closed period posts on the first day of the open period without modifying or invalidating prior period closings. For the quantity from that receipt still on hand at that effective time (tracked by lot identity for lot-tracked materials, or capped by the material's open-pool on-hand quantity for non-lot-tracked materials; on reversal, also capped by available pool value so stock value never goes negative), the share revalues into WACD; for quantity already issued, the share posts to `variance`. This writes append-only `landed_cost` rows in `factory_inventory_cost_entries` (positive/negative full amount against `goods_received_not_invoiced` and the offsetting issued-share adjustment against `variance`), propagates open-period WACD if later open-period movements exist, and emits the standard `factory/inventory.cost_posted` v1 accounting events (`cost_basis_adjustment` with `cost_source = "landed_cost"`). Events blocked by a receipt exception or missing exchange rate land on `/factory/stock?tab=landed_cost_exceptions` and `factory.inventory.landed_cost.list`.
+To respect closed periods, the landed cost effective date is clamped to the open period (`max(effective_on, receipt_date, max(period_end) + 1)` — and at least the original landed cost date on reversal — and at most today in the valuation timezone), so a landed cost targeting a closed period posts on the first day of the open period without modifying or invalidating prior period closings. Settling or retrying also enforces `ensure_materials_current` so a landed cost cannot post while the material has a closed period awaiting recalculation. For the quantity from that receipt still on hand at that effective time (tracked by lot identity for lot-tracked materials, or capped by the material's open-pool on-hand quantity for non-lot-tracked materials; on reversal, also capped by available pool value so stock value never goes negative), the share revalues into WACD; for quantity already issued, the share posts to `variance`. This writes append-only `landed_cost` rows in `factory_inventory_cost_entries` (positive/negative full amount against `goods_received_not_invoiced` and the offsetting issued-share adjustment against `variance`), propagates open-period WACD if later open-period movements or landed costs exist (emitting `revaluation` / `period_adjustment` entries with `counterpart_role = "cost_of_goods_sold"` when a back-dated outflow reduces available stock below the landed cost's on-hand share), and emits the standard `factory/inventory.cost_posted` v1 accounting events (`cost_basis_adjustment` with `cost_source = "landed_cost"`). Events that cannot be applied (such as a receipt exception, missing exchange rate, closed period, pending recalculation, or duplicate reversal) land on `/factory/stock?tab=landed_cost_exceptions` and `factory.inventory.landed_cost.list`.
 
 ## Lot and unit identities
 
@@ -385,13 +385,13 @@ Run `BILIBI_FACTORY_FIXTURE=disposable DATABASE_URL=postgres://… cargo run -p 
 
 ## Accounting events (Finance subscriber contract)
 
-Factory Inventory publishes durable, versioned Base domain events (`base/events`) inside the same `MutationTransaction` as every non-zero `factory_inventory_cost_entries` write (`posting`, `cost_basis`, `revaluation`, `period_adjustment`). It does not depend on Finance crates or read Finance tables, and Finance never needs to call back into Factory to post or summarise valued movements.
+Factory Inventory publishes durable, versioned Base domain events (`base/events`) inside the same `MutationTransaction` as every non-zero `factory_inventory_cost_entries` write (`posting`, `cost_basis`, `revaluation`, `period_adjustment`, `landed_cost`). It does not depend on Finance crates or read Finance tables, and Finance never needs to call back into Factory to post or summarise valued movements.
 
 ### Event types, ordering and idempotency
 
 | Event name | Version | When recorded |
 | --- | --- | --- |
-| `factory/inventory.cost_posted` | `1` | Non-zero `posting` entries for `receipt`, `transfer`, `consumption`, `output` and `transform`, plus non-zero `cost_basis`, `revaluation` and `period_adjustment` entries |
+| `factory/inventory.cost_posted` | `1` | Non-zero `posting` entries for `receipt`, `transfer`, `consumption`, `output` and `transform`, plus non-zero `cost_basis`, `landed_cost`, `revaluation` and `period_adjustment` entries |
 | `factory/inventory.cost_reversed` | `1` | Non-zero `posting` entries for `correction` transactions (`corrects_transaction_id IS NOT NULL`), including purchase receipt reversals, count adjustments and production corrections |
 
 - **Idempotency key (`Event::key` and payload `movement_id`).** `cost_entry:<cost_entry_id>`, unique 1:1 with `factory_inventory_cost_entries.id`. Subscribers can deduplicate directly on `Event::key` or `movement_id`.
@@ -420,12 +420,12 @@ Every `factory/inventory.cost_posted` v1 and `factory/inventory.cost_reversed` v
 | `lot_id` | integer or null | `factory_inventory_identities.id` when the line carries a lot or unit identity |
 | `lot_code` | string or null | Identity code when present |
 | `lot_kind` | string or null | `lot` or `unit` when present |
-| `quantity` | decimal string | Signed native quantity (`0` for `cost_basis`, `revaluation` and `period_adjustment` rows) |
+| `quantity` | decimal string | Signed native quantity (`0` for `cost_basis`, `landed_cost`, `revaluation` and `period_adjustment` rows) |
 | `native_unit_code` | string | Material native unit code |
 | `unit_cost` | decimal string | Unit cost per native unit in `currency_code` |
 | `amount` | decimal string | Signed valued amount (`extended_cost`) in `currency_code` |
 | `currency_code` | string | Three-letter ISO 4217 currency code |
-| `effective_date` | string | `YYYY-MM-DD` in the company's valuation timezone |
+| `effective_date` | string | `YYYY-MM-DD` in the company's valuation timezone (`c.effective_at` when set, otherwise the transaction's `effective_at`) |
 | `period` | string | `YYYY-MM` (closing period for `period_adjustment`, otherwise derived from `effective_date`) |
 | `closing_id` | integer or null | `factory_inventory_closings.id` for `period_adjustment` rows |
 | `closing_run_number` | integer or null | Closing run number (`1` for initial close, `2+` for recalculation) |
@@ -447,11 +447,13 @@ Every `factory/inventory.cost_posted` v1 and `factory/inventory.cost_reversed` v
 
 - **Sign convention.** Positive `amount` increases the inventory asset (`debit account_role`, `credit counterpart_role`); negative `amount` decreases the inventory asset (`credit account_role`, `debit counterpart_role`).
 - **Inventory asset role (`account_role`).** Resolved in order: (1) `material.inventory_role` per-material override, (2) `material_type.inventory_role` group default, (3) fallback `finished_goods` when the item is linked in `factory_inventory_finished_yields`, otherwise `raw_material`.
-- **Counterpart role (`counterpart_role`).**
+- **Counterpart role (`counterpart_role`).** When `factory_inventory_cost_entries.counterpart_role` is set explicitly on the cost entry, that role takes precedence; otherwise it is derived from the underlying movement:
 
 | Underlying movement | `counterpart_role` |
 | --- | --- |
 | `receipt` (and `cost_basis` / `revaluation` / `period_adjustment` on a receipt) | `goods_received_not_invoiced` (`cost_of_goods_sold` for `sales_return` receipts) |
+| `landed_cost` entries | `goods_received_not_invoiced` (full settled amount) and `variance` (issued-share offset) |
+| `revaluation` / `period_adjustment` adjusting a landed cost's absorbable share | `cost_of_goods_sold` |
 | `consumption` from a delivery deduction or shipment (`delivery_issue`) | `cost_of_goods_sold` |
 | `consumption` with production authority/context (`production_consumption`) | `work_in_progress` |
 | `output`, `transform` input and `transform` output | `work_in_progress` |
@@ -567,4 +569,4 @@ Migration `factory-inventory-010-delivery-deduction-retry`: makes `location_id` 
 
 Migration `factory-inventory-011-sales-returns`: creates `factory_inventory_sales_returns` (keyed by company and `event_key`, and company, `return_id` and `line_number`) for Commerce `commerce/sales.return_received` v1 intake, lot/cost traceability back to `delivery_transaction_id`, and return exception resolution. Snapshot columns are immutable once inserted and settled rows (`posted`, `acknowledged`) are frozen by trigger (`factory_inventory_sales_return_freeze`); deletion and truncation are refused.
 
-Migration `factory-inventory-012-landed-costs`: extends `factory_inventory_cost_entries` with `effective_at` and `counterpart_role`, adds `landed_cost` to `entry_kind` and `cost_source`, updates `factory_inventory_calculate_period_wacd` to apply landed cost adjustments in open-period chronological order, and creates `factory_inventory_landed_costs` (keyed by company and `event_id`, `event_key`, and `(landed_cost_id, receipt_line_id)`) with snapshot immutability and settlement-freeze triggers (`factory_inventory_landed_costs_freeze`).
+Migration `factory-inventory-012-landed-costs`: extends `factory_inventory_cost_entries` with `effective_at`, `counterpart_role` and `landed_cost_event_id`, adds `landed_cost` to `entry_kind` and `cost_source`, updates `factory_inventory_calculate_period_wacd` to apply landed cost adjustments in open-period chronological order (emitting `cost_of_goods_sold` variance adjustments when available stock falls below the absorbed share), and creates `factory_inventory_landed_costs` (keyed by company and `event_id`, `event_key`, and `(landed_cost_id, receipt_line_id)`) with snapshot immutability and settlement-freeze triggers (`factory_inventory_landed_costs_freeze`).

@@ -3,11 +3,11 @@
 //! `factory/inventory.cost_reversed` v1).
 //!
 //! Every non-zero row inserted into `factory_inventory_cost_entries`
-//! (`posting`, `cost_basis`, `revaluation`, `period_adjustment`) emits one
-//! event inside the same `MutationTransaction`, keyed by `cost_entry:{id}` and
-//! ordered per material (`subject = "material:{company_id}:{item_id}"`).
-//! Finance (or any other Domain) can subscribe without calling back into
-//! Factory.
+//! (`posting`, `cost_basis`, `revaluation`, `period_adjustment`, `landed_cost`)
+//! emits one event inside the same `MutationTransaction`, keyed by
+//! `cost_entry:{id}` and ordered per material
+//! (`subject = "material:{company_id}:{item_id}"`). Finance (or any other
+//! Domain) can subscribe without calling back into Factory.
 use crate::Error;
 use bilibi_database::MutationTransaction;
 use bilibi_events::{EventType, Events, NewEvent, EVENTS};
@@ -16,7 +16,8 @@ use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 
 /// Event recorded for valued inventory postings, cost-basis settlements,
-/// open-period revaluations and monthly closing adjustments.
+/// landed-cost adjustments, open-period revaluations and monthly closing
+/// adjustments.
 pub const COST_POSTED_EVENT: &str = "factory/inventory.cost_posted";
 
 /// Event recorded for valued correction transactions that reverse or adjust an

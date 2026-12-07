@@ -1,6 +1,6 @@
 //! Open-period Weighted Average Date (WACD) propagation when a back-dated
-//! stock movement or open-period inflow cost-basis settlement shifts the pool
-//! value of subsequent open-period stock entries.
+//! stock movement, open-period inflow cost-basis settlement, or landed cost
+//! shifts the pool value of subsequent open-period stock entries.
 use crate::{
     closing::{pending_material_closings, PendingPeriods},
     ledger_request::TransactionKind,
