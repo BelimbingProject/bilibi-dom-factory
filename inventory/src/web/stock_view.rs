@@ -18,18 +18,22 @@ pub(super) async fn render(page: &mut Stock, db: &Db, ctx: &Ctx<'_>) -> Result<S
     let manage = ctx.can_manage(db).await?;
     let exceptions_tab = page.is_exceptions_tab();
     let transfers_tab = page.is_transfer_exceptions_tab();
+    let returns_tab = page.is_return_exceptions_tab();
 
     let mut movements_query = HashMap::new();
     let mut exceptions_query = HashMap::from([("tab".into(), "exceptions".into())]);
     let mut transfers_query = HashMap::from([("tab".into(), "transfer_exceptions".into())]);
+    let mut returns_query = HashMap::from([("tab".into(), "return_exceptions".into())]);
     if let Some(company) = page.company_query.as_deref().filter(|c| !c.is_empty()) {
         movements_query.insert("company".into(), company.to_owned());
         exceptions_query.insert("company".into(), company.to_owned());
         transfers_query.insert("company".into(), company.to_owned());
+        returns_query.insert("company".into(), company.to_owned());
     }
     let movements_href = params::address("/factory/stock", &movements_query);
     let exceptions_href = params::address("/factory/stock", &exceptions_query);
     let transfers_href = params::address("/factory/stock", &transfers_query);
+    let returns_href = params::address("/factory/stock", &returns_query);
     let exceptions_label = if page.exceptions.open_count > 0 {
         format!("Receiving exceptions ({})", page.exceptions.open_count)
     } else {
@@ -39,6 +43,11 @@ pub(super) async fn render(page: &mut Stock, db: &Db, ctx: &Ctx<'_>) -> Result<S
         format!("Transfer exceptions ({})", page.transfers.open_count)
     } else {
         "Transfer exceptions".into()
+    };
+    let returns_label = if page.returns.open_count > 0 {
+        format!("Return exceptions ({})", page.returns.open_count)
+    } else {
+        "Return exceptions".into()
     };
 
     let mut body = super::render(Tabs {
@@ -51,7 +60,7 @@ pub(super) async fn render(page: &mut Stock, db: &Db, ctx: &Ctx<'_>) -> Result<S
                 ..Tab::patch(
                     &movements_href,
                     "Movements",
-                    !exceptions_tab && !transfers_tab,
+                    !exceptions_tab && !transfers_tab && !returns_tab,
                 )
             },
             Tab {
@@ -61,6 +70,10 @@ pub(super) async fn render(page: &mut Stock, db: &Db, ctx: &Ctx<'_>) -> Result<S
             Tab {
                 id: "stock-tab-transfer-exceptions",
                 ..Tab::patch(&transfers_href, &transfers_label, transfers_tab)
+            },
+            Tab {
+                id: "stock-tab-return-exceptions",
+                ..Tab::patch(&returns_href, &returns_label, returns_tab)
             },
         ],
     })?;
@@ -122,6 +135,42 @@ pub(super) async fn render(page: &mut Stock, db: &Db, ctx: &Ctx<'_>) -> Result<S
             DESCRIPTION,
             Html::EMPTY,
             Html::EMPTY,
+            &page.notice,
+            body,
+        );
+    }
+
+    if returns_tab {
+        body.push(
+            &super::stock_returns_view::render_tab(
+                &mut page.returns,
+                &page.pages,
+                db,
+                ctx,
+                &page.list,
+                &page.catalog,
+                page.framed,
+                manage,
+            )
+            .await?,
+        );
+        let actions = if manage && page.returns.company_id.is_some() {
+            super::buttons(vec![action(
+                "stock-return-location-header",
+                "Sales return location",
+                "open_return_location",
+                None,
+            )?])?
+        } else {
+            Html::EMPTY
+        };
+        return posting_view::shell(
+            "stock-index",
+            PageVariant::List,
+            "Stock",
+            DESCRIPTION,
+            Html::EMPTY,
+            actions,
             &page.notice,
             body,
         );

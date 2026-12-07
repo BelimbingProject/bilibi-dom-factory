@@ -1,0 +1,853 @@
+//! Sales return subscriber proof: dedicated return location, delivery cost
+//! and WACD valuation, lot-tracked return identities, damaged/inspection
+//! exceptions, idempotency, AI contracts, and `/factory/stock?tab=return_exceptions`.
+use bilibi_agent_api::plans::{PlanAuthority, PlanIdentity, PlannedOperation, Plans};
+use bilibi_authz::{
+    grants::Grants, CapabilityDefinition, RoleDefinition, VocabularyContribution, VOCABULARY,
+};
+use bilibi_events::Recorded;
+use bilibi_factory_inventory::{
+    Decimal, IdentityKind, Inventory, MaterialTyping, NewIdentity, NewItem, NewLocation, NewUnit,
+    PostingRequest, StockLine, DELIVERY_SUBSCRIBER, DELIVERY_WORKER, SALES_RETURN_SUBSCRIBER,
+    SALES_RETURN_WORKER,
+};
+use bilibi_factory_product_definition::{NewDefinition, ProductDefinition};
+use bilibi_tenancy::{ProofFuture, Scope};
+use bilibi_ui::page::{LiveInput, LiveRequest, PageRequest, PageService};
+use serde_json::{json, Value};
+use std::{collections::HashMap, time::Duration};
+use tokio_postgres::Transaction;
+
+bilibi_walkthrough_fixture::inventory::submit! {
+    bilibi_walkthrough_fixture::registry::Module {
+        id: "commerce/sales",
+        layer: bilibi_walkthrough_fixture::registry::Layer::Domains,
+        dependencies: &["base/events"],
+        migrations: &[],
+        services: &[],
+    }
+}
+bilibi_walkthrough_fixture::inventory::submit! {
+    bilibi_walkthrough_fixture::registry::Contribution::new(
+        bilibi_events::EVENTS,
+        "commerce/sales.delivery_delivered",
+        bilibi_walkthrough_fixture::registry::Provenance {
+            module: "commerce/sales",
+            source: file!(),
+            line: line!(),
+        },
+        &bilibi_events::EventType { version: 1 },
+    )
+}
+bilibi_walkthrough_fixture::inventory::submit! {
+    bilibi_walkthrough_fixture::registry::Contribution::new(
+        bilibi_events::EVENTS,
+        "commerce/sales.return_received",
+        bilibi_walkthrough_fixture::registry::Provenance {
+            module: "commerce/sales",
+            source: file!(),
+            line: line!(),
+        },
+        &bilibi_events::EventType { version: 1 },
+    )
+}
+
+#[path = "core_products.rs"]
+mod core_products;
+
+bilibi_walkthrough_fixture::walkthrough_vocabulary!();
+bilibi_walkthrough_fixture::walkthrough_module_roles!();
+bilibi_walkthrough_fixture::inventory::submit! { bilibi_walkthrough_fixture::registry::Contribution::new(VOCABULARY,"factory.sales_return.roles",bilibi_walkthrough_fixture::registry::Provenance {module:"base/authz",source:file!(),line:line!()}, &VocabularyContribution {
+    domains:&[],verbs:&[],capabilities:&[] as &[CapabilityDefinition],system_principals:&[],
+    roles:&[RoleDefinition {code:"manager",name:"manager",description:"Walkthrough fixture role",grant_all:false,capabilities:&[
+        "factory.inventory.configuration.view","factory.inventory.configuration.manage",
+        "commerce.inventory.item.create","commerce.inventory.item.view","products.view",
+        "factory.product-definition.configuration.view","factory.product-definition.configuration.manage",
+    ]}],
+}) }
+
+type Error = Box<dyn std::error::Error>;
+
+struct FixtureAuthority {
+    authentication: std::sync::Arc<bilibi_tenancy::Authentication>,
+    tenant: i64,
+    user: i64,
+    company: Option<i64>,
+}
+
+impl PlanAuthority for FixtureAuthority {
+    fn verify<'a>(&'a self, tx: &'a Transaction<'_>) -> ProofFuture<'a, PlanIdentity> {
+        Box::pin(async move {
+            Ok(PlanIdentity {
+                scope: self
+                    .authentication
+                    .authenticate_session(
+                        tx,
+                        self.tenant,
+                        self.user,
+                        None,
+                        self.company,
+                        String::new(),
+                    )
+                    .await?,
+                credential_binding: format!("sales-returns:{}", self.user),
+            })
+        })
+    }
+}
+
+fn check(label: &str, correct: bool) -> Result<(), Error> {
+    if !correct {
+        return Err(format!("{label}: unexpected result").into());
+    }
+    println!("{label}: verified");
+    Ok(())
+}
+
+async fn login(
+    db: &mut bilibi_database::Db,
+    app: &bilibi_web::App,
+    email: &str,
+) -> Result<Scope, Error> {
+    let login = app
+        .user
+        .login(db, email, bilibi_walkthrough_fixture::PASSWORD)
+        .await?;
+    Ok(app.security.guard(db, &login.token).await?)
+}
+
+async fn write_op(
+    db: &mut bilibi_database::Db,
+    app: &bilibi_web::App,
+    scope: &Scope,
+    key: &str,
+    input: Value,
+) -> Result<Value, Error> {
+    let plans = app.services.get::<Plans>("base/agent_api.plans")?;
+    let authentication = app
+        .services
+        .get::<bilibi_tenancy::Authentication>("base/tenancy.authentication")?;
+    let authority = FixtureAuthority {
+        authentication,
+        tenant: scope.tenant(),
+        user: scope.user(),
+        company: scope.chosen_company().map(|id| id.get()),
+    };
+    let ops = [PlannedOperation {
+        key: key.into(),
+        input,
+    }];
+    let preview = plans.preview(db, &authority, &ops).await?;
+    if preview["valid"] != true {
+        return Err(format!("preview invalid for {key}: {preview}").into());
+    }
+    let committed = plans.commit(db, scope, &authority, &ops).await?;
+    Ok(committed["results"][0]["result"]["result"].clone())
+}
+
+async fn publish(
+    boundary: &bilibi_database::MutationBoundary,
+    db: &mut bilibi_database::Db,
+    events: &bilibi_events::Events,
+    scope: &Scope,
+    name: &'static str,
+    subject: &str,
+    key: &str,
+    payload: &Value,
+) -> Result<Recorded, Error> {
+    let client = db.get_mut().await?;
+    let mut tx = boundary
+        .begin(client, scope.mutation_context("commerce.sales.publish"))
+        .await?;
+    let recorded = events
+        .record(
+            &mut tx,
+            bilibi_events::NewEvent {
+                name,
+                subject,
+                key,
+                payload: payload.clone(),
+            },
+        )
+        .await?;
+    tx.commit().await?;
+    Ok(recorded)
+}
+
+async fn wait_delivery_posted(db: &mut bilibi_database::Db, key: &str) -> Result<i64, Error> {
+    for _ in 0..80 {
+        let tx_id: Option<i64> = {
+            let client = db.get().await?;
+            client
+                .query_opt(
+                    "SELECT transaction_id FROM factory_inventory_delivery_deductions WHERE event_key=$1",
+                    &[&key],
+                )
+                .await?
+                .and_then(|r| r.get(0))
+        };
+        db.release();
+        if let Some(id) = tx_id {
+            return Ok(id);
+        }
+        tokio::time::sleep(Duration::from_millis(200)).await;
+    }
+    Err(format!("delivery {key} not posted").into())
+}
+
+async fn wait_return_settled(
+    db: &mut bilibi_database::Db,
+    key: &str,
+) -> Result<(i64, String, Option<i64>), Error> {
+    for _ in 0..80 {
+        let row = {
+            let client = db.get().await?;
+            client
+                .query_opt(
+                    "SELECT id, status, transaction_id FROM factory_inventory_sales_returns WHERE event_key=$1",
+                    &[&key],
+                )
+                .await?
+                .map(|r| (r.get::<_, i64>(0), r.get::<_, String>(1), r.get::<_, Option<i64>>(2)))
+        };
+        db.release();
+        if let Some((id, status, tx_id)) = row {
+            if status != "pending" {
+                return Ok((id, status, tx_id));
+            }
+        }
+        tokio::time::sleep(Duration::from_millis(200)).await;
+    }
+    Err(format!("sales return {key} stayed pending").into())
+}
+
+async fn wait_event_ack(db: &mut bilibi_database::Db, key: &str) -> Result<(), Error> {
+    for _ in 0..80 {
+        let ok = {
+            let client = db.get().await?;
+            client
+                .query_opt(
+                    "SELECT d.last_error, d.delivered_at IS NOT NULL FROM base_events_deliveries d JOIN base_events e ON e.id=d.event_id WHERE e.event_key=$1 AND d.subscriber=$2",
+                    &[&key, &SALES_RETURN_SUBSCRIBER],
+                )
+                .await?
+                .is_some_and(|r| r.get::<_, Option<String>>(0).is_none() && r.get::<_, bool>(1))
+        };
+        db.release();
+        if ok {
+            return Ok(());
+        }
+        tokio::time::sleep(Duration::from_millis(200)).await;
+    }
+    Err(format!("sales return event {key} not acked").into())
+}
+
+fn return_payload(
+    return_id: i64,
+    return_number: &str,
+    order_id: i64,
+    order_number: &str,
+    product_id: Option<i64>,
+    quantity: &str,
+    extra_line: Value,
+) -> Value {
+    let mut line = json!({
+        "line_number": 1,
+        "order_line_number": 1,
+        "product_id": product_id,
+        "product_code": "FG-1",
+        "description": "Finished good",
+        "unit": "each",
+        "ordered_quantity": "4",
+        "delivered_quantity": "4",
+        "quantity": quantity,
+        "unit_price": "20.00",
+        "tax_code": "STD",
+        "tax_rate": "0",
+        "subtotal": "40.00",
+        "tax_total": "0.00",
+        "total": "40.00"
+    });
+    if let (Some(dst), Some(src)) = (line.as_object_mut(), extra_line.as_object()) {
+        for (k, v) in src {
+            dst.insert(k.clone(), v.clone());
+        }
+    }
+    json!({
+        "company_id": 1,
+        "return_id": return_id,
+        "return_number": return_number,
+        "revision": 1,
+        "status": "received",
+        "order_id": order_id,
+        "order_number": order_number,
+        "order_revision": 1,
+        "customer_kind": "company",
+        "customer_id": 1,
+        "customer_code": "C1",
+        "currency_code": "MYR",
+        "incoterm_code": null,
+        "payment_term_code": null,
+        "reference": format!("RMA-{return_number}"),
+        "reason": "Customer return",
+        "subtotal": "40.00",
+        "tax_total": "0.00",
+        "total": "40.00",
+        "part_index": 1,
+        "part_count": 1,
+        "lines": [line]
+    })
+}
+
+#[tokio::main]
+async fn main() -> Result<(), Error> {
+    if std::env::var("BILIBI_FACTORY_FIXTURE").as_deref() != Ok("disposable") {
+        return Err("set BILIBI_FACTORY_FIXTURE=disposable".into());
+    }
+    let pool = bilibi_database_pool::pool(&std::env::var("DATABASE_URL")?)?;
+    let mut unit = pool.open();
+    let db = &mut unit;
+    bilibi_walkthrough_fixture::install(db).await?;
+    let app = bilibi_web::App::new(&pool, "http://localhost:35595")?;
+    app.step_up.set_enforced(false);
+    app.services
+        .get::<Grants>("base/authz.grants")?
+        .reconcile(db)
+        .await?;
+
+    let inventory = app
+        .services
+        .get::<Inventory>(bilibi_factory_inventory::SERVICE)?;
+    let definitions = app
+        .services
+        .get::<ProductDefinition>(bilibi_factory_product_definition::SERVICE)?;
+    let events = app
+        .services
+        .get::<bilibi_events::Events>(bilibi_events::SERVICE)?;
+    let queue = app
+        .services
+        .get::<bilibi_queue::Queue>(bilibi_queue::SERVICE)?;
+    let boundary = app
+        .services
+        .get::<bilibi_database::MutationBoundary>("base/database.mutations")?;
+
+    check(
+        "subscribers registered",
+        events.subscribers().any(|k| k == DELIVERY_SUBSCRIBER)
+            && events.subscribers().any(|k| k == SALES_RETURN_SUBSCRIBER),
+    )?;
+    queue.workers().get(DELIVERY_WORKER)?;
+    queue.workers().get(SALES_RETURN_WORKER)?;
+
+    let manager = login(db, &app, "manager@example.test").await?;
+    let admin = login(db, &app, "admin@example.test").await?;
+
+    let unit_id = inventory
+        .create_unit(
+            db,
+            &manager,
+            1,
+            &NewUnit {
+                code: "each".into(),
+                name: "Each".into(),
+            },
+        )
+        .await?
+        .id;
+    let main_loc = inventory
+        .create_location(
+            db,
+            &manager,
+            1,
+            &NewLocation {
+                code: "MAIN".into(),
+                name: "Main warehouse".into(),
+                cost_center: None,
+            },
+        )
+        .await?
+        .id;
+    let return_loc = inventory
+        .create_location(
+            db,
+            &manager,
+            1,
+            &NewLocation {
+                code: "RETURNS".into(),
+                name: "Returns warehouse".into(),
+                cost_center: None,
+            },
+        )
+        .await?
+        .id;
+    let scrap_loc = inventory
+        .create_location(
+            db,
+            &manager,
+            1,
+            &NewLocation {
+                code: "SCRAP".into(),
+                name: "Scrap quarantine".into(),
+                cost_center: None,
+            },
+        )
+        .await?
+        .id;
+    inventory
+        .configure_delivery_location(db, &manager, 1, Some("MAIN"))
+        .await?;
+
+    let plain_item = inventory
+        .create_material(
+            db,
+            &manager,
+            1,
+            &NewItem {
+                sku: "FG-PLAIN".into(),
+                title: "Plain finished good".into(),
+                status: Some("active".into()),
+                currency_code: Some("MYR".into()),
+                ..NewItem::default()
+            },
+            unit_id,
+            &MaterialTyping::default(),
+        )
+        .await?
+        .item_id;
+    let lot_item = inventory
+        .create_material(
+            db,
+            &manager,
+            1,
+            &NewItem {
+                sku: "FG-LOT".into(),
+                title: "Lot-tracked finished good".into(),
+                status: Some("active".into()),
+                currency_code: Some("MYR".into()),
+                ..NewItem::default()
+            },
+            unit_id,
+            &MaterialTyping {
+                lot_tracked: true,
+                ..MaterialTyping::default()
+            },
+        )
+        .await?
+        .item_id;
+
+    let (prod_plain, prod_lot) = {
+        let client = db.get().await?;
+        let p1 = core_products::goods(
+            &**client,
+            manager.tenant(),
+            "FG-PLAIN",
+            "Plain finished good",
+        )
+        .await?;
+        let p2 = core_products::goods(&**client, manager.tenant(), "FG-LOT", "Lot finished good")
+            .await?;
+        (p1, p2)
+    };
+    db.release();
+    definitions
+        .create_definition(
+            db,
+            &manager,
+            1,
+            &NewDefinition {
+                product_id: prod_plain,
+                item_id: plain_item,
+            },
+        )
+        .await?;
+    definitions
+        .create_definition(
+            db,
+            &manager,
+            1,
+            &NewDefinition {
+                product_id: prod_lot,
+                item_id: lot_item,
+            },
+        )
+        .await?;
+
+    // Stock 10 FG-PLAIN at MAIN @ 12.50, and 5 FG-LOT at MAIN @ 25.00 in LOT-A.
+    inventory
+        .record_receipt(
+            db,
+            &manager,
+            1,
+            &PostingRequest {
+                request_id: "seed-plain".into(),
+                evidence: "Seed plain".into(),
+                lines: vec![StockLine {
+                    item_id: plain_item,
+                    location_id: Some(main_loc),
+                    quantity: Decimal::from(10),
+                    unit_cost: Some(Decimal::new(1250, 2)),
+                    observation: bilibi_factory_inventory::Observation::Declared,
+                    ..StockLine::default()
+                }],
+                ..PostingRequest::default()
+            },
+        )
+        .await?;
+    inventory
+        .record_receipt(
+            db,
+            &manager,
+            1,
+            &PostingRequest {
+                request_id: "seed-lot".into(),
+                evidence: "Seed lot".into(),
+                lines: vec![StockLine {
+                    item_id: lot_item,
+                    location_id: Some(main_loc),
+                    quantity: Decimal::from(5),
+                    unit_cost: Some(Decimal::from(25)),
+                    identity: Some(NewIdentity {
+                        kind: IdentityKind::Lot,
+                        code: "LOT-A".into(),
+                        dimensions: Default::default(),
+                    }),
+                    observation: bilibi_factory_inventory::Observation::Declared,
+                    ..StockLine::default()
+                }],
+                ..PostingRequest::default()
+            },
+        )
+        .await?;
+
+    // Grant factory-inventory principal and event delivery.
+    let grants = app.services.get::<Grants>("base/authz.grants")?;
+    grants
+        .set_system(
+            db,
+            &admin,
+            "domain-events",
+            "events.delivery.deliver",
+            Some(true),
+        )
+        .await?;
+    grants
+        .set_system(
+            db,
+            &admin,
+            "factory-inventory",
+            "factory.inventory.configuration.manage",
+            Some(true),
+        )
+        .await?;
+
+    let (shutdown, receiver) = tokio::sync::watch::channel(false);
+    let executor = bilibi_queue::Executor::from_services(
+        &app.services,
+        &pool,
+        bilibi_queue::Config {
+            concurrency: 2,
+            poll_interval: Duration::from_millis(50),
+            lease_seconds: 30,
+            max_runtime: Duration::from_secs(60),
+        },
+    )?;
+    let worker = tokio::spawn(async move { executor.run(receiver).await });
+
+    // Deliver 4 FG-PLAIN on order 501.
+    let del_key = "delivery:501:revision:1:delivered:line:1";
+    publish(
+        &boundary,
+        db,
+        &events,
+        &admin,
+        "commerce/sales.delivery_delivered",
+        "delivery:501",
+        del_key,
+        &json!({
+            "company_id": 1,
+            "delivery_id": 501,
+            "delivery_number": "DEL-501",
+            "revision": 1,
+            "status": "delivered",
+            "order_id": 501,
+            "order_number": "SO-501",
+            "order_revision": 1,
+            "part_index": 1,
+            "part_count": 1,
+            "lines": [{
+                "line_number": 1,
+                "order_line_number": 1,
+                "product_id": prod_plain,
+                "product_code": "FG-PLAIN",
+                "description": "Plain finished good",
+                "unit": "each",
+                "ordered_quantity": "4",
+                "quantity": "4"
+            }]
+        }),
+    )
+    .await?;
+    let del_tx = wait_delivery_posted(db, del_key).await?;
+    check("delivery deducted 4 FG-PLAIN", del_tx > 0)?;
+
+    // 1. Return without return_location_code -> held as exception (never goes to MAIN).
+    let ret1_key = "return:601:revision:1:received:line:1";
+    publish(
+        &boundary,
+        db,
+        &events,
+        &admin,
+        "commerce/sales.return_received",
+        "return:601",
+        ret1_key,
+        &return_payload(
+            601,
+            "RET-601",
+            501,
+            "SO-501",
+            Some(prod_plain),
+            "2",
+            json!({}),
+        ),
+    )
+    .await?;
+    let (ret1_id, status1, tx1) = wait_return_settled(db, ret1_key).await?;
+    check(
+        "missing return location holds as exception",
+        status1 == "exception" && tx1.is_none(),
+    )?;
+    let main_pos = inventory
+        .get_stock_position(db, &manager, 1, plain_item, main_loc)
+        .await?;
+    check(
+        "MAIN sellable stock untouched while exception",
+        inventory
+            .same_quantity(db, &manager, 1, &main_pos.quantity, "6")
+            .await?,
+    )?;
+
+    // 2. Configure Sales return location = RETURNS and retry -> stocks RETURNS at delivery cost 12.50!
+    write_op(
+        db,
+        &app,
+        &manager,
+        "factory.inventory.return_location.configure",
+        json!({"company_id": 1, "location_code": "RETURNS"}),
+    )
+    .await?;
+    let retried = write_op(
+        db,
+        &app,
+        &manager,
+        "factory.inventory.sales_return.retry",
+        json!({"company_id": 1, "sales_return_id": ret1_id}),
+    )
+    .await?;
+    check(
+        "retry stocked return",
+        retried["record"]["status"] == "posted",
+    )?;
+    let ret_pos = inventory
+        .get_stock_position(db, &manager, 1, plain_item, return_loc)
+        .await?;
+    check(
+        "RETURNS stock is 2",
+        inventory
+            .same_quantity(db, &manager, 1, &ret_pos.quantity, "2")
+            .await?,
+    )?;
+    let tx1_id = retried["record"]["transaction_id"].as_i64().unwrap();
+    {
+        let c = db.get().await?;
+        let row = c
+            .query_one(
+                "SELECT ce.unit_cost::text, ce.extended_cost::text, e.payload->>'counterpart_role', e.payload->>'movement_kind' \
+                 FROM factory_inventory_cost_entries ce \
+                 JOIN base_events e ON e.event_key = ('cost_entry:' || ce.id::text) \
+                 WHERE ce.transaction_id=$1",
+                &[&tx1_id],
+            )
+            .await?;
+        check(
+            "valued at delivery deduction cost 12.50 -> 25.00 with COGS counterpart",
+            row.get::<_, String>(0).starts_with("12.5")
+                && row.get::<_, String>(1).starts_with("25")
+                && row.get::<_, String>(2) == "cost_of_goods_sold"
+                && row.get::<_, String>(3) == "sales_return",
+        )?;
+    }
+    db.release();
+
+    // 3. Duplicate event idempotency -> no second row or movement.
+    publish(
+        &boundary,
+        db,
+        &events,
+        &admin,
+        "commerce/sales.return_received",
+        "return:601",
+        "return:601:revision:1:received:line:1:dup",
+        &return_payload(
+            601,
+            "RET-601",
+            501,
+            "SO-501",
+            Some(prod_plain),
+            "2",
+            json!({}),
+        ),
+    )
+    .await?;
+    wait_event_ack(db, "return:601:revision:1:received:line:1:dup").await?;
+    let ret_pos2 = inventory
+        .get_stock_position(db, &manager, 1, plain_item, return_loc)
+        .await?;
+    check(
+        "duplicate return idempotent",
+        inventory
+            .same_quantity(db, &manager, 1, &ret_pos2.quantity, "2")
+            .await?,
+    )?;
+
+    // 4. Service line (product_id null) -> acked cleanly.
+    let svc_key = "return:602:revision:1:received:line:1";
+    publish(
+        &boundary,
+        db,
+        &events,
+        &admin,
+        "commerce/sales.return_received",
+        "return:602",
+        svc_key,
+        &return_payload(602, "RET-602", 501, "SO-501", None, "1", json!({})),
+    )
+    .await?;
+    wait_event_ack(db, svc_key).await?;
+    check("service return line acknowledged", true)?;
+
+    // 5. Lot-tracked material without delivery deduction -> generates RET-RET-603-1 at WACD 25.00.
+    let lot_key = "return:603:revision:1:received:line:1";
+    publish(
+        &boundary,
+        db,
+        &events,
+        &admin,
+        "commerce/sales.return_received",
+        "return:603",
+        lot_key,
+        &return_payload(
+            603,
+            "RET-603",
+            502,
+            "SO-502",
+            Some(prod_lot),
+            "1",
+            json!({}),
+        ),
+    )
+    .await?;
+    let (_, lot_status, lot_tx) = wait_return_settled(db, lot_key).await?;
+    check(
+        "lot-tracked return auto-posted",
+        lot_status == "posted" && lot_tx.is_some(),
+    )?;
+    {
+        let c = db.get().await?;
+        let r = c
+            .query_one(
+                "SELECT sr.resolved_lot_code, ce.unit_cost::text FROM factory_inventory_sales_returns sr \
+                 JOIN factory_inventory_cost_entries ce ON ce.transaction_id = sr.transaction_id \
+                 WHERE sr.event_key=$1",
+                &[&lot_key],
+            )
+            .await?;
+        check(
+            "lot code RET-RET-603-1 and WACD 25.00",
+            r.get::<_, Option<String>>(0).as_deref() == Some("RET-RET-603-1")
+                && r.get::<_, String>(1).starts_with("25"),
+        )?;
+    }
+    db.release();
+
+    // 6. Damaged goods flag holds as exception, then resolves into SCRAP.
+    let dmg_key = "return:604:revision:1:received:line:1";
+    publish(
+        &boundary,
+        db,
+        &events,
+        &admin,
+        "commerce/sales.return_received",
+        "return:604",
+        dmg_key,
+        &return_payload(
+            604,
+            "RET-604",
+            501,
+            "SO-501",
+            Some(prod_plain),
+            "1",
+            json!({"damaged": true}),
+        ),
+    )
+    .await?;
+    let (dmg_id, dmg_status, _) = wait_return_settled(db, dmg_key).await?;
+    check("damaged flag holds as exception", dmg_status == "exception")?;
+    let resolved = write_op(
+        db,
+        &app,
+        &manager,
+        "factory.inventory.sales_return.retry",
+        json!({"company_id": 1, "sales_return_id": dmg_id, "location_id": scrap_loc}),
+    )
+    .await?;
+    check(
+        "damaged return resolved to SCRAP",
+        resolved["record"]["status"] == "posted",
+    )?;
+    let scrap_pos = inventory
+        .get_stock_position(db, &manager, 1, plain_item, scrap_loc)
+        .await?;
+    check(
+        "SCRAP stock is 1",
+        inventory
+            .same_quantity(db, &manager, 1, &scrap_pos.quantity, "1")
+            .await?,
+    )?;
+
+    // 7. Page /factory/stock?tab=return_exceptions renders cleanly.
+    let page = app
+        .services
+        .get::<PageService<Scope, bilibi_database::Error>>("factory/inventory.pages")?;
+    let path = HashMap::new();
+    let query = HashMap::from([("tab".into(), "return_exceptions".into())]);
+    let mut state = page
+        .0
+        .mount(PageRequest {
+            db,
+            operation: "stock",
+            scope: Some(&manager),
+            path: &path,
+            query: &query,
+            body: &[],
+            framed: true,
+        })
+        .await?
+        .ok_or("stock page not live")?;
+    let html = state
+        .update(LiveRequest {
+            db,
+            scope: &manager,
+            credential: "",
+            input: LiveInput::Refresh,
+        })
+        .await?
+        .html;
+    check(
+        "return_exceptions tab renders Sales return location",
+        html.contains("Sales return location") && html.contains("RETURNS"),
+    )?;
+
+    let _ = shutdown.send(true);
+    let _ = worker.await;
+    Ok(())
+}

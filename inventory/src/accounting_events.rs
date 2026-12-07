@@ -108,6 +108,7 @@ struct CostEventRow {
     material_type_inventory_role: Option<String>,
     is_finished_yield: bool,
     is_delivery_issue: bool,
+    is_sales_return: bool,
     observation: Option<String>,
     entry_native_qty_negative: bool,
     tx_request_id: String,
@@ -188,7 +189,13 @@ impl CostEventRow {
 
     fn counterpart_role(&self) -> &'static str {
         match self.tx_kind.as_str() {
-            "receipt" => "goods_received_not_invoiced",
+            "receipt" => {
+                if self.is_sales_return {
+                    "cost_of_goods_sold"
+                } else {
+                    "goods_received_not_invoiced"
+                }
+            }
             "transfer" => "inventory_transfer",
             "output" | "transform" => "work_in_progress",
             "consumption" => {
@@ -230,7 +237,13 @@ impl CostEventRow {
             "revaluation" => "revaluation",
             "period_adjustment" => "period_adjustment",
             _ => match self.tx_kind.as_str() {
-                "receipt" => "receipt",
+                "receipt" => {
+                    if self.is_sales_return {
+                        "sales_return"
+                    } else {
+                        "receipt"
+                    }
+                }
                 "transfer" => "transfer",
                 "output" => "production_output",
                 "transform" => {
@@ -454,6 +467,11 @@ pub(crate) async fn emit_for_cost_entries(
                  WHERE dd.tenant_id = c.tenant_id AND dd.company_id = c.company_id
                    AND (dd.transaction_id = t.id OR dd.event_key = t.request_id)
                ) AS is_delivery_issue,
+               EXISTS(
+                 SELECT 1 FROM factory_inventory_sales_returns sr
+                 WHERE sr.tenant_id = c.tenant_id AND sr.company_id = c.company_id
+                   AND (sr.transaction_id = t.id OR sr.event_key = t.request_id)
+               ) AS is_sales_return,
                e.observation,
                (e.native_quantity < 0) AS entry_native_qty_negative,
                t.request_id AS tx_request_id,
@@ -559,6 +577,7 @@ pub(crate) async fn emit_for_cost_entries(
             material_type_inventory_role: row.get("material_type_inventory_role"),
             is_finished_yield: row.get("is_finished_yield"),
             is_delivery_issue: row.get("is_delivery_issue"),
+            is_sales_return: row.get("is_sales_return"),
             observation: row.get("observation"),
             entry_native_qty_negative: row.get("entry_native_qty_negative"),
             tx_request_id: row.get("tx_request_id"),
