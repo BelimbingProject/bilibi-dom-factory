@@ -18,8 +18,8 @@ use bilibi_settings::Target;
 use bilibi_tenancy::Scope;
 use rust_decimal::prelude::FromStr;
 use serde_json::{json, Value};
-use std::collections::BTreeMap;
-use tokio_postgres::Transaction;
+use std::{collections::BTreeMap, time::SystemTime};
+use tokio_postgres::{Row, Transaction};
 
 mod posting;
 pub(crate) use posting::worker_service;
@@ -98,17 +98,60 @@ fn database_error(error: Error) -> bilibi_database::Error {
     match error {
         Error::Access(error) => error,
         Error::CompanyNotFound => bilibi_database::Error::NotFound,
-        Error::CompanyArchived
-        | Error::InsufficientStock
-        | Error::InsufficientUnidentifiedStock => bilibi_database::Error::Conflict,
-        Error::Invalid(fields)
-            if fields
-                .iter()
-                .any(|field| field.field == "delivery_location" || field.field == "unit") =>
-        {
-            bilibi_database::Error::Conflict
-        }
+        Error::CompanyArchived => bilibi_database::Error::Conflict,
         _ => bilibi_database::Error::Invalid,
+    }
+}
+
+#[derive(Clone, Debug)]
+pub struct DeliveryDeduction {
+    pub id: i64,
+    pub company_id: i64,
+    pub delivery_id: i64,
+    pub line_number: i32,
+    pub event_key: String,
+    pub product_id: i64,
+    pub item_id: i64,
+    pub location_id: Option<i64>,
+    pub quantity: String,
+    pub unit_code: String,
+    pub unit_id: Option<i64>,
+    pub delivery_number: Option<String>,
+    pub order_id: Option<i64>,
+    pub order_number: Option<String>,
+    pub last_error: Option<String>,
+    pub error_message: Option<String>,
+    pub transaction_id: Option<i64>,
+    pub created_at: SystemTime,
+    pub updated_at: SystemTime,
+}
+
+const DEDUCTION_COLUMNS: &str =
+    "id,company_id,delivery_id,line_number,event_key,product_id,item_id,\
+    location_id,quantity::text AS quantity,unit_code,unit_id,delivery_number,order_id,\
+    order_number,last_error,error_message,transaction_id,created_at,updated_at";
+
+fn read_deduction_row(row: &Row) -> DeliveryDeduction {
+    DeliveryDeduction {
+        id: row.get("id"),
+        company_id: row.get("company_id"),
+        delivery_id: row.get("delivery_id"),
+        line_number: row.get("line_number"),
+        event_key: row.get("event_key"),
+        product_id: row.get("product_id"),
+        item_id: row.get("item_id"),
+        location_id: row.get("location_id"),
+        quantity: row.get("quantity"),
+        unit_code: row.get("unit_code"),
+        unit_id: row.get("unit_id"),
+        delivery_number: row.get("delivery_number"),
+        order_id: row.get("order_id"),
+        order_number: row.get("order_number"),
+        last_error: row.get("last_error"),
+        error_message: row.get("error_message"),
+        transaction_id: row.get("transaction_id"),
+        created_at: row.get("created_at"),
+        updated_at: row.get("updated_at"),
     }
 }
 
@@ -119,9 +162,8 @@ struct Accepted {
     event_key: String,
     product_id: i64,
     item_id: i64,
-    location_id: i64,
     quantity: Decimal,
-    unit_id: Option<i64>,
+    unit_code: String,
     delivery_number: Option<String>,
     order_id: Option<i64>,
     order_number: Option<String>,
@@ -192,6 +234,67 @@ impl Inventory {
         }
     }
 
+    /// Lists recorded finished-goods delivery deductions (newest first).
+    pub async fn list_delivery_deductions(
+        &self,
+        db: &Db,
+        scope: &Scope,
+        company_id: i64,
+        pending_only: bool,
+        requested_limit: Option<i64>,
+    ) -> Result<Vec<DeliveryDeduction>, Error> {
+        let client = db.get().await.map_err(bilibi_database::Error::from)?;
+        access::readable(&**client, scope, company_id).await?;
+        let limit = crate::limit(requested_limit)?;
+        let rows = client
+            .query(
+                &format!(
+                    "SELECT {DEDUCTION_COLUMNS} FROM {DEDUCTION} \
+                     WHERE tenant_id=$1 AND company_id=$2 AND (NOT $3 OR transaction_id IS NULL) \
+                     ORDER BY id DESC LIMIT $4"
+                ),
+                &[&scope.tenant(), &company_id, &pending_only, &limit],
+            )
+            .await?;
+        Ok(rows.iter().map(read_deduction_row).collect())
+    }
+
+    /// Retries one unposted delivery deduction, resolving the current location,
+    /// unit conversion and stock inside an audited transaction.
+    pub async fn retry_delivery_deduction(
+        &self,
+        db: &mut Db,
+        scope: &Scope,
+        company_id: i64,
+        deduction_id: i64,
+    ) -> Result<crate::MaterialTransaction, Error> {
+        crate::audited!(
+            self,
+            db,
+            scope,
+            "factory.inventory.retry_delivery_deduction",
+            |tx| {
+                async {
+                access::writable(tx.sql(), scope, company_id).await?;
+                let found_company: Option<i64> = tx
+                    .sql()
+                    .query_opt(
+                        "SELECT company_id FROM factory_inventory_delivery_deductions WHERE tenant_id=$1 AND id=$2",
+                        &[&scope.tenant(), &deduction_id],
+                    )
+                    .await?
+                    .map(|row| row.get(0));
+                if found_company != Some(company_id) {
+                    return Err(Error::TransactionNotFound);
+                }
+                self.settle_deduction(&mut tx, scope, deduction_id, true)
+                    .await
+            }
+            .await
+            }
+        )
+    }
+
     async fn accept_event(
         &self,
         tx: &Transaction<'_>,
@@ -258,7 +361,6 @@ impl Inventory {
         if material.get::<_, bool>("retired") {
             return Ok(None);
         }
-        let material_id: i64 = material.get("id");
         let quantity = line
             .get("quantity")
             .and_then(Value::as_str)
@@ -271,9 +373,10 @@ impl Inventory {
             .map(str::trim)
             .filter(|code| !code.is_empty())
             .ok_or_else(|| invalid("unit", "can't be blank"))?;
+        if unit_code.chars().count() > 32 {
+            return Err(invalid("unit", "should be at most 32 character(s)"));
+        }
         bilibi_company::require_writable_in(sql, tenant, company_id, true).await?;
-        let location_id = self.issue_location(sql, tenant, company_id).await?;
-        let unit_id = posted_unit(sql, tenant, company_id, material_id, unit_code).await?;
         Ok(Some(Accepted {
             company_id,
             delivery_id,
@@ -281,9 +384,8 @@ impl Inventory {
             event_key: event_key.to_owned(),
             product_id,
             item_id,
-            location_id,
             quantity,
-            unit_id,
+            unit_code: unit_code.to_owned(),
             delivery_number: label(payload.get("delivery_number")),
             order_id: present_id(payload.get("order_id"), "order_id")?,
             order_number: label(payload.get("order_number")),
@@ -293,20 +395,16 @@ impl Inventory {
     async fn issue_location(
         &self,
         sql: &Transaction<'_>,
-        tenant: i64,
+        scope: &Scope,
         company_id: i64,
     ) -> Result<i64, Error> {
-        let actor = self
-            .authentication
-            .for_principal(sql, tenant, contributions::DELIVERY_PRINCIPAL)
-            .await
-            .map_err(Error::Access)?;
+        let tenant = scope.tenant();
         let company = OrganisationId::new(company_id).map_err(|_| Error::CompanyNotFound)?;
         let resolved = self
             .settings
             .get(
                 sql,
-                &actor,
+                scope,
                 Target::Company(company),
                 contributions::DELIVERY_LOCATION_KEY,
             )
@@ -399,21 +497,52 @@ impl Inventory {
         tx: &mut MutationTransaction<'_>,
         scope: &Scope,
         deduction_id: i64,
+        require_unsettled: bool,
     ) -> Result<crate::MaterialTransaction, Error> {
         let tenant = scope.tenant();
-        let row = tx
+        let company_id: i64 = tx
             .sql()
             .query_opt(
-                "SELECT company_id,item_id,location_id,quantity::text AS quantity,unit_id,event_key,delivery_id,delivery_number,line_number,order_id,order_number,transaction_id FROM factory_inventory_delivery_deductions WHERE tenant_id=$1 AND id=$2 FOR UPDATE",
+                "SELECT company_id FROM factory_inventory_delivery_deductions WHERE tenant_id=$1 AND id=$2",
                 &[&tenant, &deduction_id],
             )
             .await?
-            .ok_or(Error::TransactionNotFound)?;
-        let company_id: i64 = row.get("company_id");
+            .ok_or(Error::TransactionNotFound)?
+            .get(0);
         access::writable(tx.sql(), scope, company_id).await?;
+        let row = tx
+            .sql()
+            .query_opt(
+                "SELECT item_id,quantity::text AS quantity,unit_code,event_key,delivery_id,delivery_number,line_number,order_id,order_number,transaction_id FROM factory_inventory_delivery_deductions WHERE tenant_id=$1 AND company_id=$2 AND id=$3 FOR UPDATE",
+                &[&tenant, &company_id, &deduction_id],
+            )
+            .await?
+            .ok_or(Error::TransactionNotFound)?;
         if let Some(transaction_id) = row.get::<_, Option<i64>>("transaction_id") {
+            if require_unsettled {
+                return Err(invalid(
+                    "delivery_deduction",
+                    "has already been settled and cannot be retried",
+                ));
+            }
             return ledger::read(tx.sql(), tenant, company_id, transaction_id).await;
         }
+        let item_id: i64 = row.get("item_id");
+        let material = tx
+            .sql()
+            .query_opt(
+                "SELECT id, retired_at IS NOT NULL AS retired FROM factory_inventory_materials WHERE tenant_id=$1 AND company_id=$2 AND item_id=$3",
+                &[&tenant, &company_id, &item_id],
+            )
+            .await?
+            .ok_or(Error::MaterialNotFound)?;
+        if material.get::<_, bool>("retired") {
+            return Err(Error::MaterialRetired);
+        }
+        let material_id: i64 = material.get("id");
+        let location_id = self.issue_location(tx.sql(), scope, company_id).await?;
+        let unit_code: String = row.get("unit_code");
+        let unit_id = posted_unit(tx.sql(), tenant, company_id, material_id, &unit_code).await?;
         let quantity = Decimal::from_str(row.get::<_, String>("quantity").trim())
             .map_err(|_| invalid("quantity", "must be a positive decimal"))?;
         let delivery_id: i64 = row.get("delivery_id");
@@ -438,10 +567,10 @@ impl Inventory {
             ),
             context,
             lines: vec![crate::StockLine {
-                item_id: row.get("item_id"),
-                location_id: Some(row.get("location_id")),
+                item_id,
+                location_id: Some(location_id),
                 quantity,
-                unit_id: row.get("unit_id"),
+                unit_id,
                 observation: crate::Observation::Declared,
                 ..crate::StockLine::default()
             }],
@@ -464,8 +593,10 @@ impl Inventory {
             Box::pin(async move {
                 let rows = sql
                     .execute(
-                        "UPDATE factory_inventory_delivery_deductions SET transaction_id=$3 WHERE tenant_id=$1 AND id=$2 AND transaction_id IS NULL",
-                        &[&tenant, &deduction_id, &transaction_id],
+                        "UPDATE factory_inventory_delivery_deductions \
+                         SET location_id=$3,unit_id=$4,transaction_id=$5,last_error=NULL,error_message=NULL,updated_at=now() \
+                         WHERE tenant_id=$1 AND id=$2 AND transaction_id IS NULL",
+                        &[&tenant, &deduction_id, &location_id, &unit_id, &transaction_id],
                     )
                     .await?;
                 if rows != 1 {
@@ -477,7 +608,11 @@ impl Inventory {
                         kind: DEDUCTION.into(),
                         id: deduction_id,
                         old: json!({ "transaction_id": null }),
-                        new: json!({ "transaction_id": transaction_id }),
+                        new: json!({
+                            "location_id": location_id,
+                            "unit_id": unit_id,
+                            "transaction_id": transaction_id,
+                        }),
                     }],
                 ))
             })
@@ -585,7 +720,26 @@ async fn insert_row(
     let quantity = accepted.quantity.to_string();
     let row = sql
         .query_opt(
-            "INSERT INTO factory_inventory_delivery_deductions(tenant_id,company_id,delivery_id,line_number,event_key,product_id,item_id,location_id,quantity,unit_id,delivery_number,order_id,order_number) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9::text::numeric,$10,$11,$12,$13) ON CONFLICT DO NOTHING RETURNING id",
+            "INSERT INTO factory_inventory_delivery_deductions(\
+                tenant_id,company_id,delivery_id,line_number,event_key,product_id,item_id,\
+                location_id,quantity,unit_code,unit_id,delivery_number,order_id,order_number\
+             ) VALUES($1,$2,$3,$4,$5,$6,$7,NULL,$8::text::numeric,$9,NULL,$10,$11,$12) \
+             ON CONFLICT (company_id,delivery_id,line_number) DO UPDATE SET \
+                event_key=EXCLUDED.event_key,\
+                product_id=EXCLUDED.product_id,\
+                item_id=EXCLUDED.item_id,\
+                location_id=NULL,\
+                quantity=EXCLUDED.quantity,\
+                unit_code=EXCLUDED.unit_code,\
+                unit_id=NULL,\
+                delivery_number=EXCLUDED.delivery_number,\
+                order_id=EXCLUDED.order_id,\
+                order_number=EXCLUDED.order_number,\
+                last_error=NULL,\
+                error_message=NULL,\
+                updated_at=now() \
+             WHERE factory_inventory_delivery_deductions.transaction_id IS NULL \
+             RETURNING id, (xmax = 0) AS inserted",
             &[
                 &tenant,
                 &accepted.company_id,
@@ -594,9 +748,8 @@ async fn insert_row(
                 &accepted.event_key,
                 &accepted.product_id,
                 &accepted.item_id,
-                &accepted.location_id,
                 &quantity,
-                &accepted.unit_id,
+                &accepted.unit_code,
                 &accepted.delivery_number,
                 &accepted.order_id,
                 &accepted.order_number,
@@ -606,11 +759,16 @@ async fn insert_row(
     let Some(row) = row else {
         return Ok(None);
     };
-    let id: i64 = row.get(0);
+    let id: i64 = row.get("id");
+    let inserted: bool = row.get("inserted");
     Ok(Some(Change {
         kind: DEDUCTION.into(),
         id,
-        old: Value::Null,
+        old: if inserted {
+            Value::Null
+        } else {
+            json!({ "transaction_id": null })
+        },
         new: json!({
             "deduction_id": id,
             "company_id": accepted.company_id,
