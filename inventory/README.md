@@ -512,14 +512,14 @@ Every route under `factory/inventory.pages` requires `factory.inventory.configur
 | --- | --- | --- |
 | `/factory/units` | `units` | list; New unit, Edit (name only; the code is fixed), Retire |
 | `/factory/material-types` | `material_types` | list; New type, Edit, Retire; optional default `Inventory role` and JSON property definitions |
-| `/factory/materials` | `materials` | list; New material (item, native unit, type, optional `Inventory role` override, lot-tracked toggle, JSON values), Edit, Retire |
+| `/factory/materials` | `materials` | list with a Company column and filter; with no current desk the list is every company the role allows (company 0 is never queried). New material (item, native unit, type, optional `Inventory role` override, lot-tracked toggle, JSON values), Edit, Retire |
 | `/factory/conversions` | `conversions` | materials table, then the picked material's versions table and the Publish conversion form |
 | `/factory/item-settings` | `item_settings` | the company's own statuses and default currency, beside the effective values |
 | `/factory/valuation` | `valuation` | WACD stock valuation balances (with cut-off date and location breakdown), append-only cost ledger tab, and Settle cost basis modal calling `factory.inventory.cost_basis.record` via `PageContracts` |
 | `/factory/closings` | `closings` | live monthly WACD closing and recalculation preview, Close period / Post recalculation modal calling `factory.inventory.closing.record` via `PageContracts`, and immutable closing-run inspection |
 | `/factory/stock` | `stock` | movement list (`Movements` tab) with search, kind filter and pages of 25, 50 or 100, the `Receiving exceptions` tab for Supply Chain purchase receipts, the `Transfer exceptions` tab for Supply Chain warehouse transfer order events, the `Return exceptions` tab for Commerce sales returns (retry, manual resolution, `Sales return location` configuration and dismissal), and the `Landed cost exceptions` tab for Supply Chain landed cost events (retry and dismissal). Receive stock, Transfer stock, Issue stock and Record a count call `receipt.record`, `transfer.record`, `consumption.record` and `correction.record`; a new location calls `location.create` (with optional default `cost_center`). Production output and transforms are listed and posted on the shop floor. A receipt sends quantity, location, source reference, an optional lot or unit code and an optional unit cost, and does not send a weigh ticket. A count that leaves the lot or unit blank uses the unidentified quantity at that material and location as the book |
 | `/factory/stock/{id}` | `movement` | one movement, its corrections and its balance; Count, transfer and issue use the same contracts. The form presets location and identity from the first positive stock entry, or from the first stock entry when every stock leg is a draw |
-| `/factory/lots` | `lots` | lot and unit list with search, kind and status filters and pages of 25, 50 or 100; status is available or depleted from stock positions. A receipt on Stock can create an identity; production output and transforms create theirs on the shop floor |
+| `/factory/lots` | `lots` | lot and unit list with a Company column and filter, search, kind and status filters and pages of 25, 50 or 100; with no current desk the list is every company the role allows (company 0 is never queried). Status is available or depleted from stock positions. A receipt on Stock can create an identity; production output and transforms create theirs on the shop floor |
 | `/factory/lots/{id}` | `lot` | one identity, its positions, draws and traces; transfer, issue and count use the same contracts as Stock |
 
 Lists are `FlexTable` over built-in `ListColumns` (column settings, drag
@@ -528,8 +528,9 @@ tables have no sort, filter or pager; `/factory/stock`, `/factory/lots`,
 `/factory/valuation` and `/factory/closings` support filtering and pagination.
 Bilimbi's `data-confirm` on Retire is a
 `ConfirmDialog` ("Retire this unit?", "…material type?", "…material?"). Flash
-and alert texts, element IDs and labels on the configuration pages are Bilimbi's; an actor without a
-company reaches the facade's "Company not found".
+and alert texts, element IDs and labels on the configuration pages are Bilimbi's. Stock, Lots and Materials
+stay reachable with no current desk and list every company the role allows. A write on those pages
+still needs a desk, and then the facade's "Company not found" is the refusal.
 
 ## Schema
 

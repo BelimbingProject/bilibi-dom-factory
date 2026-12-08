@@ -301,6 +301,22 @@ impl Inventory {
         genealogy::list_identities(client, scope, company_id, item_id, kind, status, limit).await
     }
 
+    /// Lots and units across the companies the role allows. An empty slice
+    /// returns no rows. Company 0 is never queried, and a desk is not required.
+    pub async fn list_identities_in(
+        &self,
+        db: &Db,
+        scope: &Scope,
+        companies: &[i64],
+        item_id: Option<i64>,
+        kind: Option<&str>,
+        status: Option<&str>,
+        limit: Option<i64>,
+    ) -> Result<Vec<ListedIdentity>> {
+        connection!(db, client);
+        genealogy::list_identities_in(client, scope, companies, item_id, kind, status, limit).await
+    }
+
     /// `counted` minus `book` in PostgreSQL. Both are non-negative decimal strings.
     pub async fn quantity_delta(
         &self,

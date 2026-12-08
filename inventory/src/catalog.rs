@@ -275,6 +275,19 @@ impl Inventory {
         material_types::list(client, scope, company_id, limit).await
     }
 
+    /// Material types across the companies the role allows. An empty slice
+    /// returns no rows. Company 0 is never queried, and a desk is not required.
+    pub async fn list_material_types_in(
+        &self,
+        db: &Db,
+        scope: &Scope,
+        companies: &[i64],
+        limit: Option<i64>,
+    ) -> Result<Vec<MaterialType>> {
+        connection!(db, client);
+        material_types::list_in(client, scope, companies, limit).await
+    }
+
     /// Updates a material type. Property definitions cannot change after a
     /// material uses the type; a retired type takes no edit.
     pub async fn update_material_type(
@@ -386,6 +399,19 @@ impl Inventory {
     ) -> Result<Vec<Material>> {
         connection!(db, client);
         materials::list(client, scope, company_id, limit).await
+    }
+
+    /// Materials across the companies the role allows. An empty slice returns
+    /// no rows. Company 0 is never queried, and a desk is not required.
+    pub async fn list_materials_in(
+        &self,
+        db: &Db,
+        scope: &Scope,
+        companies: &[i64],
+        limit: Option<i64>,
+    ) -> Result<Vec<Material>> {
+        connection!(db, client);
+        materials::list_in(client, scope, companies, limit).await
     }
 
     /// Updates an item's editable details and the material's typed values,

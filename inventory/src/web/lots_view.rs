@@ -32,7 +32,14 @@ pub(super) async fn render(page: &mut Lots, db: &Db, _ctx: &Ctx<'_>) -> Result<S
                 class: "font-medium text-link hover:underline",
                 body: text(&row.identity.code),
             })?;
+            let company = page
+                .companies
+                .iter()
+                .find(|(company_id, _)| *company_id == row.company_id)
+                .map(|(_, name)| name.as_str())
+                .unwrap_or("");
             let mut flex = FlexRow::new(&id)
+                .slot("company", text(company))
                 .slot("code", code)
                 .cell("kind", Cell::text(kind_label(row.identity.kind)))
                 .cell("material", Cell::text(&row.sku))
@@ -57,6 +64,22 @@ pub(super) async fn render(page: &mut Lots, db: &Db, _ctx: &Ctx<'_>) -> Result<S
         ..FilterToolbar::new(
             "lots-filters",
             vec![
+                ToolbarControl::select(
+                    "lots-company",
+                    "company",
+                    "Company",
+                    page.company_query.as_deref().unwrap_or(""),
+                    {
+                        let mut choices = vec![bilibi_ui::Choice::new("All", "")];
+                        choices.extend(
+                            page.companies
+                                .iter()
+                                .filter(|(id, _)| *id > 0)
+                                .map(|(id, name)| bilibi_ui::Choice::new(name, id.to_string())),
+                        );
+                        choices
+                    },
+                ),
                 ToolbarControl::search(
                     "lots-search",
                     "search",

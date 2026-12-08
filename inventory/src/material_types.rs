@@ -93,6 +93,36 @@ pub(crate) async fn list(
         .collect())
 }
 
+/// Types in every positive `companies` id. An empty slice reads nothing.
+/// Company 0 is never queried. A desk is not required.
+pub(crate) async fn list_in(
+    client: &(impl GenericClient + Sync),
+    scope: &Scope,
+    companies: &[i64],
+    requested: Option<i64>,
+) -> Result<Vec<MaterialType>, Error> {
+    crate::access::require_listed_companies(client, scope, companies).await?;
+    if companies.is_empty() {
+        return Ok(Vec::new());
+    }
+    let limit = limit(requested)?;
+    let sql = format!(
+        "SELECT {COLUMNS} FROM factory_inventory_material_types WHERE tenant_id=$1 AND company_id = ANY($2) AND company_id > 0 ORDER BY code, company_id LIMIT $3"
+    );
+    Ok(client
+        .query(&sql, &[&scope.tenant(), &companies, &limit])
+        .await?
+        .iter()
+        .map(|row| {
+            let kind = read(row);
+            if kind.company_id < 1 {
+                return Err(Error::CompanyNotFound);
+            }
+            Ok(kind)
+        })
+        .collect::<Result<Vec<_>, Error>>()?)
+}
+
 pub(crate) async fn get(
     client: &(impl GenericClient + Sync),
     scope: &Scope,

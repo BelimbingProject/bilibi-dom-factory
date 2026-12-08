@@ -1093,6 +1093,50 @@ async fn main() -> Result<(), Error> {
         "do not have permission",
     )?;
 
+    db.get().await?.execute(
+        "DELETE FROM user_desks WHERE tenant_id=1 AND person_id=(SELECT person_id FROM users WHERE tenant_id=1 AND id=1)",
+        &[],
+    ).await?;
+    let undesked = actor(db, &app, "manager@example.test").await?;
+    verify(
+        "the manager can sign in with no current company",
+        undesked.scope.current_company().is_none(),
+    )?;
+    for (operation, marker, record) in [
+        ("lots", "lots-table", "LOT-A"),
+        ("materials", "materials-table", "RM-STOCK"),
+    ] {
+        let mut page = mount(db, &pages, &undesked, operation, HashMap::new()).await?;
+        let html = page
+            .update(LiveRequest {
+                db,
+                scope: &undesked.scope,
+                credential: &undesked.token,
+                input: LiveInput::Refresh,
+            })
+            .await?
+            .html;
+        has(
+            &format!("{operation} opens with no current company"),
+            &html,
+            marker,
+        )?;
+        has(
+            &format!("{operation} lists the record from an allowed company"),
+            &html,
+            record,
+        )?;
+        has(
+            &format!("{operation} offers the company filter"),
+            &html,
+            "Company",
+        )?;
+        verify(
+            &format!("{operation} is not the workspace page-not-found"),
+            !html.contains("Page not found"),
+        )?;
+    }
+
     println!("stock and lot pages: verified");
     if let Ok(bind) = std::env::var("BIND_ADDR") {
         let listener = tokio::net::TcpListener::bind(bind).await?;

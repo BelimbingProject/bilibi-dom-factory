@@ -475,7 +475,9 @@ impl Screen {
             "material_types" => {
                 Self::MaterialTypes(material_types::MaterialTypes::open(db, ctx).await?)
             }
-            "materials" => Self::Materials(materials::Materials::open(db, ctx).await?),
+            "materials" => {
+                Self::Materials(materials::Materials::open(db, ctx, query).await?)
+            }
             "conversions" => Self::Conversions(conversions::Conversions::open(db, ctx).await?),
             "item_settings" => {
                 Self::ItemSettings(item_settings::ItemSettings::open(db, ctx).await?)
@@ -538,6 +540,7 @@ impl Screen {
             Self::Closings(page) => page.apply_params(db, ctx, query).await,
             Self::Stock(page) => page.apply_params(db, ctx, query).await,
             Self::Lots(page) => page.apply_params(db, ctx, query).await,
+            Self::Materials(page) => page.apply_params(db, ctx, query).await,
             Self::Movement(_) | Self::Lot(_) => Ok(()),
             _ => Ok(()),
         }
@@ -587,6 +590,7 @@ impl Screen {
             Self::Closings(page) => page.query(),
             Self::Stock(page) => page.query(),
             Self::Lots(page) => page.query(),
+            Self::Materials(page) => page.query(),
             _ => std::collections::HashMap::new(),
         }
     }
@@ -601,7 +605,7 @@ impl LiveState<Scope, Error> for Mounted {
     fn update<'a>(&'a mut self, request: LiveRequest<'a, Scope>) -> LiveFuture<'a, Error> {
         Box::pin(async move {
             let ctx = Ctx::new(&self.pages, request.scope);
-            if ctx.desk.is_none() && !matches!(self.screen, Screen::Stock(_)) {
+            if ctx.desk.is_none() && !screen_without_desk(&self.screen) {
                 return Err(Error::NotFound);
             }
             match request.input {
@@ -660,7 +664,7 @@ impl Page<Scope, Error> for Pages {
                 return Err(Error::NotFound);
             }
             let ctx = Ctx::new(self, scope);
-            if ctx.desk.is_none() && request.operation != "stock" {
+            if ctx.desk.is_none() && !operation_without_desk(request.operation) {
                 return Err(Error::NotFound);
             }
             let mut screen = Screen::open(
@@ -689,7 +693,7 @@ impl Page<Scope, Error> for Pages {
                 return Err(Error::NotFound);
             }
             let ctx = Ctx::new(self, scope);
-            if ctx.desk.is_none() && request.operation != "stock" {
+            if ctx.desk.is_none() && !operation_without_desk(request.operation) {
                 return Err(Error::NotFound);
             }
             let screen = Screen::open(
@@ -709,6 +713,17 @@ impl Page<Scope, Error> for Pages {
             Ok(Some(state))
         })
     }
+}
+
+fn operation_without_desk(operation: &str) -> bool {
+    matches!(operation, "stock" | "lots" | "materials")
+}
+
+fn screen_without_desk(screen: &Screen) -> bool {
+    matches!(
+        screen,
+        Screen::Stock(_) | Screen::Lots(_) | Screen::Materials(_)
+    )
 }
 
 /// Which company the stock list is narrowed to. A missing query key
