@@ -12,7 +12,7 @@ confirmations verbatim.
 
 ## Architecture
 
-- **No production users yet (until 2027-01-01).** Never build data imports, backfills, conversion of existing rows, or compatibility tables, columns or code paths; replace or drop them in a new migration. Development and walkthrough databases are disposable. After 2027-01-01 this rule no longer applies: ask the owner whether to extend it before relying on it.
+- **Bilibi has production data (the trial site is production).** Every upgrade must keep the data an installed site holds, so a schema change ships a migration that converts existing rows and never drops or resets real data. Code still makes clean breaks, with no old APIs, columns or code paths kept alive for compatibility unless a real outside user depends on them. Development and walkthrough databases stay disposable.
 - Make each module deep: one small facade over its own records (`Inventory` in
   `inventory/src/lib.rs`), with schema, SQL, validation and helpers private,
   not a `pub` row type, query function or helper for a caller to reach. A
