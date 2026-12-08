@@ -97,6 +97,26 @@ fn hold_override(row: &Row) -> Result<HoldOverride> {
     })
 }
 
+/// The company that owns `id` in this tenant, or `None` when the order is not
+/// here. Company 0 is never returned. A desk is not required.
+pub(crate) async fn company_of(
+    client: &(impl GenericClient + Sync),
+    scope: &Scope,
+    id: i64,
+) -> Result<Option<i64>> {
+    if id < 1 {
+        return Ok(None);
+    }
+    Ok(client
+        .query_opt(
+            "SELECT company_id FROM factory_production_orders \
+             WHERE tenant_id=$1 AND id=$2 AND company_id > 0",
+            &[&scope.tenant(), &id],
+        )
+        .await?
+        .map(|row| row.get(0)))
+}
+
 pub(crate) async fn get_order(
     client: &(impl GenericClient + Sync),
     scope: &Scope,

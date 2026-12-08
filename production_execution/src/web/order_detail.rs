@@ -55,6 +55,8 @@ pub(super) struct OrderDetail {
     pub(super) execution_draft: ExecutionDraft,
     pub(super) error: Option<String>,
     pub(super) success: Option<String>,
+    /// Company that owns the order, once it is reachable. A desk is not required.
+    company: Option<i64>,
 }
 
 impl OrderDetail {
@@ -136,6 +138,7 @@ impl OrderDetail {
             execution_draft: ExecutionDraft::default(),
             error: None,
             success: None,
+            company: None,
         })
     }
 
@@ -168,13 +171,24 @@ impl OrderDetail {
             self.execution_draft.open = false;
             self.execution_draft.clear_errors();
         }
-        let Ok(company) = s::company(scope) else {
+        self.company = None;
+        let companies = s::companies(db, scope, caps::FLOOR_VIEW).await?;
+        let found = {
+            let client = db.get().await?;
+            crate::orders::company_of(&**client, scope, self.order_id)
+                .await
+                .map_err(|error| match error {
+                    crate::Error::Access(error) => error,
+                    _ => Error::Internal,
+                })?
+        };
+        let Some(company) = found.filter(|id| companies.contains(id)) else {
             self.pending_transition = None;
             self.execution_draft.open = false;
             self.execution_draft.clear_errors();
-            self.error = Some("Company not found".into());
-            return Ok(());
+            return Err(Error::NotFound);
         };
+        self.company = Some(company);
         let (locale_resolved, held, is_operator, is_owner) = {
             let c = db.get().await?;
             let locale = self.pages.locales.resolve(&**c, scope, None).await?.locale;
@@ -512,7 +526,7 @@ impl OrderDetail {
         success_message: &str,
     ) -> Result<()> {
         self.pending_transition = None;
-        let Ok(company) = s::company(scope) else {
+        let Some(company) = self.company else {
             self.error = Some("Company not found".into());
             return Ok(());
         };
@@ -552,7 +566,7 @@ impl OrderDetail {
         scope: &Scope,
         credential: &str,
     ) -> Result<()> {
-        let Ok(company) = s::company(scope) else {
+        let Some(company) = self.company else {
             self.error = Some("Company not found".into());
             return Ok(());
         };
