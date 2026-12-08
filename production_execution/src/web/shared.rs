@@ -16,6 +16,26 @@ pub(super) fn company(scope: &Scope) -> Result<i64> {
         .map(|id| id.get())
         .ok_or(Error::NotFound)
 }
+
+/// Operating companies where the role holds `cap`. A desk is not required.
+pub(super) async fn companies(db: &Db, scope: &Scope, cap: &str) -> Result<Vec<i64>> {
+    let client = db.get().await?;
+    let named = bilibi_company::work_companies(&**client, scope, &[cap]).await?;
+    Ok(named
+        .into_iter()
+        .map(|company| company.id.get())
+        .filter(|id| *id > 0)
+        .collect())
+}
+
+/// The desk when it is reachable, otherwise the only reachable company.
+pub(super) fn one_company(scope: &Scope, companies: &[i64]) -> Option<i64> {
+    scope
+        .current_company()
+        .map(|id| id.get())
+        .filter(|id| companies.contains(id))
+        .or_else(|| (companies.len() == 1).then(|| companies[0]))
+}
 pub(super) async fn can(db: &Db, scope: &Scope, cap: &str) -> Result<bool> {
     let c = db.get().await?;
     Ok(bilibi_authz::decide(&**c, scope, cap).await?.allowed)

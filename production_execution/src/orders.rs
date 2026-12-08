@@ -149,10 +149,17 @@ pub(crate) async fn list_orders(
 pub(crate) async fn list_orders_filtered(
     client: &(impl GenericClient + Sync),
     scope: &Scope,
-    company: i64,
+    companies: &[i64],
     filter: &OrderListFilter,
     limit: i64,
 ) -> Result<OrderPage> {
+    if companies.is_empty() {
+        return Ok(OrderPage {
+            orders: Vec::new(),
+            total: 0,
+        });
+    }
+    let companies = companies.to_vec();
     let status = filter.status.map(OrderStatus::name);
     let kind = filter.kind.map(OrderKind::name);
     let search = filter
@@ -172,17 +179,17 @@ pub(crate) async fn list_orders_filtered(
     let total: i64 = client
         .query_one(
             "SELECT count(*) FROM factory_production_orders
-             WHERE tenant_id=$1 AND company_id=$2
+             WHERE tenant_id=$1 AND company_id = ANY($2)
                AND ($3::text IS NULL OR status=$3)
                AND ($4::text IS NULL OR kind=$4)
                AND ($5::text IS NULL OR code ILIKE $5 ESCAPE '\\' OR COALESCE(demand_ref,'') ILIKE $5 ESCAPE '\\')",
-            &[&scope.tenant(), &company, &status, &kind, &search],
+            &[&scope.tenant(), &companies, &status, &kind, &search],
         )
         .await?
         .get(0);
     let sql = format!(
         "SELECT {ORDER_COLUMNS} FROM factory_production_orders
-         WHERE tenant_id=$1 AND company_id=$2
+         WHERE tenant_id=$1 AND company_id = ANY($2)
            AND ($3::text IS NULL OR status=$3)
            AND ($4::text IS NULL OR kind=$4)
            AND ($5::text IS NULL OR code ILIKE $5 ESCAPE '\\' OR COALESCE(demand_ref,'') ILIKE $5 ESCAPE '\\')
@@ -193,7 +200,7 @@ pub(crate) async fn list_orders_filtered(
             &sql,
             &[
                 &scope.tenant(),
-                &company,
+                &companies,
                 &status,
                 &kind,
                 &search,
