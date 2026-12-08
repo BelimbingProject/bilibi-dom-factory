@@ -240,6 +240,7 @@ impl Closings {
                     label: "Closing stock value".into(),
                     value: closing_totals_text,
                     kind: StatKind::Number,
+                    href: String::new(),
                 },
             ],
             ..StatStrip::default()
@@ -680,6 +681,7 @@ impl Closings {
                         ),
                         value: format_money(&a.adjustment_extended_cost, &a.currency_code),
                         kind: StatKind::Number,
+                        href: String::new(),
                     })
                     .collect(),
                 ..StatStrip::default()
