@@ -109,7 +109,7 @@ pub(crate) async fn list_in(
     let sql = format!(
         "SELECT {COLUMNS} FROM factory_inventory_material_types WHERE tenant_id=$1 AND company_id = ANY($2) AND company_id > 0 ORDER BY code, company_id LIMIT $3"
     );
-    Ok(client
+    client
         .query(&sql, &[&scope.tenant(), &companies, &limit])
         .await?
         .iter()
@@ -120,7 +120,7 @@ pub(crate) async fn list_in(
             }
             Ok(kind)
         })
-        .collect::<Result<Vec<_>, Error>>()?)
+        .collect::<Result<Vec<_>, Error>>()
 }
 
 pub(crate) async fn get(
