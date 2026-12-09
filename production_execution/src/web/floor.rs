@@ -152,7 +152,8 @@ impl Floor {
         let companies = s::companies(db, scope, caps::FLOOR_VIEW).await?;
         let Some(company) = s::one_company(scope, &companies) else {
             if !companies.is_empty() {
-                self.error = Some("TODO(copy)".into());
+                // TODO(copy): several reachable companies and no desk.
+                self.error = Some("Choose a company first.".into());
             }
             return Ok(());
         };
@@ -207,7 +208,8 @@ impl Floor {
             self.run = None;
             self.clear_run();
             if !companies.is_empty() {
-                self.error = Some("TODO(copy)".into());
+                // TODO(copy): several reachable companies and no desk.
+                self.error = Some("Choose a company first.".into());
             }
             return Ok(());
         };
@@ -503,7 +505,8 @@ impl Floor {
             self.error = Some(if companies.is_empty() {
                 "Company not found".into()
             } else {
-                "TODO(copy)".into()
+                // TODO(copy): several reachable companies and no desk.
+                "Choose a company first.".into()
             });
             return Ok(());
         };

@@ -386,7 +386,8 @@ impl OrdersList {
         }
         let companies = s::companies(db, scope, caps::MANAGE).await?;
         let Some(company) = s::one_company(scope, &companies) else {
-            self.error = Some("TODO(copy)".into());
+            // TODO(copy): several reachable companies and no single company to file the order under.
+            self.error = Some("Choose a company first.".into());
             return Ok(());
         };
         match kind {
