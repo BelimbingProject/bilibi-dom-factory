@@ -475,9 +475,7 @@ impl Screen {
             "material_types" => {
                 Self::MaterialTypes(material_types::MaterialTypes::open(db, ctx).await?)
             }
-            "materials" => {
-                Self::Materials(materials::Materials::open(db, ctx, query).await?)
-            }
+            "materials" => Self::Materials(materials::Materials::open(db, ctx, query).await?),
             "conversions" => Self::Conversions(conversions::Conversions::open(db, ctx).await?),
             "item_settings" => {
                 Self::ItemSettings(item_settings::ItemSettings::open(db, ctx).await?)

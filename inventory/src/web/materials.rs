@@ -540,7 +540,8 @@ impl Materials {
             .iter()
             .map(|material| {
                 let kind_row = self.types.iter().find(|kind| {
-                    kind.company_id == material.company_id && Some(kind.id) == material.material_type_id
+                    kind.company_id == material.company_id
+                        && Some(kind.id) == material.material_type_id
                 });
                 let kind = kind_row.map_or("—", |kind| kind.name.as_str());
                 let role = material

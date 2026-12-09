@@ -538,7 +538,10 @@ pub(super) fn page_sizes() -> &'static [u64] {
     &PAGE_SIZES
 }
 
-pub(super) async fn allowed_companies(db: &Db, scope: &bilibi_tenancy::Scope) -> Result<Vec<(i64, String)>> {
+pub(super) async fn allowed_companies(
+    db: &Db,
+    scope: &bilibi_tenancy::Scope,
+) -> Result<Vec<(i64, String)>> {
     let client = db.get().await?;
     let rows = client
         .query(
