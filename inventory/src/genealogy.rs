@@ -239,6 +239,7 @@ pub(crate) async fn draws(
 /// posting changes it; the identity row does not store a status.
 #[derive(Clone, Debug)]
 pub struct ListedIdentity {
+    pub company_id: i64,
     pub identity: Identity,
     pub sku: String,
     pub on_hand: String,
@@ -280,6 +281,56 @@ pub(crate) async fn list_identities(
     rows.iter()
         .map(|row| {
             Ok(ListedIdentity {
+                company_id: company,
+                identity: Identity {
+                    id: row.get("id"),
+                    item_id: row.get("item_id"),
+                    kind: if row.get::<_, &str>("kind") == "lot" {
+                        IdentityKind::Lot
+                    } else {
+                        IdentityKind::Unit
+                    },
+                    code: row.get("code"),
+                    source_transaction_id: row.get("source_transaction_id"),
+                    dimensions: serde_json::from_value(row.get("dimensions"))
+                        .map_err(|_| bilibi_database::Error::Invalid)?,
+                },
+                sku: row.get("sku"),
+                on_hand: row.get("on_hand"),
+                unit_code: row.get("unit_code"),
+                status: row.get("status"),
+            })
+        })
+        .collect()
+}
+
+/// Lots and units in every positive `companies` id. An empty slice reads
+/// nothing. Company 0 is never queried. A desk is not required.
+pub(crate) async fn list_identities_in(
+    client: &(impl GenericClient + Sync),
+    scope: &Scope,
+    companies: &[i64],
+    item: Option<i64>,
+    kind: Option<&str>,
+    status: Option<&str>,
+    limit: Option<i64>,
+) -> Result<Vec<ListedIdentity>, Error> {
+    access::require_listed_companies(client, scope, companies).await?;
+    if companies.is_empty() {
+        return Ok(Vec::new());
+    }
+    let kind = filter(kind, &["lot", "unit"], "kind")?;
+    let status = filter(status, &["available", "depleted"], "status")?;
+    let limit = crate::limit(limit)?;
+    let rows = client.query("SELECT id, company_id, item_id, kind, code, source_transaction_id, dimensions, sku, on_hand, unit_code, status FROM (SELECT i.id, i.company_id, m.item_id, i.kind, i.code, i.source_transaction_id, i.dimensions, it.sku, COALESCE(sum(e.native_quantity) FILTER (WHERE e.role='stock'), 0)::text AS on_hand, u.code AS unit_code, CASE WHEN COALESCE(sum(e.native_quantity) FILTER (WHERE e.role='stock'), 0) > 0 THEN 'available' ELSE 'depleted' END AS status FROM factory_inventory_identities i JOIN factory_inventory_materials m ON m.company_id=i.company_id AND m.id=i.material_id JOIN commerce_inventory_items it ON it.company_id=m.company_id AND it.id=m.item_id JOIN factory_inventory_units u ON u.company_id=m.company_id AND u.id=m.native_unit_id LEFT JOIN factory_inventory_transaction_entries e ON e.tenant_id=i.tenant_id AND e.company_id=i.company_id AND e.identity_id=i.id WHERE i.tenant_id=$1 AND i.company_id = ANY($2) AND i.company_id > 0 AND ($3::bigint IS NULL OR m.item_id=$3) AND ($4::text IS NULL OR i.kind=$4) GROUP BY i.id, i.company_id, m.item_id, i.kind, i.code, i.source_transaction_id, i.dimensions, it.sku, u.code) listed WHERE ($5::text IS NULL OR status=$5) ORDER BY code, id LIMIT $6", &[&scope.tenant(), &companies, &item, &kind, &status, &limit]).await?;
+    rows.iter()
+        .map(|row| {
+            let company: i64 = row.get("company_id");
+            if company < 1 {
+                return Err(Error::CompanyNotFound);
+            }
+            Ok(ListedIdentity {
+                company_id: company,
                 identity: Identity {
                     id: row.get("id"),
                     item_id: row.get("item_id"),

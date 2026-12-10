@@ -56,6 +56,24 @@ pub(crate) async fn holds_without_desk(
     Ok(effective.allowed.contains(capability))
 }
 
+/// Every id is a positive company the role may view without a current desk.
+/// Company 0 is refused and never queried.
+pub(crate) async fn require_listed_companies(
+    client: &(impl GenericClient + Sync),
+    scope: &Scope,
+    companies: &[i64],
+) -> Result<(), Error> {
+    if companies.iter().any(|company| *company < 1) {
+        return Err(Error::CompanyNotFound);
+    }
+    for company in companies {
+        if !holds_without_desk(client, scope, *company, CONFIGURATION_VIEW).await? {
+            return Err(Error::CompanyNotFound);
+        }
+    }
+    Ok(())
+}
+
 pub(crate) async fn readable(
     client: &(impl GenericClient + Sync),
     scope: &Scope,

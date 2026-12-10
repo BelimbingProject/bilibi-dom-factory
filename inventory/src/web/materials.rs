@@ -2,7 +2,7 @@
 //! native unit, a material type and typed values, and edit or retire it.
 use super::*;
 use crate::{InventoryRole, ItemSettings, Map, Material, MaterialType, Unit};
-use bilibi_ui::{choices, BuiltinColumn, Cell, Field, InputKind};
+use bilibi_ui::{choices, BuiltinColumn, Cell, Field, FilterToolbar, InputKind, ToolbarControl};
 use serde_json::json;
 
 #[derive(Clone)]
@@ -45,6 +45,10 @@ pub(super) struct Materials {
     units: Vec<Unit>,
     types: Vec<MaterialType>,
     settings: ItemSettings,
+    companies: Vec<(i64, String)>,
+    /// `None` when the request did not name `company`. `Some("")` lists every
+    /// allowed company.
+    company_query: Option<String>,
     columns: ListColumns,
 }
 
@@ -57,7 +61,11 @@ fn properties(json: &str) -> std::result::Result<Map<String, Value>, crate::Erro
 }
 
 impl Materials {
-    pub(super) async fn open(db: &bilibi_database::Db, ctx: &Ctx<'_>) -> Result<Self> {
+    pub(super) async fn open(
+        db: &bilibi_database::Db,
+        ctx: &Ctx<'_>,
+        query: &std::collections::HashMap<String, String>,
+    ) -> Result<Self> {
         let mut page = Self {
             notice: Notice::default(),
             edit: Edit::Closed,
@@ -67,9 +75,12 @@ impl Materials {
             units: Vec::new(),
             types: Vec::new(),
             settings: ItemSettings::default(),
+            companies: Vec::new(),
+            company_query: query.get("company").cloned(),
             columns: ListColumns::mount(
                 "materials",
                 vec![
+                    BuiltinColumn::new("company", "Company"),
                     BuiltinColumn::new("sku", "SKU"),
                     BuiltinColumn::new("native_unit", "Native unit"),
                     BuiltinColumn::new("type", "Type"),
@@ -84,42 +95,82 @@ impl Materials {
         Ok(page)
     }
 
+    pub(super) fn query(&self) -> std::collections::HashMap<String, String> {
+        let mut query = std::collections::HashMap::new();
+        if let Some(company) = &self.company_query {
+            query.insert("company".into(), company.clone());
+        }
+        query
+    }
+
+    pub(super) async fn apply_params(
+        &mut self,
+        db: &bilibi_database::Db,
+        ctx: &Ctx<'_>,
+        query: &std::collections::HashMap<String, String>,
+    ) -> Result<()> {
+        self.company_query = query.get("company").cloned();
+        self.notice.error = None;
+        self.load(db, ctx).await
+    }
+
     pub(super) async fn load(&mut self, db: &bilibi_database::Db, ctx: &Ctx<'_>) -> Result<()> {
         self.materials.clear();
         self.units.clear();
         self.types.clear();
         self.settings = ItemSettings::default();
-        if ctx.can_view(db).await? {
+        self.companies = super::stock::allowed_companies(db, ctx.scope).await?;
+        let allowed: Vec<i64> = self.companies.iter().map(|(id, _)| *id).collect();
+        let selected = super::pick_company(
+            self.company_query.is_some(),
+            self.company_query.as_deref().unwrap_or(""),
+            ctx.desk,
+            &allowed,
+        );
+        self.company_query = Some(selected.map(|id| id.to_string()).unwrap_or_default());
+        let listed = match selected {
+            Some(id) => vec![id],
+            None => allowed,
+        };
+        if listed.is_empty() {
+            if !ctx.can_view(db).await? {
+                self.notice
+                    .say("You do not have permission to view materials.");
+            }
+        } else {
             let inventory = ctx.inventory();
             let loaded = async {
                 Ok::<_, crate::Error>((
                     inventory
-                        .list_materials(db, ctx.scope, ctx.company(), ROWS)
+                        .list_materials_in(db, ctx.scope, &listed, ROWS)
                         .await?,
                     inventory
-                        .list_units(db, ctx.scope, ctx.company(), ROWS)
-                        .await?,
-                    inventory
-                        .list_material_types(db, ctx.scope, ctx.company(), ROWS)
-                        .await?,
-                    inventory
-                        .item_settings(db, ctx.scope, ctx.company())
+                        .list_material_types_in(db, ctx.scope, &listed, ROWS)
                         .await?,
                 ))
             }
             .await;
-            if let Some((materials, units, types, settings)) = self.notice.take(loaded)? {
+            if let Some((materials, types)) = self.notice.take(loaded)? {
                 self.materials = materials;
-                self.units = units;
                 self.types = types;
-                self.settings = settings;
             }
-        } else {
-            self.notice
-                .say("You do not have permission to view materials.");
+            if let Some(company) = selected.or(ctx.desk).filter(|id| *id > 0) {
+                let catalog = async {
+                    Ok::<_, crate::Error>((
+                        inventory.list_units(db, ctx.scope, company, ROWS).await?,
+                        inventory.item_settings(db, ctx.scope, company).await?,
+                    ))
+                }
+                .await;
+                if let Some((units, settings)) = self.notice.take(catalog)? {
+                    self.units = units;
+                    self.settings = settings;
+                }
+            }
         }
-        self.columns
-            .load(&self.materials, |material| material.item_id.to_string());
+        self.columns.load(&self.materials, |material| {
+            format!("{}-{}", material.company_id, material.item_id)
+        });
         Ok(())
     }
 
@@ -132,6 +183,19 @@ impl Materials {
     ) -> Result<()> {
         match event(value)? {
             "grid" => grid(&mut self.columns, value)?,
+            "filters" => {
+                let posted = params::form_values_checked(
+                    value,
+                    bilibi_ui::list_state::FILTERS_FORM,
+                    params::FIELD_LIMIT,
+                )
+                .map_err(Error::refused)?;
+                if let Some(company) = posted.get("company") {
+                    self.company_query = Some(company.clone());
+                }
+                self.notice.error = None;
+                self.load(db, ctx).await?;
+            }
             "clear-flash" => self.notice.flash = None,
             "cancel" => {
                 self.edit = Edit::Closed;
@@ -475,16 +539,23 @@ impl Materials {
             .materials
             .iter()
             .map(|material| {
-                let kind_row = self
-                    .types
-                    .iter()
-                    .find(|kind| Some(kind.id) == material.material_type_id);
+                let kind_row = self.types.iter().find(|kind| {
+                    kind.company_id == material.company_id
+                        && Some(kind.id) == material.material_type_id
+                });
                 let kind = kind_row.map_or("—", |kind| kind.name.as_str());
                 let role = material
                     .inventory_role
                     .or_else(|| kind_row.and_then(|kind| kind.inventory_role))
                     .map_or("—", InventoryRole::label);
-                let mut row = FlexRow::new(material.item_id.to_string())
+                let company = self
+                    .companies
+                    .iter()
+                    .find(|(id, _)| *id == material.company_id)
+                    .map(|(_, name)| name.as_str())
+                    .unwrap_or("");
+                let mut row = FlexRow::new(format!("{}-{}", material.company_id, material.item_id))
+                    .cell("company", Cell::text(company))
                     .cell("sku", Cell::text(&material.sku))
                     .cell("native_unit", Cell::text(&material.native_unit.code))
                     .cell("type", Cell::text(kind))
@@ -502,12 +573,34 @@ impl Materials {
                         }),
                     );
                 row.dom_id = Some(format!("material-{}", material.item_id));
-                if manage && !material.retired {
+                if manage && !material.retired && Some(material.company_id) == ctx.desk {
                     row.actions = row_actions("material", material.item_id)?;
                 }
                 Ok(row)
             })
             .collect::<Result<Vec<_>>>()?;
+        body.push(&render(FilterToolbar {
+            class: "mt-4",
+            ..FilterToolbar::new(
+                "materials-filters",
+                vec![ToolbarControl::select(
+                    "materials-company",
+                    "company",
+                    "Company",
+                    self.company_query.as_deref().unwrap_or(""),
+                    {
+                        let mut choices = vec![bilibi_ui::Choice::new("All", "")];
+                        choices.extend(
+                            self.companies
+                                .iter()
+                                .filter(|(id, _)| *id > 0)
+                                .map(|(id, name)| bilibi_ui::Choice::new(name, id.to_string())),
+                        );
+                        choices
+                    },
+                )],
+            )
+        })?);
         body.push(&list(
             "materials",
             "materials-table",

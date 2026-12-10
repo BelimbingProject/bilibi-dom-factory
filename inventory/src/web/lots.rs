@@ -40,6 +40,10 @@ pub(super) struct Lots {
     pub(super) list: ListState,
     pub(super) columns: ListColumns,
     pub(super) rows: Vec<ListedIdentity>,
+    pub(super) companies: Vec<(i64, String)>,
+    /// `None` when the request did not name `company`. `Some("")` lists every
+    /// allowed company.
+    pub(super) company_query: Option<String>,
     pub(super) total: u64,
     pub(super) notice: Notice,
 }
@@ -57,6 +61,7 @@ impl Lots {
             columns: ListColumns::mount(
                 "lots",
                 vec![
+                    BuiltinColumn::new("company", "Company"),
                     BuiltinColumn::new("code", "Code"),
                     BuiltinColumn::new("kind", "Kind"),
                     BuiltinColumn::new("material", "Material"),
@@ -66,6 +71,8 @@ impl Lots {
             )
             .map_err(|_| Error::Internal)?,
             rows: Vec::new(),
+            companies: Vec::new(),
+            company_query: query.get("company").cloned(),
             total: 0,
             notice: Notice::default(),
         };
@@ -74,7 +81,11 @@ impl Lots {
     }
 
     pub(super) fn query(&self) -> HashMap<String, String> {
-        self.list.to_params()
+        let mut query = self.list.to_params();
+        if let Some(company) = &self.company_query {
+            query.insert("company".into(), company.clone());
+        }
+        query
     }
 
     fn filter<'a>(&'a self, key: &str) -> Option<&'a str> {
@@ -86,12 +97,25 @@ impl Lots {
     }
 
     pub(super) async fn load(&mut self, db: &Db, ctx: &Ctx<'_>) -> Result<()> {
+        self.companies = super::stock::allowed_companies(db, ctx.scope).await?;
+        let allowed: Vec<i64> = self.companies.iter().map(|(id, _)| *id).collect();
+        let selected = super::pick_company(
+            self.company_query.is_some(),
+            self.company_query.as_deref().unwrap_or(""),
+            ctx.desk,
+            &allowed,
+        );
+        self.company_query = Some(selected.map(|id| id.to_string()).unwrap_or_default());
+        let listed = match selected {
+            Some(id) => vec![id],
+            None => allowed,
+        };
         let Some(mut rows) = self.notice.take(
             ctx.inventory()
-                .list_identities(
+                .list_identities_in(
                     db,
                     ctx.scope,
-                    ctx.company(),
+                    &listed,
                     None,
                     self.filter("kind"),
                     self.filter("status"),
@@ -129,6 +153,7 @@ impl Lots {
         ctx: &Ctx<'_>,
         query: &HashMap<String, String>,
     ) -> Result<()> {
+        self.company_query = query.get("company").cloned();
         self.list = ListState::parse(query, SPEC.clone()).map_err(|_| Error::Internal)?;
         self.notice.error = None;
         self.load(db, ctx).await
@@ -151,11 +176,15 @@ impl Lots {
                     params::FIELD_LIMIT,
                 )
                 .map_err(Error::refused)?;
+                if let Some(value) = posted.get("company") {
+                    self.company_query = Some(value.clone());
+                }
                 self.list.apply_filters(&posted);
                 self.notice.error = None;
                 self.load(db, ctx).await?;
             }
             "clear_filters" => {
+                self.company_query = Some(String::new());
                 self.list.apply_filters(&HashMap::from([
                     ("search".into(), String::new()),
                     ("kind".into(), String::new()),

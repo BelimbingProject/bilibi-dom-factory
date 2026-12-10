@@ -208,21 +208,7 @@ pub(crate) async fn list_in(
     kind: Option<&str>,
     limit: Option<i64>,
 ) -> Result<Vec<MaterialTransaction>, Error> {
-    if companies.iter().any(|company| *company < 1) {
-        return Err(Error::CompanyNotFound);
-    }
-    for company in companies {
-        if !access::holds_without_desk(
-            client,
-            scope,
-            *company,
-            crate::contributions::CONFIGURATION_VIEW,
-        )
-        .await?
-        {
-            return Err(Error::CompanyNotFound);
-        }
-    }
+    access::require_listed_companies(client, scope, companies).await?;
     if companies.is_empty() {
         return Ok(Vec::new());
     }
