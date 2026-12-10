@@ -166,11 +166,18 @@ impl OrdersList {
         if !self.can_manage {
             self.clear_create_state();
         }
-        let Ok(company) = s::company(scope) else {
+        let companies = s::companies(db, scope, caps::FLOOR_VIEW).await?;
+        if companies.is_empty() {
             self.clear_create_state();
-            self.error = Some("Company not found".into());
             return Ok(());
-        };
+        }
+        let posted = self
+            .list
+            .filters
+            .get("company")
+            .and_then(|value| value.parse::<i64>().ok())
+            .filter(|id| companies.contains(id));
+        let listed: Vec<i64> = posted.map(|id| vec![id]).unwrap_or(companies);
         let status = OrderStatus::parse(
             self.list
                 .filters
@@ -201,7 +208,7 @@ impl OrdersList {
         match os::refusal(
             self.pages
                 .execution
-                .list_orders_filtered(db, scope, company, &filter)
+                .list_orders_filtered(db, scope, &listed, &filter)
                 .await,
         )? {
             Ok(page) => {
@@ -222,7 +229,9 @@ impl OrdersList {
             }
         }
         if self.draft.open && self.can_manage {
-            self.load_create_choices(db, scope, company).await?;
+            if let Some(company) = s::one_company(scope, &listed) {
+                self.load_create_choices(db, scope, company).await?;
+            }
         }
         Ok(())
     }
@@ -375,8 +384,10 @@ impl OrdersList {
             self.error = Some("You do not have permission to create production orders.".into());
             return Ok(());
         }
-        let Ok(company) = s::company(scope) else {
-            self.error = Some("Company not found".into());
+        let companies = s::companies(db, scope, caps::MANAGE).await?;
+        let Some(company) = s::one_company(scope, &companies) else {
+            // TODO(copy): several reachable companies and no single company to file the order under.
+            self.error = Some("Choose a company first.".into());
             return Ok(());
         };
         match kind {

@@ -224,7 +224,7 @@ impl ReadHandler for Read {
                             .list_orders_filtered_on(
                                 connection,
                                 scope,
-                                company,
+                                &[company],
                                 &OrderListFilter {
                                     status,
                                     kind,

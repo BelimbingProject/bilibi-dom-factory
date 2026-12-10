@@ -298,11 +298,11 @@ impl ProductionExecution {
         &self,
         db: &bilibi_database::Db,
         scope: &Scope,
-        company: i64,
+        companies: &[i64],
         filter: &OrderListFilter,
     ) -> Result<OrderPage> {
         let client = db.get().await.map_err(bilibi_database::Error::from)?;
-        self.list_orders_filtered_on(client, scope, company, filter)
+        self.list_orders_filtered_on(client, scope, companies, filter)
             .await
     }
 
@@ -310,16 +310,37 @@ impl ProductionExecution {
         &self,
         client: &tokio_postgres::Client,
         scope: &Scope,
-        company: i64,
+        companies: &[i64],
         filter: &OrderListFilter,
     ) -> Result<OrderPage> {
-        bilibi_company::authorize_work_target(client, scope, company, contributions::FLOOR_VIEW)
+        if companies.is_empty() {
+            return Ok(crate::OrderPage {
+                orders: Vec::new(),
+                total: 0,
+            });
+        }
+        let reached =
+            bilibi_company::work_companies(client, scope, &[contributions::FLOOR_VIEW]).await?;
+        let held: std::collections::BTreeSet<i64> =
+            reached.iter().map(|company| company.id.get()).collect();
+        if let Some(missing) = companies
+            .iter()
+            .copied()
+            .find(|company| !held.contains(company))
+        {
+            bilibi_company::authorize_work_target(
+                client,
+                scope,
+                missing,
+                contributions::FLOOR_VIEW,
+            )
             .await?;
+        }
         let limit = filter
             .limit
             .unwrap_or(DEFAULT_ORDER_LIMIT)
             .clamp(1, MAXIMUM_LIMIT);
-        orders::list_orders_filtered(client, scope, company, filter, limit).await
+        orders::list_orders_filtered(client, scope, companies, filter, limit).await
     }
 
     /// Reads a production order and its frozen work traveller snapshot

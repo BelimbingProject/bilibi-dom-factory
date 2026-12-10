@@ -149,8 +149,12 @@ impl Floor {
         self.labour.reset_drafts();
         self.runs.clear();
         self.clear_run();
-        let Ok(company) = s::company(scope) else {
-            self.error = Some("Company not found".into());
+        let companies = s::companies(db, scope, caps::FLOOR_VIEW).await?;
+        let Some(company) = s::one_company(scope, &companies) else {
+            if !companies.is_empty() {
+                // TODO(copy): several reachable companies and no desk.
+                self.error = Some("Choose a company first.".into());
+            }
             return Ok(());
         };
         if let Some(order) = bilibi_ui::params::positive_id(q.get("order").map(String::as_str)) {
@@ -196,13 +200,17 @@ impl Floor {
                 self.allowed.insert(cap);
             }
         }
-        let Ok(company) = s::company(scope) else {
+        let companies = s::companies(db, scope, caps::FLOOR_VIEW).await?;
+        let Some(company) = s::one_company(scope, &companies) else {
             self.orders.clear();
             self.runs.clear();
             self.order = None;
             self.run = None;
             self.clear_run();
-            self.error = Some("Company not found".into());
+            if !companies.is_empty() {
+                // TODO(copy): several reachable companies and no desk.
+                self.error = Some("Choose a company first.".into());
+            }
             return Ok(());
         };
         let c = db.get().await?;
@@ -492,8 +500,14 @@ impl Floor {
         kind: &str,
         p: &Value,
     ) -> Result<()> {
-        let Ok(company) = s::company(scope) else {
-            self.error = Some("Company not found".into());
+        let companies = s::companies(db, scope, caps::FLOOR_VIEW).await?;
+        let Some(company) = s::one_company(scope, &companies) else {
+            self.error = Some(if companies.is_empty() {
+                "Company not found".into()
+            } else {
+                // TODO(copy): several reachable companies and no desk.
+                "Choose a company first.".into()
+            });
             return Ok(());
         };
         let Some(run) = self.run.as_ref().map(|r| r.id) else {
