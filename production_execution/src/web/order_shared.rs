@@ -148,6 +148,8 @@ pub(super) async fn load_product_names_for(
             search: "",
             status: "",
             category: "",
+            sort: "",
+            desc: false,
             limit: PAGE,
             offset,
         };
