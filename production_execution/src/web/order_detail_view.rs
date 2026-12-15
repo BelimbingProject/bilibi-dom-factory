@@ -376,10 +376,10 @@ impl OrderDetail {
         table.suggestions = self.routing_columns.flex_suggestions();
         table.framed = false;
         table.event = "routing_grid";
-        table.caption = "Frozen routing steps";
+        table.caption = "Saved routing steps";
         s::render(Card {
             id: "order-routing",
-            title: &format!("Frozen routing (v{})", selected.routing.version),
+            title: &format!("Saved routing (v{})", selected.routing.version),
             inner_class: "p-0",
             body: s::render(table)?,
             ..Card::default()
@@ -436,11 +436,11 @@ impl OrderDetail {
         table.suggestions = self.formula_columns.flex_suggestions();
         table.framed = false;
         table.event = "formula_grid";
-        table.caption = "Frozen formula lines";
+        table.caption = "Saved formula lines";
 
         let mut parts = vec![s::render(Card {
             id: "order-formula",
-            title: &format!("Frozen formula (v{})", selected.formula.version),
+            title: &format!("Saved formula (v{})", selected.formula.version),
             inner_class: "p-0",
             body: s::render(table)?,
             ..Card::default()
@@ -554,7 +554,7 @@ impl OrderDetail {
                 PendingTransition::Release => ConfirmDialog {
                     id: "order-release-confirm",
                     consequence: "Release this production order?",
-                    detail: "Releasing marks this order ready for the shop floor with its frozen formula and routing revisions.",
+                    detail: "Releasing marks this order ready for the shop floor with its saved formula and routing revisions.",
                     confirm: "Release",
                     working: "Releasing…",
                     confirm_event: "confirm_release",
@@ -572,7 +572,7 @@ impl OrderDetail {
                 PendingTransition::End => ConfirmDialog {
                     id: "order-end-confirm",
                     consequence: "End and close this production order?",
-                    detail: "Closing prevents any further live operation completions on this order. All recorded executions and stock postings remain immutable.",
+                    detail: "Closing prevents any further live operation completions on this order. All recorded executions and stock postings remain saved.",
                     confirm: "End order",
                     working: "Ending…",
                     confirm_event: "confirm_end",

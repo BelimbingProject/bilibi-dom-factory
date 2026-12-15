@@ -157,16 +157,57 @@ pub(super) struct Picker<'a> {
     pub(super) empty: Html,
 }
 
-// Presentation only: keep arbitrary precision quantities as text.
-pub(super) fn quantity(value: &str) -> &str {
-    if value.contains('.') {
-        let value = value.trim_end_matches('0').trim_end_matches('.');
-        if value == "-0" {
+// Editable input formatting: strip trailing zeros without thousands separators.
+pub(super) fn quantity_input(value: &str) -> &str {
+    let trimmed = value.trim();
+    if trimmed.contains('.') {
+        let stripped = trimmed.trim_end_matches('0').trim_end_matches('.');
+        if stripped == "-0" {
             "0"
         } else {
-            value
+            stripped
+        }
+    } else if trimmed == "-0" {
+        "0"
+    } else {
+        trimmed
+    }
+}
+
+// Presentation only: keep arbitrary precision quantities as text with thousands grouping.
+pub(super) fn quantity(value: &str) -> String {
+    let normalized = quantity_input(value);
+    if normalized.is_empty() {
+        return String::new();
+    }
+    let (sign, rest) = if let Some(s) = normalized.strip_prefix('-') {
+        ("-", s)
+    } else if let Some(s) = normalized.strip_prefix('+') {
+        ("+", s)
+    } else {
+        ("", normalized)
+    };
+    let (int_part, frac_part) = match rest.split_once('.') {
+        Some((i, f)) => (i, Some(f)),
+        None => (rest, None),
+    };
+    let mut out = String::with_capacity(
+        sign.len() + int_part.len() + int_part.len() / 3 + frac_part.map_or(0, |f| f.len() + 1),
+    );
+    out.push_str(sign);
+    if int_part.len() > 3 && int_part.bytes().all(|b| b.is_ascii_digit()) {
+        for (idx, ch) in int_part.chars().enumerate() {
+            if idx > 0 && (int_part.len() - idx).is_multiple_of(3) {
+                out.push(',');
+            }
+            out.push(ch);
         }
     } else {
-        value
+        out.push_str(int_part);
     }
+    if let Some(frac) = frac_part {
+        out.push('.');
+        out.push_str(frac);
+    }
+    out
 }

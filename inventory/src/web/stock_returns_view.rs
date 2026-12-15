@@ -183,11 +183,11 @@ fn render_row(
     manage: bool,
 ) -> Result<FlexRow> {
     let id_str = row.id.to_string();
-    let title = format!("Return {} · Line {}", row.return_number, row.line_number);
+    let title = format!("Return #{} · Line {}", row.return_number, row.line_number);
     let return_cell = if compact {
         Cell::text(title)
     } else {
-        let mut sub = format!("Order {}", row.order_number);
+        let mut sub = format!("Order #{}", row.order_number);
         if let Some(reference) = row.reference.as_deref() {
             sub.push_str(&format!(" · {reference}"));
         }
@@ -383,7 +383,7 @@ fn render_resolve_modal(form: &ResolveReturnForm, catalog: &Catalog) -> Result<H
     )?);
 
     let description = format!(
-        "Return {} · Line {} (Order {}) · {} · {} {}. {}",
+        "Return #{} · Line {} (Order #{}) · {} · {} {}. {}",
         form.return_number,
         form.line_number,
         form.order_number,
@@ -442,7 +442,7 @@ fn render_acknowledge_modal(form: &AcknowledgeReturnForm) -> Result<Html> {
             .errors(form.errors.field_errors("reason", "Reason")),
     )?);
     let description = format!(
-        "Dismiss sales return {} · line {} without posting stock.",
+        "Dismiss sales return #{} · line {} without posting stock.",
         form.return_number, form.line_number
     );
     let body = render(Form {

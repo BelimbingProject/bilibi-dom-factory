@@ -195,12 +195,15 @@ impl Closings {
         let badge = if preview.already_current {
             status_badge(
                 BadgeKind::Success,
-                &format!("Closed · Run {}", preview.next_run_number.saturating_sub(1)),
+                &format!(
+                    "Closed · Run #{}",
+                    preview.next_run_number.saturating_sub(1)
+                ),
             )
         } else if preview.needs_recalculation {
             status_badge(
                 BadgeKind::Warning,
-                &format!("Needs recalculation · Run {}", preview.next_run_number),
+                &format!("Needs recalculation · Run #{}", preview.next_run_number),
             )
         } else {
             status_badge(BadgeKind::Neutral, "Open")
@@ -379,7 +382,7 @@ impl Closings {
                         "period",
                         Cell::text(month_label(display, r.period_year, r.period_month)),
                     )
-                    .cell("run", Cell::text(format!("Run {}", r.run_number)))
+                    .cell("run", Cell::text(format!("Run #{}", r.run_number)))
                     .slot("status", status)
                     .cell("lines", Cell::text(r.line_count.to_string()))
                     .cell("adjustments", Cell::text(r.adjustment_count.to_string()))
@@ -407,7 +410,7 @@ impl Closings {
         if self.runs.is_empty() {
             flex.empty = Some(TableEmpty::State(EmptyState::missing(
                 "No closing runs recorded",
-                "Review a completed month above and close the period to record an immutable valuation snapshot.",
+                "Review a completed month above and close the period to record a saved valuation snapshot.",
             )));
         }
 
@@ -443,7 +446,7 @@ impl Closings {
 
         let mut out = render(SectionHeading {
             id: "closing-detail-heading",
-            title: &format!("{label} · Run {}", s.run_number),
+            title: &format!("{label} · Run #{}", s.run_number),
             class: "mt-8",
             title_actions: status,
             actions: action(
@@ -475,7 +478,7 @@ impl Closings {
                 Fact {
                     title: "Run",
                     id: "closing-detail-run",
-                    value: text(&format!("Run {}", s.run_number)),
+                    value: text(&format!("Run #{}", s.run_number)),
                 },
                 Fact {
                     title: "Lineage",
@@ -650,7 +653,7 @@ impl Closings {
         };
         let totals_summary = format_currency_totals(&draft.totals);
         let description = format!(
-            "{label} · Run {} ({} timezone) · {} material(s), {} planned adjustment(s), closing value {totals_summary}. Recording a closing verifies the reviewed preview digest, posts append-only period adjustments, and locks operational postings in this month.",
+            "{label} · Run #{} ({} timezone) · {} material(s), {} planned adjustment(s), closing value {totals_summary}. Recording a closing verifies the reviewed preview digest, posts append-only period adjustments, and locks operational postings in this month.",
             draft.next_run_number,
             draft.timezone,
             draft.line_count,

@@ -111,7 +111,7 @@ impl Floor {
                             .map(|(label, value)| {
                                 StatItem::number(
                                     label,
-                                    format!("{} {}", quantity(value), balance.unit.code),
+                                    format!("{} {}", s::quantity(value), balance.unit.code),
                                 )
                             })
                             .collect(),
@@ -250,7 +250,7 @@ impl Floor {
                                 "{}: {} ({} {})",
                                 if l.output { "Output" } else { "Input" },
                                 l.label,
-                                quantity(&l.quantity),
+                                s::quantity(&l.quantity),
                                 l.unit
                             ),
                             &l.key,
@@ -520,7 +520,7 @@ impl Floor {
                 .cell("material", Cell::text(self.line_label(v)))
                 .cell(
                     "quantity",
-                    Cell::text(format!("{} {unit}", quantity(s::text(v, "quantity")))),
+                    Cell::text(format!("{} {unit}", s::quantity(s::text(v, "quantity")))),
                 )
                 .cell("reason", Cell::text(reason))
                 .cell("when", self.time_cell(v, "occurred_at")?)
@@ -627,18 +627,6 @@ pub(super) fn hidden(
 fn numeric(mut field: Field, mode: &str) -> Field {
     field.attrs.extra.push(("inputmode".into(), mode.into()));
     field.autocomplete("off")
-}
-fn quantity(value: &str) -> &str {
-    if value.contains('.') {
-        let v = value.trim_end_matches('0').trim_end_matches('.');
-        if v == "-0" {
-            "0"
-        } else {
-            v
-        }
-    } else {
-        value
-    }
 }
 pub(super) fn table(
     id: &str,

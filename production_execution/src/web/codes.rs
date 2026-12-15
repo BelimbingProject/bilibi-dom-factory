@@ -223,7 +223,7 @@ impl Codes {
                     .map(|k| {
                         let value = s::text(row, k);
                         let value = if matches!(k, "minimum" | "maximum" | "target") {
-                            s::quantity(value)
+                            s::quantity_input(value)
                         } else {
                             value
                         };
@@ -414,16 +414,22 @@ impl Codes {
                 }
             }
             if self.manage {
-                row.actions = action("Edit", "edit", &id, "")?;
-                row.actions.push(&action(
-                    if v["active"] == true {
-                        "Deactivate"
-                    } else {
-                        "Activate"
-                    },
-                    "toggle_active",
+                let active = v["active"] == true;
+                row.actions = os::icon_action(
+                    &format!("{}-{id}-edit", self.kind.id()),
+                    "edit",
+                    "Edit",
+                    "edit",
+                    "id",
                     &id,
-                    "",
+                )?;
+                row.actions.push(&os::icon_action(
+                    &format!("{}-{id}-toggle", self.kind.id()),
+                    if active { "pause" } else { "play" },
+                    if active { "Deactivate" } else { "Activate" },
+                    "toggle_active",
+                    "id",
+                    &id,
                 )?);
             }
             rows.push(row);

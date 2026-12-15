@@ -295,24 +295,22 @@ impl Types {
             row = s::slot(row, "state", if ty.retired { "Retired" } else { "Active" });
             if self.can_manage && !ty.retired {
                 let id = ty.id.to_string();
-                let mut actions = s::render(Button {
-                    id: &format!("resource-type-{}-edit", ty.id),
-                    button_type: "button",
-                    event: "edit",
-                    name: "id",
-                    value: &id,
-                    body: Html::text("Edit"),
-                    ..Button::default()
-                })?;
-                actions.push(&s::render(Button {
-                    id: &format!("resource-type-{}-retire", ty.id),
-                    button_type: "button",
-                    event: "request_retire",
-                    name: "id",
-                    value: &id,
-                    body: Html::text("Retire"),
-                    ..Button::default()
-                })?);
+                let mut actions = s::icon_action(
+                    &format!("resource-type-{}-edit", ty.id),
+                    "edit",
+                    "Edit",
+                    "edit",
+                    "id",
+                    &id,
+                )?;
+                actions.push(&s::icon_action(
+                    &format!("resource-type-{}-retire", ty.id),
+                    "archive",
+                    "Retire",
+                    "request_retire",
+                    "id",
+                    &id,
+                )?);
                 row.actions = actions;
             }
             rows.push(row);
