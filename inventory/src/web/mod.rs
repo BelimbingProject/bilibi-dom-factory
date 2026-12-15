@@ -363,7 +363,6 @@ fn list(
     flex.event = grid_event;
     flex.zoom = columns.zoom;
     flex.suggestions = columns.flex_suggestions();
-    flex.add_query = &columns.add_query;
     flex.caption = caption;
     flex.framed = false;
     flex.actions = actions;

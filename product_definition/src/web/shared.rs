@@ -301,7 +301,6 @@ pub(super) fn table_in(
     let mut table = FlexTable::new(id, columns.flex_columns(), rows);
     table.zoom = columns.zoom;
     table.suggestions = columns.flex_suggestions();
-    table.add_query = &columns.add_query;
     table.framed = false;
     table.event = event;
     table.target = target;

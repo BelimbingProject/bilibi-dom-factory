@@ -281,7 +281,6 @@ impl Conversions {
         table.event = "grid_versions";
         table.zoom = self.version_columns.zoom;
         table.suggestions = self.version_columns.flex_suggestions();
-        table.add_query = &self.version_columns.add_query;
         table.caption = "Conversion versions";
         table.framed = false;
         if none {

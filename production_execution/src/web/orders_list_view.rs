@@ -327,7 +327,6 @@ impl OrdersList {
         let mut table = FlexTable::new("orders-table", self.columns.flex_columns(), rows);
         table.zoom = self.columns.zoom;
         table.suggestions = self.columns.flex_suggestions();
-        table.add_query = &self.columns.add_query;
         table.framed = false;
         table.event = "grid";
         table.caption = "Production orders";

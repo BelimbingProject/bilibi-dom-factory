@@ -262,7 +262,6 @@ impl Closings {
         line_table.event = "preview_grid";
         line_table.zoom = self.preview_columns.zoom;
         line_table.suggestions = self.preview_columns.flex_suggestions();
-        line_table.add_query = &self.preview_columns.add_query;
         line_table.caption = "Monthly material valuation preview";
         line_table.framed = false;
         if preview.lines.is_empty() {
@@ -337,7 +336,6 @@ impl Closings {
             adj_table.event = "planned_adj_grid";
             adj_table.zoom = self.planned_adj_columns.zoom;
             adj_table.suggestions = self.planned_adj_columns.flex_suggestions();
-            adj_table.add_query = &self.planned_adj_columns.add_query;
             adj_table.caption = "Planned period adjustments and open-period revaluations";
             adj_table.framed = false;
             out.push(&render(Card {
@@ -403,7 +401,6 @@ impl Closings {
         flex.event = "runs_grid";
         flex.zoom = self.runs_columns.zoom;
         flex.suggestions = self.runs_columns.flex_suggestions();
-        flex.add_query = &self.runs_columns.add_query;
         flex.caption = "Recorded monthly closing runs";
         flex.framed = false;
         flex.actions = true;
@@ -531,7 +528,6 @@ impl Closings {
         line_table.event = "closing_lines_grid";
         line_table.zoom = self.run_lines_columns.zoom;
         line_table.suggestions = self.run_lines_columns.flex_suggestions();
-        line_table.add_query = &self.run_lines_columns.add_query;
         line_table.caption = "Recorded material summary lines";
         line_table.framed = false;
         out.push(&render(Card {
@@ -585,7 +581,6 @@ impl Closings {
         adj_table.event = "closing_adj_grid";
         adj_table.zoom = self.run_adj_columns.zoom;
         adj_table.suggestions = self.run_adj_columns.flex_suggestions();
-        adj_table.add_query = &self.run_adj_columns.add_query;
         adj_table.caption = "Posted period cost adjustments";
         adj_table.framed = false;
         if closing.adjustments.is_empty() {

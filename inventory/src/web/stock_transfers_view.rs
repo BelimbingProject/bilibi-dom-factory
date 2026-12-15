@@ -126,7 +126,6 @@ pub(super) async fn render_tab(
     table.event = "transfers_grid";
     table.zoom = transfers.columns.zoom;
     table.suggestions = transfers.columns.flex_suggestions();
-    table.add_query = &transfers.columns.add_query;
     table.caption = "Warehouse transfer log";
     table.framed = false;
     table.actions = manage;

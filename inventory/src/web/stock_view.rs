@@ -347,7 +347,6 @@ pub(super) async fn render(page: &mut Stock, db: &Db, ctx: &Ctx<'_>) -> Result<S
     table.event = "grid";
     table.zoom = page.columns.zoom;
     table.suggestions = page.columns.flex_suggestions();
-    table.add_query = &page.columns.add_query;
     table.caption = "Stock movements";
     table.framed = false;
     if page.rows.is_empty() {
