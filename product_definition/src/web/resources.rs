@@ -316,24 +316,22 @@ impl Resources {
             );
             if self.can_manage && !resource.retired {
                 let id = resource.id.to_string();
-                let mut actions = s::render(Button {
-                    id: &format!("resource-{}-edit", resource.id),
-                    button_type: "button",
-                    event: "edit",
-                    name: "id",
-                    value: &id,
-                    body: Html::text("Edit"),
-                    ..Button::default()
-                })?;
-                actions.push(&s::render(Button {
-                    id: &format!("resource-{}-retire", resource.id),
-                    button_type: "button",
-                    event: "request_retire",
-                    name: "id",
-                    value: &id,
-                    body: Html::text("Retire"),
-                    ..Button::default()
-                })?);
+                let mut actions = s::icon_action(
+                    &format!("resource-{}-edit", resource.id),
+                    "edit",
+                    "Edit",
+                    "edit",
+                    "id",
+                    &id,
+                )?;
+                actions.push(&s::icon_action(
+                    &format!("resource-{}-retire", resource.id),
+                    "archive",
+                    "Retire",
+                    "request_retire",
+                    "id",
+                    &id,
+                )?);
                 row.actions = actions;
             }
             rows.push(row);

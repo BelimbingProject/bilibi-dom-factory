@@ -44,22 +44,57 @@ pub(super) fn next_request_id(prefix: &str) -> String {
     format!("{prefix}:{}", jiff::Timestamp::now().as_nanosecond())
 }
 
-/// Arbitrary-precision decimal string stripped of trailing fractional zeros so
-/// 36-digit ledger quantities display cleanly without `Decimal` overflow.
+/// Arbitrary-precision decimal string stripped of trailing fractional zeros
+/// with thousands `,` grouping so 36-digit ledger quantities display cleanly
+/// without `Decimal` overflow.
 pub(super) fn format_quantity(raw: &str) -> String {
     let trimmed = raw.trim();
-    if trimmed.contains('.') {
+    let normalized = if trimmed.contains('.') {
         let stripped = trimmed.trim_end_matches('0').trim_end_matches('.');
         if stripped.is_empty() || stripped == "-0" {
-            "0".into()
+            "0"
         } else {
-            stripped.into()
+            stripped
         }
     } else if trimmed == "-0" || trimmed.is_empty() {
-        "0".into()
+        "0"
     } else {
-        trimmed.into()
+        trimmed
+    };
+    group_quantity(normalized)
+}
+
+fn group_quantity(normalized: &str) -> String {
+    let (sign, rest) = if let Some(s) = normalized.strip_prefix('-') {
+        ("-", s)
+    } else if let Some(s) = normalized.strip_prefix('+') {
+        ("+", s)
+    } else {
+        ("", normalized)
+    };
+    let (int_part, frac_part) = match rest.split_once('.') {
+        Some((i, f)) => (i, Some(f)),
+        None => (rest, None),
+    };
+    let mut out = String::with_capacity(
+        sign.len() + int_part.len() + int_part.len() / 3 + frac_part.map_or(0, |f| f.len() + 1),
+    );
+    out.push_str(sign);
+    if int_part.len() > 3 && int_part.bytes().all(|b| b.is_ascii_digit()) {
+        for (idx, ch) in int_part.chars().enumerate() {
+            if idx > 0 && (int_part.len() - idx).is_multiple_of(3) {
+                out.push(',');
+            }
+            out.push(ch);
+        }
+    } else {
+        out.push_str(int_part);
     }
+    if let Some(frac) = frac_part {
+        out.push('.');
+        out.push_str(frac);
+    }
+    out
 }
 
 pub(super) fn quantity_with_unit(raw: &str, unit_code: &str) -> String {

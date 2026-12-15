@@ -291,7 +291,7 @@ pub(super) struct Grid3 {
 
 #[derive(Template)]
 #[template(
-    source = r#"<div class="rounded-md border border-line bg-surface-sunken p-3 space-y-3"><div class="flex items-center justify-between gap-2"><span class="text-xs font-semibold text-muted">{{ heading }}</span><div class="flex items-center gap-1">{{ actions|safe }}</div></div>{{ body|safe }}</div>"#,
+    source = r#"<div class="bg-surface-sunken p-3 space-y-3"><div class="flex items-center justify-between gap-2"><span class="text-xs font-semibold text-muted">{{ heading }}</span><div class="flex items-center gap-1">{{ actions|safe }}</div></div>{{ body|safe }}</div>"#,
     ext = "html"
 )]
 pub(super) struct RowBox<'a> {
