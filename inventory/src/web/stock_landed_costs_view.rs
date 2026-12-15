@@ -121,7 +121,6 @@ pub(super) async fn render_tab(
     table.event = "landed_costs_grid";
     table.zoom = landed_costs.columns.zoom;
     table.suggestions = landed_costs.columns.flex_suggestions();
-    table.add_query = &landed_costs.columns.add_query;
     table.caption = "Landed cost log";
     table.framed = false;
     table.actions = manage;

@@ -204,7 +204,6 @@ impl OrderDetail {
         );
         table.zoom = self.exec_columns.zoom;
         table.suggestions = self.exec_columns.flex_suggestions();
-        table.add_query = &self.exec_columns.add_query;
         table.framed = false;
         table.event = "exec_grid";
         table.actions = true;
@@ -299,7 +298,6 @@ impl OrderDetail {
         );
         table.zoom = self.history_columns.zoom;
         table.suggestions = self.history_columns.flex_suggestions();
-        table.add_query = &self.history_columns.add_query;
         table.framed = false;
         table.event = "history_grid";
         table.caption = "Lifecycle status history";
@@ -376,7 +374,6 @@ impl OrderDetail {
         );
         table.zoom = self.routing_columns.zoom;
         table.suggestions = self.routing_columns.flex_suggestions();
-        table.add_query = &self.routing_columns.add_query;
         table.framed = false;
         table.event = "routing_grid";
         table.caption = "Frozen routing steps";
@@ -437,7 +434,6 @@ impl OrderDetail {
         );
         table.zoom = self.formula_columns.zoom;
         table.suggestions = self.formula_columns.flex_suggestions();
-        table.add_query = &self.formula_columns.add_query;
         table.framed = false;
         table.event = "formula_grid";
         table.caption = "Frozen formula lines";

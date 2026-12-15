@@ -136,7 +136,6 @@ pub(super) async fn render(page: &mut Lots, db: &Db, _ctx: &Ctx<'_>) -> Result<S
     table.event = "grid";
     table.zoom = page.columns.zoom;
     table.suggestions = page.columns.flex_suggestions();
-    table.add_query = &page.columns.add_query;
     table.caption = "Lots and units";
     table.framed = false;
     if page.rows.is_empty() {

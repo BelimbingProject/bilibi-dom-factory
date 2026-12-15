@@ -67,8 +67,7 @@ impl Types {
         })
     }
 
-    /// Reads the list and the actor's standing; the columns forget an
-    /// unfinished add box only when the rows are replaced.
+    /// Reads the list and the actor's standing.
     async fn load(&mut self, db: &Db, scope: &Scope) -> Result<()> {
         self.can_manage = s::can(db, scope, MANAGE).await?;
         self.types = Vec::new();

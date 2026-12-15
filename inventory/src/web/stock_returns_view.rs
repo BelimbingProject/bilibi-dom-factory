@@ -142,7 +142,6 @@ pub(super) async fn render_tab(
     table.event = "return_exceptions_grid";
     table.zoom = returns.columns.zoom;
     table.suggestions = returns.columns.flex_suggestions();
-    table.add_query = &returns.columns.add_query;
     table.caption = "Sales return log";
     table.framed = false;
     table.actions = manage;

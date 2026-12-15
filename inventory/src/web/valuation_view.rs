@@ -198,7 +198,6 @@ impl Valuation {
         flex.event = "grid";
         flex.zoom = self.balance_columns.zoom;
         flex.suggestions = self.balance_columns.flex_suggestions();
-        flex.add_query = &self.balance_columns.add_query;
         flex.caption = "Material valuations";
         flex.framed = false;
         flex.actions = true;
@@ -299,7 +298,6 @@ impl Valuation {
         loc_table.event = "location_grid";
         loc_table.zoom = self.location_columns.zoom;
         loc_table.suggestions = self.location_columns.flex_suggestions();
-        loc_table.add_query = &self.location_columns.add_query;
         loc_table.caption = "Balances by location";
         loc_table.framed = false;
         if detail.locations.is_empty() {
@@ -333,7 +331,6 @@ impl Valuation {
         entry_table.event = "detail_entry_grid";
         entry_table.zoom = self.detail_entry_columns.zoom;
         entry_table.suggestions = self.detail_entry_columns.flex_suggestions();
-        entry_table.add_query = &self.detail_entry_columns.add_query;
         entry_table.caption = "Recent cost entries";
         entry_table.framed = false;
         entry_table.actions = manage;
@@ -402,7 +399,6 @@ impl Valuation {
         flex.event = "ledger_grid";
         flex.zoom = self.ledger_columns.zoom;
         flex.suggestions = self.ledger_columns.flex_suggestions();
-        flex.add_query = &self.ledger_columns.add_query;
         flex.caption = "Append-only cost ledger";
         flex.framed = false;
         flex.actions = manage;
