@@ -603,6 +603,104 @@ async fn main() -> Result<(), Error> {
                 == json!({"grade": "A36"}),
     )?;
 
+    // Conversions page keeps the versions card clean and publishes conversions in a modal.
+    let agent_unit_id: i64 = db
+        .get()
+        .await?
+        .query_one(
+            "SELECT id FROM factory_inventory_units WHERE code=$1",
+            &[&agent_code],
+        )
+        .await?
+        .get(0);
+    let mut conv_page = mount(db, &pages, &manager, "conversions").await?;
+    let selected = fire(
+        db,
+        app,
+        &mut conv_page,
+        &manager,
+        json!({"type": "select", "id": item_id.to_string()}),
+    )
+    .await?;
+    verify(
+        "conversions page shows + Publish conversion in section heading and no inline form",
+        selected.html.contains("conversion-versions-heading")
+            && selected.html.contains("conversion-publish-open")
+            && !selected.html.contains("conversion-publish-modal")
+            && !selected.html.contains("conversion-form"),
+    )?;
+    let opened = fire(
+        db,
+        app,
+        &mut conv_page,
+        &manager,
+        json!({"type": "open_publish"}),
+    )
+    .await?;
+    verify(
+        "open_publish opens the publish conversion modal",
+        opened.html.contains("conversion-publish-modal")
+            && opened.html.contains("conversion-form")
+            && opened.html.contains("conversion-publish-cancel"),
+    )?;
+    let invalid_conv = fire(
+        db,
+        app,
+        &mut conv_page,
+        &manager,
+        json!({
+            "type": "save_conversion",
+            "conversion[unit_id]": agent_unit_id.to_string(),
+            "conversion[factor]": "0"
+        }),
+    )
+    .await?;
+    verify(
+        "invalid conversion keeps modal open with error summary and preserves draft",
+        invalid_conv.html.contains("conversion-publish-modal")
+            && invalid_conv.html.contains("conversion-error-summary")
+            && invalid_conv.html.contains("Factor must be greater than 0")
+            && invalid_conv.html.contains(r#"value="0""#),
+    )?;
+    let cancelled = fire(
+        db,
+        app,
+        &mut conv_page,
+        &manager,
+        json!({"type": "close_publish"}),
+    )
+    .await?;
+    verify(
+        "close_publish closes the publish conversion modal",
+        !cancelled.html.contains("conversion-publish-modal"),
+    )?;
+    fire(
+        db,
+        app,
+        &mut conv_page,
+        &manager,
+        json!({"type": "open_publish"}),
+    )
+    .await?;
+    let published = fire(
+        db,
+        app,
+        &mut conv_page,
+        &manager,
+        json!({
+            "type": "save_conversion",
+            "conversion[unit_id]": agent_unit_id.to_string(),
+            "conversion[factor]": "12.5"
+        }),
+    )
+    .await?;
+    verify(
+        "valid conversion publish closes modal, saves version, and updates table",
+        !published.html.contains("conversion-publish-modal")
+            && published.html.contains("Conversion version saved.")
+            && published.html.contains("12.5"),
+    )?;
+
     let ledger_guide = registry
         .guides
         .get("factory.inventory")
