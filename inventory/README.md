@@ -513,7 +513,7 @@ Every route under `factory/inventory.pages` requires `factory.inventory.configur
 | `/factory/units` | `units` | list; New unit, Edit (name only; the code is fixed), Retire |
 | `/factory/material-types` | `material_types` | list; New type, Edit, Retire; optional default `Inventory role` and JSON property definitions |
 | `/factory/materials` | `materials` | list with a Company column and filter; with no current desk the list is every company the role allows (company 0 is never queried). New material (item, native unit, type, optional `Inventory role` override, lot-tracked toggle, JSON values), Edit, Retire |
-| `/factory/conversions` | `conversions` | materials table, then the picked material's versions table and the Publish conversion form |
+| `/factory/conversions` | `conversions` | materials table, then the picked material's versions table with a Publish conversion modal |
 | `/factory/item-settings` | `item_settings` | the company's own statuses and default currency, beside the effective values |
 | `/factory/valuation` | `valuation` | WACD stock valuation balances (with cut-off date and location breakdown), append-only cost ledger tab, and Settle cost basis modal calling `factory.inventory.cost_basis.record` via `PageContracts` |
 | `/factory/closings` | `closings` | live monthly WACD closing and recalculation preview, Close period / Post recalculation modal calling `factory.inventory.closing.record` via `PageContracts`, and immutable closing-run inspection |

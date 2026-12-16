@@ -1,19 +1,32 @@
 //! `/factory/conversions` (Bilimbi `Web.ConversionsLive`): pick a material to
 //! read its conversion versions and publish the next factor for a unit.
-use super::*;
+use super::{
+    valuation_shared::{contract_call, ModalErrors},
+    *,
+};
 use crate::{Conversion, Material, Unit};
-use bilibi_ui::{choices, BuiltinColumn, Cell, Field, InputKind};
+use bilibi_ui::{
+    choices, BuiltinColumn, Cell, CreateButton, Field, Form as UiForm, InputKind, Modal,
+    ModalWidth, SectionHeading,
+};
 use serde_json::json;
+use std::collections::BTreeMap;
+
+const PUBLISH_FIELDS: &[(&str, &str, &str)] = &[
+    ("unit_id", "conversion_unit_id", "Unit"),
+    ("factor", "conversion_factor", "Factor"),
+];
 
 #[derive(Clone, Default)]
-struct Form {
+struct PublishDraft {
     unit_id: String,
     factor: String,
+    errors: ModalErrors,
 }
 
 pub(super) struct Conversions {
     notice: Notice,
-    form: Form,
+    publish: Option<PublishDraft>,
     materials: Vec<Material>,
     units: Vec<Unit>,
     selected: Option<Material>,
@@ -29,7 +42,7 @@ impl Conversions {
         };
         let mut page = Self {
             notice: Notice::default(),
-            form: Form::default(),
+            publish: None,
             materials: Vec::new(),
             units: Vec::new(),
             selected: None,
@@ -93,15 +106,16 @@ impl Conversions {
                 .find(|material| material.item_id == item_id)
                 .cloned();
             if let Some(material) = self.selected.clone() {
-                self.select(db, ctx, material).await?;
+                self.load_versions(db, ctx, material).await?;
             } else {
                 self.conversions.clear();
+                self.publish = None;
             }
         }
         Ok(())
     }
 
-    async fn select(
+    async fn load_versions(
         &mut self,
         db: &bilibi_database::Db,
         ctx: &Ctx<'_>,
@@ -121,6 +135,16 @@ impl Conversions {
         Ok(())
     }
 
+    async fn select(
+        &mut self,
+        db: &bilibi_database::Db,
+        ctx: &Ctx<'_>,
+        material: Material,
+    ) -> Result<()> {
+        self.publish = None;
+        self.load_versions(db, ctx, material).await
+    }
+
     pub(super) async fn event(
         &mut self,
         db: &mut bilibi_database::Db,
@@ -132,6 +156,7 @@ impl Conversions {
             "grid_materials" => grid(&mut self.material_columns, value)?,
             "grid_versions" => grid(&mut self.version_columns, value)?,
             "clear-flash" => self.notice.flash = None,
+            "close_publish" => self.publish = None,
             "select" => {
                 if !ctx.can_view(db).await? {
                     self.notice
@@ -149,8 +174,22 @@ impl Conversions {
                     None => self.notice.say("Material not found."),
                 }
             }
+            "open_publish" => {
+                if !ctx.can_manage(db).await? {
+                    self.publish = None;
+                    self.notice.denied("manage conversions");
+                    return Ok(());
+                }
+                if self.selected.is_some() {
+                    self.publish = Some(PublishDraft::default());
+                    self.notice.error = None;
+                } else {
+                    self.notice.say("Select a material first.");
+                }
+            }
             "save_conversion" => {
                 if !ctx.can_manage(db).await? {
+                    self.publish = None;
                     self.notice.denied("manage conversions");
                     return Ok(());
                 }
@@ -170,41 +209,59 @@ impl Conversions {
     ) -> Result<()> {
         let posted = params::form_values_checked(value, "conversion", params::FIELD_LIMIT)
             .map_err(bilibi_database::Error::refused)?;
-        let form = Form {
-            unit_id: posted.get("unit_id").cloned().unwrap_or_default(),
-            factor: posted.get("factor").cloned().unwrap_or_default(),
-        };
-        let (Some(material), Some(unit_id)) = (
-            self.selected.clone(),
-            params::positive_id(Some(&form.unit_id)),
-        ) else {
-            self.notice.say("Select a material and unit.");
+        let unit_id_raw = posted.get("unit_id").cloned().unwrap_or_default();
+        let factor = posted.get("factor").cloned().unwrap_or_default();
+        let Some(material) = self.selected.clone() else {
+            self.publish = None;
+            self.notice.say("Select a material first.");
             return Ok(());
         };
+        let parsed_unit = params::positive_id(Some(&unit_id_raw));
+        let factor_blank = factor.trim().is_empty();
+        if parsed_unit.is_none() || factor_blank {
+            let mut fields = BTreeMap::new();
+            if parsed_unit.is_none() {
+                fields.insert("unit_id".into(), vec!["must be selected".into()]);
+            }
+            if factor_blank {
+                fields.insert("factor".into(), vec!["is required".into()]);
+            }
+            self.publish = Some(PublishDraft {
+                unit_id: unit_id_raw,
+                factor,
+                errors: ModalErrors {
+                    banner: None,
+                    fields,
+                },
+            });
+            return Ok(());
+        }
+        let unit_id = parsed_unit.expect("checked above");
         let input = json!({
             "company_id": ctx.company(),
             "item_id": material.item_id,
             "unit_id": unit_id,
-            "factor": form.factor,
+            "factor": factor,
         });
-        match submit(
-            ctx,
-            db,
+        let call = contract_call(
+            ctx.scope,
             credential,
             "save_conversion",
             "factory.inventory.conversion.define",
-            &input,
-        )
-        .await?
-        {
+        );
+        match ctx.pages.contracts.submit(db, &call, input).await {
             Ok(_) => {
                 self.select(db, ctx, material).await?;
-                self.form = Form::default();
+                self.publish = None;
                 self.notice.saved("Conversion version saved.");
             }
-            Err(message) => {
-                self.form = form;
-                self.notice.say(&message);
+            Err(err) => {
+                let errors = conversion_modal_errors(err)?;
+                self.publish = Some(PublishDraft {
+                    unit_id: unit_id_raw,
+                    factor,
+                    errors,
+                });
             }
         }
         Ok(())
@@ -244,6 +301,11 @@ impl Conversions {
         )?;
         if let Some(selected) = &self.selected {
             body.push(&self.versions(selected, manage)?);
+            if manage {
+                if let Some(draft) = &self.publish {
+                    body.push(&self.publish_modal(selected, draft)?);
+                }
+            }
         }
         layout(
             "conversions-index",
@@ -289,63 +351,155 @@ impl Conversions {
                 "Publish the first factor for this material.",
             )));
         }
-        let mut body = render(table)?;
-        if manage {
-            let units: Vec<(String, String)> = self
-                .units
-                .iter()
-                .filter(|unit| !unit.retired && unit.id != selected.native_unit.id)
-                .map(|unit| {
-                    (
-                        format!("{} ({})", unit.name, unit.code),
-                        unit.id.to_string(),
-                    )
-                })
-                .collect();
-            body.push(&conversion_form(vec![
-                render(
-                    Field::in_form("conversion", "unit_id")
-                        .kind(InputKind::Select)
-                        .label("Unit")
-                        .prompt("Choose a unit")
-                        .options(choices(&units))
-                        .value(&self.form.unit_id)
-                        .required(),
-                )?,
-                render(
-                    Field::in_form("conversion", "factor")
-                        .label("Native units per one selected unit")
-                        .value(&self.form.factor)
-                        .required(),
-                )?,
-            ])?);
-        }
-        render(Card {
-            id: "conversion-versions",
+        let heading_actions = if manage {
+            render(CreateButton {
+                noun: "Publish conversion",
+                id: "conversion-publish-open",
+                event: "open_publish",
+                button_type: "button",
+                ..CreateButton::default()
+            })?
+        } else {
+            Html::EMPTY
+        };
+        let mut out = render(SectionHeading {
+            id: "conversion-versions-heading",
             title: &format!("{} conversions", selected.sku),
-            class: "mt-5",
-            body,
+            count: Some(self.conversions.len()),
+            actions: heading_actions,
+            ..SectionHeading::default()
+        })?;
+        out.push(&render(Card {
+            id: "conversion-versions",
+            inner_class: "p-0",
+            role: "region",
+            labelledby: "conversion-versions-heading",
+            body: render(table)?,
             ..Card::default()
+        })?);
+        Ok(out)
+    }
+
+    fn publish_modal(&self, selected: &Material, draft: &PublishDraft) -> Result<Html> {
+        let units: Vec<(String, String)> = self
+            .units
+            .iter()
+            .filter(|unit| !unit.retired && unit.id != selected.native_unit.id)
+            .map(|unit| {
+                (
+                    format!("{} ({})", unit.name, unit.code),
+                    unit.id.to_string(),
+                )
+            })
+            .collect();
+        let mut fields = draft.errors.render_feedback(
+            "conversion-error-summary",
+            "conversion-error-alert",
+            PUBLISH_FIELDS,
+        )?;
+        let mut unit_field = Field::in_form("conversion", "unit_id")
+            .kind(InputKind::Select)
+            .label("Unit")
+            .prompt("Choose a unit")
+            .options(choices(&units))
+            .value(&draft.unit_id)
+            .errors(draft.errors.field_errors("unit_id", "Unit"))
+            .required();
+        unit_field.attrs.autofocus = true;
+        fields.push(&render(unit_field)?);
+        fields.push(&render(
+            Field::in_form("conversion", "factor")
+                .label("Factor")
+                .hint(format!(
+                    "Number of {} per one selected unit.",
+                    selected.native_unit.code
+                ))
+                .value(&draft.factor)
+                .errors(draft.errors.field_errors("factor", "Factor"))
+                .required(),
+        )?);
+        let mut actions = render(Button {
+            variant: ButtonVariant::Primary,
+            id: "conversion-publish-submit",
+            button_type: "submit",
+            working: "Publishing…",
+            body: text("Publish conversion"),
+            ..Button::default()
+        })?;
+        actions.push(&action(
+            "conversion-publish-cancel",
+            "Cancel",
+            "close_publish",
+            None,
+        )?);
+        let form = UiForm {
+            id: "conversion-form",
+            event: "save_conversion",
+            body: fields,
+            actions,
+            ..UiForm::default()
+        };
+        let body = form
+            .submit_event_unvalidated("save_conversion")
+            .map_err(|_| Error::Internal)?;
+        render(Modal {
+            id: "conversion-publish-modal",
+            title: &format!("Publish conversion · {}", selected.sku),
+            description: &format!(
+                "Publish a new factor version relative to {}. Earlier versions stay available for posted transactions.",
+                selected.native_unit.code
+            ),
+            cancel_event: "close_publish",
+            width: ModalWidth::Narrow,
+            close_icon: true,
+            body,
+            ..Modal::default()
         })
     }
 }
 
-/// The publish form: Bilimbi's has a single Publish conversion button.
-fn conversion_form(fields: Vec<Html>) -> Result<Html> {
-    #[derive(Template)]
-    #[template(
-        source = r#"<form id="conversion-form" data-event="save_conversion" class="space-y-4 p-4">{% for field in fields %}{{ field|safe }}{% endfor %}{{ save|safe }}</form>"#,
-        ext = "html"
-    )]
-    struct Form {
-        fields: Vec<Html>,
-        save: Html,
-    }
-    let save = render(Button {
-        variant: ButtonVariant::Primary,
-        button_type: "submit",
-        body: text("Publish conversion"),
-        ..Button::default()
-    })?;
-    render(Form { fields, save })
+fn conversion_modal_errors(error: bilibi_agent_api::Error) -> Result<ModalErrors> {
+    let normalized = match error {
+        bilibi_agent_api::Error::InvalidInput(map) => {
+            let mut remapped: BTreeMap<String, Vec<String>> = BTreeMap::new();
+            for (key, messages) in map {
+                if key == "request" {
+                    for message in messages {
+                        if let Some(rest) = message.strip_prefix("Factor ") {
+                            remapped
+                                .entry("factor".into())
+                                .or_default()
+                                .push(rest.to_owned());
+                        } else if message.eq_ignore_ascii_case("Unit retired") {
+                            remapped
+                                .entry("unit_id".into())
+                                .or_default()
+                                .push("is retired".into());
+                        } else if message.eq_ignore_ascii_case("Unit not found") {
+                            remapped
+                                .entry("unit_id".into())
+                                .or_default()
+                                .push("was not found".into());
+                        } else if message.eq_ignore_ascii_case("Native unit") {
+                            remapped
+                                .entry("unit_id".into())
+                                .or_default()
+                                .push("cannot be the material's native unit".into());
+                        } else {
+                            remapped.entry("request".into()).or_default().push(message);
+                        }
+                    }
+                } else {
+                    remapped.entry(key).or_default().extend(messages);
+                }
+            }
+            bilibi_agent_api::Error::InvalidInput(remapped)
+        }
+        other => other,
+    };
+    ModalErrors::from_contract_error(
+        normalized,
+        PUBLISH_FIELDS,
+        "You do not have permission to manage conversions.",
+    )
 }
