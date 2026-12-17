@@ -482,7 +482,6 @@ impl RoutingEditor {
             let mut inputs_picker = MultiSelect::new(format!("{dom}-inputs"), "step[inputs]")
                 .label("Input items (optional)")
                 .placeholder("Select input items")
-                .searchable()
                 .wrap_chips()
                 .options(item_choices.clone())
                 .values(step.inputs.clone());
@@ -491,7 +490,6 @@ impl RoutingEditor {
             let mut outputs_picker = MultiSelect::new(format!("{dom}-outputs"), "step[outputs]")
                 .label("Output items")
                 .placeholder("Select output items")
-                .searchable()
                 .wrap_chips()
                 .required()
                 .options(item_choices.clone())
@@ -507,7 +505,6 @@ impl RoutingEditor {
                 MultiSelect::new(format!("{dom}-resources"), "step[allowed_resource_ids]")
                     .label("Allowed resources")
                     .placeholder("Select resources that can run this step")
-                    .searchable()
                     .wrap_chips()
                     .required()
                     .options(resource_choices.clone())
