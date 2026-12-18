@@ -240,10 +240,8 @@ impl Closings {
                 StatItem::number("Materials in scope", preview.lines.len()),
                 StatItem::number("Planned adjustments", preview.adjustments.len()),
                 StatItem {
-                    label: "Closing stock value".into(),
-                    value: closing_totals_text,
                     kind: StatKind::Number,
-                    href: String::new(),
+                    ..StatItem::text("Closing stock value", closing_totals_text)
                 },
             ],
             ..StatStrip::default()
@@ -672,13 +670,14 @@ impl Closings {
                     .open_revaluations
                     .iter()
                     .map(|a| StatItem {
-                        label: format!(
-                            "{} · {} · Entry #{}",
-                            a.sku, a.effective_date, a.transaction_entry_id
-                        ),
-                        value: format_money(&a.adjustment_extended_cost, &a.currency_code),
                         kind: StatKind::Number,
-                        href: String::new(),
+                        ..StatItem::text(
+                            format!(
+                                "{} · {} · Entry #{}",
+                                a.sku, a.effective_date, a.transaction_entry_id
+                            ),
+                            format_money(&a.adjustment_extended_cost, &a.currency_code),
+                        )
                     })
                     .collect(),
                 ..StatStrip::default()
