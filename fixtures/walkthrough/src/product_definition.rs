@@ -560,6 +560,18 @@ async fn main() -> Result<(), Error> {
             .collect::<Vec<_>>()
             && !seen.is_empty(),
     )?;
+    let paged_kind = pd
+        .create_resource_type(
+            db,
+            &manager,
+            1,
+            &NewResourceType {
+                code: "PAGED".into(),
+                name: "Paged".into(),
+                property_definitions: vec![],
+            },
+        )
+        .await?;
     for n in 0..505 {
         pd.create_resource(
             db,
@@ -568,7 +580,8 @@ async fn main() -> Result<(), Error> {
             &NewResource {
                 code: format!("page-{n:04}"),
                 name: format!("Paged {n}"),
-                ..new_resource.clone()
+                resource_type_id: paged_kind.id,
+                properties: Default::default(),
             },
         )
         .await?;
