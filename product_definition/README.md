@@ -38,6 +38,10 @@ Every write rechecks `.manage` and the authorized writable company inside
   company-defined properties using Inventory's shared property mechanism.
   Definitions freeze after any resource uses them, including retired resources.
   Retirement requires no active resources.
+- `list_definitions_after`, `list_resources_after`: keyset pages (`after_id`
+  exclusive, `limit` 1-500, ordered by product ID / ID) with the same view check as
+  `list_definitions`/`list_resources`, which stay capped at 500 rows. Loop with the
+  last row's key until a page is shorter than `limit` to read every row at any count.
 - `create/update/retire/get/list_resource(s)`: a fixed resource type and typed
   properties. Updates replace supplied properties; omission preserves them.
   Retired resources and types cannot be edited or retired again.

@@ -105,6 +105,29 @@ pub(crate) async fn list<T: DeserializeOwned>(
         .collect()
 }
 
+/// One keyset page: rows with key greater than `after`, ordered by that key.
+pub(crate) async fn list_after<T: DeserializeOwned>(
+    client: &(impl GenericClient + Sync),
+    scope: &Scope,
+    company: i64,
+    kind: Kind,
+    after: i64,
+    limit: i64,
+) -> Result<Vec<T>> {
+    let key = kind.key();
+    let sql = format!(
+        "SELECT {} FROM {} t WHERE tenant_id=$1 AND company_id=$2 AND {key}>$3 ORDER BY {key} LIMIT $4",
+        kind.projection(),
+        kind.table()
+    );
+    client
+        .query(&sql, &[&scope.tenant(), &company, &after, &limit])
+        .await?
+        .iter()
+        .map(|row| Ok(serde_json::from_value(row.get(0))?))
+        .collect()
+}
+
 /// Lists the newest `limit` revisions for `product` (`ORDER BY version DESC`)
 /// returned in ascending version order so `.last()` is always the latest.
 pub(crate) async fn list_latest<T: DeserializeOwned>(
