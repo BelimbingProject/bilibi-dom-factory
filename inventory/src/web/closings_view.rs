@@ -400,7 +400,11 @@ impl Closings {
             })
             .collect::<Result<Vec<_>>>()?;
 
-        let mut flex = FlexTable::new("closing-runs-table", self.runs_columns.flex_columns(), rows);
+        let mut flex = FlexTable::new("closing-runs-table", self.runs_columns.flex_columns(), rows)
+            .pagination(Pagination {
+                filters_event: "runs_page_size",
+                ..Pagination::new("closing-runs-pagination", counts, &PAGE_SIZES)
+            });
         flex.event = "runs_grid";
         flex.zoom = self.runs_columns.zoom;
         flex.suggestions = self.runs_columns.flex_suggestions();
@@ -414,16 +418,11 @@ impl Closings {
             )));
         }
 
-        let mut card_body = render(flex)?;
-        card_body.push(&render(Pagination {
-            filters_event: "runs_page_size",
-            ..Pagination::new("closing-runs-pagination", counts, &PAGE_SIZES)
-        })?);
         out.push(&render(Card {
             id: "closing-runs-card",
             inner_class: "p-0",
             class: "mt-4",
-            body: card_body,
+            body: render(flex)?,
             ..Card::default()
         })?);
         Ok(out)

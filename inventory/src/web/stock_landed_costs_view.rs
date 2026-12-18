@@ -117,7 +117,12 @@ pub(super) async fn render_tab(
         "landed-cost-exceptions-table",
         landed_costs.columns.flex_columns(),
         rows,
-    );
+    )
+    .pagination(Pagination::new(
+        "landed-cost-exceptions-pagination",
+        PageCounts::new(list.page, list.page_size, landed_costs.total),
+        page_sizes(),
+    ));
     table.event = "landed_costs_grid";
     table.zoom = landed_costs.columns.zoom;
     table.suggestions = landed_costs.columns.flex_suggestions();
@@ -127,17 +132,11 @@ pub(super) async fn render_tab(
     if landed_costs.rows.is_empty() {
         table.empty = Some(TableEmpty::State(empty));
     }
-    let mut card = render(table)?;
-    card.push(&render(Pagination::new(
-        "landed-cost-exceptions-pagination",
-        PageCounts::new(list.page, list.page_size, landed_costs.total),
-        page_sizes(),
-    ))?);
     out.push(&render(Card {
         id: "landed-cost-exceptions-card",
         inner_class: "p-0",
         class: "mt-4",
-        body: card,
+        body: render(table)?,
         ..Card::default()
     })?);
 

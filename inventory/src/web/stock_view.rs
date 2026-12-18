@@ -343,7 +343,13 @@ pub(super) async fn render(page: &mut Stock, db: &Db, ctx: &Ctx<'_>) -> Result<S
         )?;
         empty
     };
-    let mut table = FlexTable::new("stock-table", page.columns.flex_columns(), rows);
+    let mut table = FlexTable::new("stock-table", page.columns.flex_columns(), rows).pagination(
+        Pagination::new(
+            "stock-pagination",
+            PageCounts::new(page.list.page, page.list.page_size, page.total),
+            page_sizes(),
+        ),
+    );
     table.event = "grid";
     table.zoom = page.columns.zoom;
     table.suggestions = page.columns.flex_suggestions();
@@ -352,17 +358,11 @@ pub(super) async fn render(page: &mut Stock, db: &Db, ctx: &Ctx<'_>) -> Result<S
     if page.rows.is_empty() {
         table.empty = Some(TableEmpty::State(empty));
     }
-    let mut card = super::render(table)?;
-    card.push(&super::render(Pagination::new(
-        "stock-pagination",
-        PageCounts::new(page.list.page, page.list.page_size, page.total),
-        page_sizes(),
-    ))?);
     body.push(&super::render(Card {
         id: "stock-card",
         inner_class: "p-0",
         class: "mt-4",
-        body: card,
+        body: super::render(table)?,
         ..Card::default()
     })?);
     if let Some(form) = &page.posting {

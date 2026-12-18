@@ -138,7 +138,12 @@ pub(super) async fn render_tab(
         "return-exceptions-table",
         returns.columns.flex_columns(),
         rows,
-    );
+    )
+    .pagination(Pagination::new(
+        "return-exceptions-pagination",
+        PageCounts::new(list.page, list.page_size, returns.total),
+        page_sizes(),
+    ));
     table.event = "return_exceptions_grid";
     table.zoom = returns.columns.zoom;
     table.suggestions = returns.columns.flex_suggestions();
@@ -148,17 +153,11 @@ pub(super) async fn render_tab(
     if returns.rows.is_empty() {
         table.empty = Some(TableEmpty::State(empty));
     }
-    let mut card = render(table)?;
-    card.push(&render(Pagination::new(
-        "return-exceptions-pagination",
-        PageCounts::new(list.page, list.page_size, returns.total),
-        page_sizes(),
-    ))?);
     out.push(&render(Card {
         id: "return-exceptions-card",
         inner_class: "p-0",
         class: "mt-4",
-        body: card,
+        body: render(table)?,
         ..Card::default()
     })?);
 

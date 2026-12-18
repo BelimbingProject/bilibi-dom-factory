@@ -122,7 +122,12 @@ pub(super) async fn render_tab(
         "transfer-exceptions-table",
         transfers.columns.flex_columns(),
         rows,
-    );
+    )
+    .pagination(Pagination::new(
+        "transfer-exceptions-pagination",
+        PageCounts::new(list.page, list.page_size, transfers.total),
+        page_sizes(),
+    ));
     table.event = "transfers_grid";
     table.zoom = transfers.columns.zoom;
     table.suggestions = transfers.columns.flex_suggestions();
@@ -132,17 +137,11 @@ pub(super) async fn render_tab(
     if transfers.rows.is_empty() {
         table.empty = Some(TableEmpty::State(empty));
     }
-    let mut card = render(table)?;
-    card.push(&render(Pagination::new(
-        "transfer-exceptions-pagination",
-        PageCounts::new(list.page, list.page_size, transfers.total),
-        page_sizes(),
-    ))?);
     out.push(&render(Card {
         id: "transfer-exceptions-card",
         inner_class: "p-0",
         class: "mt-4",
-        body: card,
+        body: render(table)?,
         ..Card::default()
     })?);
 
