@@ -194,7 +194,12 @@ impl Valuation {
             "valuation-balances-table",
             self.balance_columns.flex_columns(),
             rows,
-        );
+        )
+        .pagination(Pagination::new(
+            "valuation-balances-pagination",
+            counts,
+            &PAGE_SIZES,
+        ));
         flex.event = "grid";
         flex.zoom = self.balance_columns.zoom;
         flex.suggestions = self.balance_columns.flex_suggestions();
@@ -205,17 +210,11 @@ impl Valuation {
             flex.empty = Some(TableEmpty::State(empty));
         }
 
-        let mut card_body = render(flex)?;
-        card_body.push(&render(Pagination::new(
-            "valuation-balances-pagination",
-            counts,
-            &PAGE_SIZES,
-        ))?);
         out.push(&render(Card {
             id: "valuation-balances-card",
             inner_class: "p-0",
             class: "mt-4",
-            body: card_body,
+            body: render(flex)?,
             ..Card::default()
         })?);
 
@@ -395,7 +394,12 @@ impl Valuation {
             "valuation-ledger-table",
             self.ledger_columns.flex_columns(),
             rows,
-        );
+        )
+        .pagination(Pagination::new(
+            "valuation-ledger-pagination",
+            counts,
+            &PAGE_SIZES,
+        ));
         flex.event = "ledger_grid";
         flex.zoom = self.ledger_columns.zoom;
         flex.suggestions = self.ledger_columns.flex_suggestions();
@@ -424,17 +428,11 @@ impl Valuation {
             flex.empty = Some(TableEmpty::State(empty));
         }
 
-        let mut card_body = render(flex)?;
-        card_body.push(&render(Pagination::new(
-            "valuation-ledger-pagination",
-            counts,
-            &PAGE_SIZES,
-        ))?);
         out.push(&render(Card {
             id: "valuation-ledger-card",
             inner_class: "p-0",
             class: "mt-4",
-            body: card_body,
+            body: render(flex)?,
             ..Card::default()
         })?);
         Ok(out)

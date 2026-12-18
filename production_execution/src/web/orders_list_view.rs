@@ -324,7 +324,9 @@ impl OrdersList {
 
         let rows = self.rows()?;
         let none = rows.is_empty();
-        let mut table = FlexTable::new("orders-table", self.columns.flex_columns(), rows);
+        let counts = PageCounts::new(self.list.page, self.list.page_size, self.total);
+        let mut table = FlexTable::new("orders-table", self.columns.flex_columns(), rows)
+            .pagination(Pagination::new("orders-pagination", counts, &PAGE_SIZES));
         table.zoom = self.columns.zoom;
         table.suggestions = self.columns.flex_suggestions();
         table.framed = false;
@@ -353,13 +355,6 @@ impl OrdersList {
             body: s::render(table)?,
             ..Card::default()
         })?);
-
-        let counts = PageCounts::new(self.list.page, self.list.page_size, self.total);
-        parts.push(s::render(Pagination::new(
-            "orders-pagination",
-            counts,
-            &PAGE_SIZES,
-        ))?);
 
         let actions = if self.can_manage {
             s::render(Button {
