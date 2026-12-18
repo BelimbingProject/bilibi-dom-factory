@@ -14,6 +14,7 @@ mod agent_operations;
 mod contributions;
 mod error;
 mod model;
+mod paging;
 mod resources;
 mod revisions;
 mod store;

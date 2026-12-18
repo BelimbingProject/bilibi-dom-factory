@@ -540,6 +540,74 @@ async fn main() -> Result<(), Error> {
             .len()
             == 3,
     )?;
+    let mut seen = Vec::new();
+    let mut after = None;
+    loop {
+        let page = pd
+            .list_definitions_after(db, &viewer, 1, after, Some(1))
+            .await?;
+        let Some(last) = page.last() else { break };
+        after = Some(last.product_id);
+        seen.extend(page.iter().map(|d| d.product_id));
+    }
+    verify(
+        "paged definitions match the list",
+        seen == pd
+            .list_definitions(db, &viewer, 1, None)
+            .await?
+            .iter()
+            .map(|d| d.product_id)
+            .collect::<Vec<_>>()
+            && !seen.is_empty(),
+    )?;
+    let paged_kind = pd
+        .create_resource_type(
+            db,
+            &manager,
+            1,
+            &NewResourceType {
+                code: "PAGED".into(),
+                name: "Paged".into(),
+                property_definitions: vec![],
+            },
+        )
+        .await?;
+    for n in 0..505 {
+        pd.create_resource(
+            db,
+            &manager,
+            1,
+            &NewResource {
+                code: format!("page-{n:04}"),
+                name: format!("Paged {n}"),
+                resource_type_id: paged_kind.id,
+                properties: Default::default(),
+            },
+        )
+        .await?;
+    }
+    let mut ids = Vec::new();
+    let mut after = None;
+    loop {
+        let page = pd
+            .list_resources_after(db, &viewer, 1, after, Some(100))
+            .await?;
+        let more = page.len() == 100;
+        after = page.last().map(|r| r.id);
+        ids.extend(page.iter().map(|r| r.id));
+        if !more {
+            break;
+        }
+    }
+    verify(
+        "paged resources read past the 500 cap in id order",
+        ids.len() > 505 && ids.windows(2).all(|w| w[0] < w[1]),
+    )?;
+    refusal(
+        "staff paged read",
+        pd.list_resources_after(db, &staff, 1, None, None).await,
+        "Access denied",
+    )?;
     refusal(
         "staff read",
         pd.list_definitions(db, &staff, 1, None).await,
