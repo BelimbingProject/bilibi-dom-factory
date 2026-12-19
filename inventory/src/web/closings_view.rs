@@ -20,7 +20,7 @@ use bilibi_ui::{
     choices, list_state::PageCounts, status_badge, Alert, BackLink, BadgeKind, Button,
     ButtonVariant, Card, Cell, EmptyState, Fact, Facts, Field, FlashGroup, FlexRow, FlexTable,
     Form, Header, Html, IconButton, InputKind, Modal, ModalWidth, PageVariant, Pagination,
-    SectionHeading, StatItem, StatKind, StatStrip, StatusKind, TableEmpty,
+    SectionHeading, StatItem, StatStrip, StatusKind, TableEmpty,
 };
 use std::collections::BTreeSet;
 
@@ -239,10 +239,7 @@ impl Closings {
             items: vec![
                 StatItem::number("Materials in scope", preview.lines.len()),
                 StatItem::number("Planned adjustments", preview.adjustments.len()),
-                StatItem {
-                    kind: StatKind::Number,
-                    ..StatItem::text("Closing stock value", closing_totals_text)
-                },
+                StatItem::number("Closing stock value", closing_totals_text),
             ],
             ..StatStrip::default()
         })?);
@@ -669,9 +666,8 @@ impl Closings {
                 items: draft
                     .open_revaluations
                     .iter()
-                    .map(|a| StatItem {
-                        kind: StatKind::Number,
-                        ..StatItem::text(
+                    .map(|a| {
+                        StatItem::number(
                             format!(
                                 "{} · {} · Entry #{}",
                                 a.sku, a.effective_date, a.transaction_entry_id
