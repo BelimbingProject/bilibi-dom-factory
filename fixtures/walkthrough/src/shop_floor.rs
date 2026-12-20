@@ -384,6 +384,22 @@ async fn main() -> Result<(), Error> {
             && chain[0]["corrected_by_id"] == id(&chain[1])
             && chain.last().unwrap()["corrected_by_id"].is_null(),
     )?;
+    // The chain ends at quantity zero: a voided capture leaves the report.
+    let span = std::time::Duration::from_secs(3600);
+    let wide = pe
+        .wastage_report(
+            db,
+            &manager,
+            1,
+            std::time::SystemTime::now() - span,
+            std::time::SystemTime::now() + span,
+            Some(id(&reason)),
+        )
+        .await?;
+    verify(
+        "a voided wastage leaves the report",
+        wide.iter().all(|row| row["quantity"] != "0"),
+    )?;
     pe.update_wastage_reason(db, &manager, 1, id(&reason), &json!({"active":true}))
         .await?;
     let before_failure = counts(&c).await?;

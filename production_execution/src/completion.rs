@@ -71,6 +71,11 @@ struct Request {
     inputs: Vec<StockLine>,
     outputs: Vec<StockLine>,
     variance: Option<bilibi_factory_inventory::Variance>,
+    /// Whether `variance` was derived from the formula instead of sent. It
+    /// stays out of the retry fingerprint, so a replay matches the original
+    /// even after a conversion changes.
+    #[serde(skip)]
+    derived_variance: bool,
     hold_override: Option<Override>,
     evidence: String,
     /// Input line index and the minimum hold in hours that governs it.
@@ -284,6 +289,7 @@ fn validate(
             inputs,
             outputs,
             variance: completion.variance.clone(),
+            derived_variance: false,
             hold_override,
             evidence: completion.evidence.clone(),
             holds,
@@ -643,23 +649,34 @@ impl Completer {
         // A live transform whose recorded lines are the formula's own
         // quantities explains its native-unit differences from the formula;
         // an import keeps the caller's variance, because its formula unit
-        // conversion has no exact version to read.
+        // conversion has no exact version to read. A recorded request is not
+        // derived again, so its retry stays identical.
+        let recorded = source == Source::Live
+            && orders::recorded(client, scope, company, &completion.request_id).await?;
         if source == Source::Live
+            && !recorded
             && request.variance.is_none()
             && !request.inputs.is_empty()
             && !request.outputs.is_empty()
         {
+            let operation = selected
+                .routing
+                .operations
+                .iter()
+                .find(|operation| operation.code == request.operation_code)
+                .ok_or(Error::InvalidExecution)?;
             request.variance = crate::formula_variance::derive(
                 &self.inventory,
                 client,
                 scope,
                 company,
                 &selected.formula,
-                &request.operation_code,
+                operation,
                 &request.inputs,
                 &request.outputs,
             )
             .await?;
+            request.derived_variance = request.variance.is_some();
         }
         if let Some(resource) = resource {
             if source == Source::Import {
@@ -741,7 +758,12 @@ impl Completer {
             .ok_or(bilibi_database::Error::Invalid)?;
         // SystemTime's serde representation cannot encode pre-epoch times.
         // Refuse fallibly, retaining the fingerprint of every valid retry.
-        let serialized = serde_json::to_value(request).map_err(|_| Error::InvalidExecution)?;
+        let mut fingerprinted = request.clone();
+        if fingerprinted.derived_variance {
+            fingerprinted.variance = None;
+        }
+        let serialized =
+            serde_json::to_value(&fingerprinted).map_err(|_| Error::InvalidExecution)?;
         let fingerprint: String = tx
             .sql()
             .query_one(

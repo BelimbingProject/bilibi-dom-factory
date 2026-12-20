@@ -775,6 +775,78 @@ async fn main() -> Result<(), Error> {
             .any(|unit| unit.variance.starts_with('-') || unit.variance.starts_with('1')),
     )?;
     refusal(
+        "evidence for a unit with no difference is named beside the real one",
+        pe.complete_operation(
+            db,
+            &manager,
+            1,
+            order.id,
+            Source::Live,
+            &Completion {
+                request_id: "run-extra-variance".into(),
+                inputs: vec![
+                    StockLine {
+                        identity_id: Some(aged_3),
+                        ..line(held, store, "10")
+                    },
+                    StockLine {
+                        identity_id: Some(free_lot),
+                        ..line(free, store, "5")
+                    },
+                ],
+                outputs: vec![
+                    StockLine {
+                        identity: lot("P-extra"),
+                        ..line(product_item, floor, "13")
+                    },
+                    StockLine {
+                        identity: lot("T-extra"),
+                        ..line(trim, floor, "1")
+                    },
+                ],
+                variance: Some(Variance::Units(vec![
+                    UnitVariance {
+                        unit_id: kg.id,
+                        evidence: "scale drift".into(),
+                        reconciliation_basis: "weighed".into(),
+                    },
+                    UnitVariance {
+                        unit_id: 9999,
+                        evidence: "unused".into(),
+                        reconciliation_basis: "none".into(),
+                    },
+                ])),
+                ..blend("run-extra-variance", aged)
+            },
+        )
+        .await,
+        "unit 9999 has no difference",
+    )?;
+    refusal(
+        "an omitted operation item is named against the formula",
+        pe.complete_operation(
+            db,
+            &manager,
+            1,
+            order.id,
+            Source::Live,
+            &Completion {
+                request_id: "run-omitted".into(),
+                inputs: vec![StockLine {
+                    identity_id: Some(free_lot),
+                    ..line(free, store, "5")
+                }],
+                outputs: vec![StockLine {
+                    identity: lot("P-omitted"),
+                    ..line(product_item, floor, "14")
+                }],
+                ..blend("run-omitted", aged)
+            },
+        )
+        .await,
+        &format!("item {held} input: recorded 0, formula 10"),
+    )?;
+    refusal(
         "a short run without variance evidence",
         pe.complete_operation(
             db,
@@ -925,6 +997,25 @@ async fn main() -> Result<(), Error> {
         )
         .await,
         "recorded 0.4, formula 0.5",
+    )?;
+    // A new conversion version must not turn an identical retry into a
+    // conflict: the derived variance is not part of the retry fingerprint.
+    inventory
+        .define_conversion(db, &manager, 1, free, g, decimal("0.002"))
+        .await?;
+    let replayed = pe
+        .complete_operation(
+            db,
+            &manager,
+            1,
+            variance_order.id,
+            Source::Live,
+            &weigh("run-formula", "500", "0.4"),
+        )
+        .await?;
+    verify(
+        "an identical retry returns the original after a conversion changes",
+        replayed.id == explained.id,
     )?;
 
     println!("== validation and atomicity");

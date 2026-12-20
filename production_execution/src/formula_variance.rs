@@ -8,7 +8,7 @@
 //! caller is told what differs and what to supply.
 use crate::{Error, Result};
 use bilibi_factory_inventory::{Inventory, Material, StockLine, UnitVariance, Variance};
-use bilibi_factory_product_definition::FormulaRevision;
+use bilibi_factory_product_definition::{FormulaRevision, Operation};
 use bilibi_tenancy::Scope;
 use serde_json::{json, Value};
 use std::collections::BTreeMap;
@@ -23,7 +23,7 @@ pub(crate) async fn derive(
     scope: &Scope,
     company: i64,
     formula: &FormulaRevision,
-    operation_code: &str,
+    operation: &Operation,
     inputs: &[StockLine],
     outputs: &[StockLine],
 ) -> Result<Option<Variance>> {
@@ -77,7 +77,14 @@ pub(crate) async fn derive(
         }
     }
     for line in &formula.lines {
-        if line.role != "input" && line.role != "output" {
+        // Only the items this operation takes and yields: another operation of
+        // the same routing records the rest of the formula.
+        let in_operation = match line.role.as_str() {
+            "input" => operation.inputs.contains(&line.item_id),
+            "output" => operation.outputs.contains(&line.item_id),
+            _ => false,
+        };
+        if !in_operation {
             continue;
         }
         let material = match materials.get(&line.item_id).cloned() {
@@ -133,7 +140,7 @@ pub(crate) async fn derive(
     }
     let mismatches: Vec<(i64, String, String, String)> = client
         .query(
-            "WITH r AS (SELECT * FROM jsonb_to_recordset($1) AS x(side text,item_id bigint,role text,quantity text,factor text,unit_id bigint,sign integer)), totals AS (SELECT item_id,role,side,sum(round(quantity::numeric*factor::numeric,12)) AS total FROM r GROUP BY item_id,role,side) SELECT a.item_id,a.role,trim_scale(a.total)::text,trim_scale(coalesce(e.total,0))::text FROM totals a LEFT JOIN totals e ON e.item_id=a.item_id AND e.role=a.role AND e.side='formula' WHERE a.side='actual' AND (e.total IS NULL OR e.total<>a.total) ORDER BY a.item_id,a.role",
+            "WITH r AS (SELECT * FROM jsonb_to_recordset($1) AS x(side text,item_id bigint,role text,quantity text,factor text,unit_id bigint,sign integer)), totals AS (SELECT item_id,role,side,sum(round(quantity::numeric*factor::numeric,12)) AS total FROM r GROUP BY item_id,role,side), a AS (SELECT * FROM totals WHERE side='actual'), e AS (SELECT * FROM totals WHERE side='formula') SELECT coalesce(a.item_id,e.item_id),coalesce(a.role,e.role),trim_scale(coalesce(a.total,0))::text,trim_scale(coalesce(e.total,0))::text FROM a FULL OUTER JOIN e ON e.item_id=a.item_id AND e.role=a.role WHERE a.total IS NULL OR e.total IS NULL OR a.total<>e.total ORDER BY 1,2",
             &[&records],
         )
         .await?
@@ -159,7 +166,8 @@ pub(crate) async fn derive(
                 unit_id: unit,
                 evidence: format!("Recorded lines match formula revision {}", formula.version),
                 reconciliation_basis: format!(
-                    "Operation {operation_code} records the published formula; unit {} nets {difference} across its lines",
+                    "Operation {} records the published formula; unit {} nets {difference} across its lines",
+                    operation.code,
                     unit_codes.get(&unit).map_or("the native", String::as_str),
                 ),
             })

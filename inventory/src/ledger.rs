@@ -698,14 +698,11 @@ async fn variance(
             .map(i64::to_string)
             .collect::<Vec<_>>()
             .join(", ");
-        return Err(Error::NoVariance(format!(
-            "no native unit differs{}",
-            if unused.is_empty() {
-                String::new()
-            } else {
-                format!(" (evidence names unit {unused})")
-            }
-        )));
+        return Err(Error::NoVariance(if differences.is_empty() {
+            format!("no native unit differs (evidence names unit {unused})")
+        } else {
+            format!("unit {unused} has no difference; remove its evidence")
+        }));
     }
     Ok(differences
         .into_iter()
