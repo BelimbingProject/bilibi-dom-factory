@@ -17,6 +17,7 @@ bilibi-agent-api.workspace = true
 bilibi-artifacts.workspace = true
 bilibi-branding.workspace = true
 bilibi-party-ids.workspace = true
+bilibi-principal-directory.workspace = true
 bilibi-settings.workspace = true
 bilibi-templates.workspace = true
 bilibi-authz.workspace = true

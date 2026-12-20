@@ -717,7 +717,7 @@ impl ProductionExecution {
 
 inventory::submit! { Module {
     id: "factory/production_execution", layer: Layer::Domains,
-    dependencies: &["base/agent_api","base/artifacts","base/branding","base/party_ids","base/settings","base/templates","base/authz","base/database","base/datetime","base/locale","base/menu","base/module_registry","base/tenancy","base/ui","base/workflow","core/company","core/product","core/user","factory/inventory","factory/product_definition"],
+    dependencies: &["base/agent_api","base/artifacts","base/branding","base/party_ids","base/principal_directory","base/settings","base/templates","base/authz","base/database","base/datetime","base/locale","base/menu","base/module_registry","base/tenancy","base/ui","base/workflow","core/company","core/product","core/user","factory/inventory","factory/product_definition"],
     migrations: &[("factory-production-execution-001-orders-executions",include_str!("../migrations/001-orders-executions.sql")),
         ("factory-production-execution-002-shop-floor-capture",include_str!("../migrations/002-shop-floor-capture.sql")),
         ("factory-production-execution-003-execution-range-index",include_str!("../migrations/003-execution-range-index.sql")),
@@ -755,6 +755,7 @@ inventory::submit! { Module {
         products: services.get(bilibi_product::SERVICE)?,
         contracts: services.get(bilibi_agent_api::page::SERVICE)?,
         panels: web::record_panels()?,
+        directory: services.get("base/principal_directory.directory")?,
         display: services.get("base/datetime.display")?,
         locales: services.get("base/locale.locales")?,
     })))) }],

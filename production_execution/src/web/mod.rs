@@ -76,6 +76,7 @@ pub(crate) struct Pages {
     pub(crate) products: Arc<Products>,
     pub(crate) contracts: Arc<PageContracts>,
     pub(crate) panels: Vec<RecordPanel>,
+    pub(crate) directory: Arc<bilibi_principal_directory::PrincipalDirectory>,
     pub(crate) display: Arc<DisplayPolicy>,
     pub(crate) locales: Arc<bilibi_locale::Locales>,
 }

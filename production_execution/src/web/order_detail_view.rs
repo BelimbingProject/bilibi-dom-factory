@@ -9,12 +9,12 @@ use super::{
 use crate::{Order, OrderKind, OrderStatus};
 use bilibi_database::{Error, Result};
 use bilibi_ui::{
+    history::{Change, Circle, Details, Event, History, Person},
     Alert, BackLink, Button, ButtonVariant, Card, Cell, ConfirmDialog, EmptyState, Fact, Facts,
     FlexRow, FlexTable, Html, LivePanelAnchor, LivePanelStack, PageVariant, SectionHeading,
     StatItem, StatStrip, StatusKind, TableEmpty, NO_FLASH,
 };
 use serde_json::Value;
-use std::time::SystemTime;
 
 impl OrderDetail {
     fn item_sku(&self, id: i64) -> String {
@@ -266,47 +266,87 @@ impl OrderDetail {
     }
 
     fn history_card(&self) -> Result<Html> {
-        let mut rows = Vec::with_capacity(self.history.len());
-        let status_slot = |raw: &str| -> Result<Html> {
-            match OrderStatus::parse(raw) {
-                Some(status) => os::status_badge(status),
-                None => Ok(Html::text(raw)),
-            }
+        let status_label = |raw: &str| match OrderStatus::parse(raw) {
+            Some(status) => status.label().to_owned(),
+            None => raw.to_owned(),
         };
-        for fact in &self.history {
-            let id = fact.id.to_string();
-            let ts = fact
+        let mut events = Vec::with_capacity(self.history.len());
+        for fact in self.history.iter().rev() {
+            let when = fact
                 .transitioned_at
                 .parse::<jiff::Timestamp>()
                 .map_err(|_| Error::Internal)?;
-            let mut row = FlexRow::new(&id)
-                .slot("from", status_slot(&fact.from_status)?)
-                .slot("to", status_slot(&fact.status)?)
-                .cell("tat", Cell::text(format_tat(fact.tat)))
-                .cell(
-                    "transitioned_at",
-                    os::instant_cell(&self.display, SystemTime::from(ts))?,
+            let status = if fact.kind == "record_comment" {
+                "Comment added".to_owned()
+            } else {
+                status_label(&fact.status)
+            };
+            let mut event = Event::new(format!("order-history-{}", fact.id), when, status);
+            event.circle = match (fact.kind.as_str(), fact.status.as_str()) {
+                ("record_initial", _) => Circle::Created,
+                ("transition", "ended") => Circle::Done,
+                _ => Circle::Neutral,
+            };
+            let actor = super::order_detail::history_principal(&fact.actor_type, &fact.actor_id)
+                .map_or_else(
+                    || "System".to_owned(),
+                    |principal| {
+                        self.history_actors
+                            .get(&principal)
+                            .cloned()
+                            .unwrap_or_else(|| principal.durable_label())
+                    },
                 );
-            row.dom_id = Some(format!("order-history-{id}"));
-            rows.push(row);
+            let operator = fact
+                .impersonator
+                .as_ref()
+                .and_then(|by| {
+                    super::order_detail::history_principal(by["kind"].as_str()?, by["id"].as_str()?)
+                })
+                .map(|principal| {
+                    self.history_actors
+                        .get(&principal)
+                        .cloned()
+                        .unwrap_or_else(|| principal.durable_label())
+                });
+            let workflow = &fact.metadata["_workflow"];
+            let mut facts = Vec::new();
+            event.person = if workflow["agent_connection"].is_i64() {
+                facts.push(("Acting for".into(), actor));
+                Person::ai(workflow["agent_handle"].as_str())
+            } else {
+                Person::named(actor)
+            };
+            if let Some(operator) = operator {
+                facts.push(("Operated by".into(), operator));
+            }
+            if let Some(duration) = format_tat(fact.tat) {
+                event.tags.push(duration.clone());
+                facts.push(("Stage duration".into(), duration));
+            }
+            event.tags.extend(fact.comment_tag.clone());
+            event.comment = fact.comment.clone();
+            if fact.from_status != fact.status {
+                event.changes.push(Change {
+                    field: "Status".into(),
+                    from: status_label(&fact.from_status),
+                    to: status_label(&fact.status),
+                });
+            }
+            event.details = Some(Details {
+                id: fact.id.to_string(),
+                facts,
+            });
+            events.push(event);
         }
-        let none = rows.is_empty();
-        let mut table = FlexTable::new(
-            "order-history-table",
-            self.history_columns.flex_columns(),
-            rows,
-        );
-        table.zoom = self.history_columns.zoom;
-        table.suggestions = self.history_columns.flex_suggestions();
-        table.framed = false;
-        table.event = "history_grid";
-        table.caption = "Lifecycle status history";
-        if none {
-            table.empty = Some(TableEmpty::State(EmptyState::missing(
-                "No status transitions yet",
-                "Status transitions appear here once the order is released.",
-            )));
-        }
+        let history = History::new(
+            "order-history-list",
+            "Status history",
+            events,
+            &self.display.timezone,
+            self.display.mode.as_str(),
+        )
+        .empty(EmptyState::missing("No status transitions yet", ""));
         s::render(Stack {
             parts: vec![
                 s::render(SectionHeading {
@@ -317,8 +357,7 @@ impl OrderDetail {
                 })?,
                 s::render(Card {
                     id: "order-history",
-                    inner_class: "p-0",
-                    body: s::render(table)?,
+                    body: s::render(history)?,
                     ..Card::default()
                 })?,
             ],
@@ -676,18 +715,16 @@ impl OrderDetail {
     }
 }
 
-fn format_tat(seconds: Option<i64>) -> String {
-    let Some(total) = seconds else {
-        return "—".into();
-    };
+fn format_tat(seconds: Option<i64>) -> Option<String> {
+    let total = seconds?;
     if total < 60 {
-        return format!("{total}s");
+        return Some(format!("{total}s"));
     }
     let days = total / 86_400;
     let hours = (total % 86_400) / 3_600;
     let minutes = (total % 3_600) / 60;
     let secs = total % 60;
-    if days > 0 {
+    Some(if days > 0 {
         format!("{days}d {hours}h")
     } else if hours > 0 {
         format!("{hours}h {minutes}m")
@@ -695,7 +732,7 @@ fn format_tat(seconds: Option<i64>) -> String {
         format!("{minutes}m {secs}s")
     } else {
         format!("{minutes}m")
-    }
+    })
 }
 
 fn format_property_spec(key: &str, val: &Value) -> (String, String) {
