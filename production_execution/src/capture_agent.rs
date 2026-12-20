@@ -353,7 +353,7 @@ fn wastage_record_input() -> Value {
             "quantity",
             "observation",
         ],
-        json!({"company_id":ident(),"execution_id":ident(),"request_id":text(),"reason_id":ident(),"item_id":ident(),"location_id":nullable_id(),"identity_id":nullable_id(),"quantity":text(),"observation":{"type":"string"},"note":text()}),
+        json!({"company_id":ident(),"execution_id":ident(),"request_id":text(),"reason_id":ident(),"item_id":ident(),"location_id":nullable_id(),"identity_id":nullable_id(),"quantity":text(),"observation":{"type":"string"},"note":text(),"occurred_at":{"type":"string","nullable":true,"description":"When the wastage happened, as a date-time with offset, not before the run started. Omit it for now."}}),
     )
 }
 fn wastage_correct_input() -> Value {
@@ -582,6 +582,45 @@ fn company_input() -> Value {
     object(&["company_id"], json!({"company_id":ident()}))
 }
 
+fn wastage_report_input() -> Value {
+    object(
+        &["company_id", "from", "to"],
+        json!({"company_id":ident(),"from":text(),"to":text(),"reason_id":nullable_id()}),
+    )
+}
+
+/// Wastage across a company's runs, grouped by reason, item and native unit.
+struct WastageReport;
+
+impl ReadHandler for WastageReport {
+    fn owner(&self) -> &'static str {
+        "factory/production_execution"
+    }
+
+    fn call<'a>(
+        &'a self,
+        client: &'a dyn OperationClient,
+        scope: &'a Scope,
+        input: &'a Value,
+    ) -> OperationFuture<'a> {
+        Box::pin(async move {
+            let conn = client.sql_client().await?;
+            let company = id(input, "company_id")?;
+            let from = crate::agent_operations::time(input, "from")?;
+            let to = crate::agent_operations::time(input, "to")?;
+            let reason = match input.get("reason_id") {
+                None | Some(Value::Null) => None,
+                _ => Some(id(input, "reason_id")?),
+            };
+            let rows = owner()?
+                .wastage_report_on(conn, scope, company, from, to, reason)
+                .await
+                .map_err(refuse)?;
+            Ok(json!(rows).into())
+        })
+    }
+}
+
 fn run_input() -> Value {
     object(
         &["company_id", "execution_id"],
@@ -637,6 +676,18 @@ macro_rules! write {
 inventory::submit! { Contribution::new(DEFINITIONS, "factory/production_execution.capture", Provenance { module: "factory/production_execution", source: file!(), line: line!() }, &Definitions {
     operations: &[
         read!("factory.production_execution.wastage.list", "List wastage on a run", FLOOR_VIEW, run_input, Wastage),
+        Operation {
+            key: "factory.production_execution.wastage.report",
+            title: "Wastage report",
+            summary: "Total wastage by reason, item and native unit over a date range.",
+            keywords: &["wastage", "report", "factory"],
+            capability: FLOOR_VIEW,
+            input: wastage_report_input,
+            output: list_output,
+            handler: Handler::Read(&WastageReport),
+            channels: Channels::Every,
+            step_up: &[],
+        },
         read!("factory.production_execution.measurement.list", "List measurements on a run", FLOOR_VIEW, run_input, Measurements),
         read!("factory.production_execution.labour.list", "List labour on an order", FLOOR_VIEW, order_input, Labour),
         read!("factory.production_execution.wastage_reason.list", "List wastage reasons", VIEW, company_input, Reasons),
@@ -666,6 +717,6 @@ inventory::submit! { Contribution::new(DEFINITIONS, "factory/production_executio
         summary: "Wastage, labour, measurements and the lists operators choose from.",
         keywords: &["wastage", "labour", "measurement", "clock", "capture"],
         capability: FLOOR_VIEW,
-        body: "These writes are the shop floor and its settings: wastage.record and wastage.correct; measurement.record and measurement.correct; labour.clock_in, clock_in_for, clock_out, clock_out_for, record, record_for and correct; wastage_reason, labour_role and measurement_type create and update. Each names company_id. A review runs the real write and rolls it back. Clock in and out for yourself with floor.view and labour.record. Use the _for operations to clock another worker with labour.manage. Those operations refuse your own user ID. Recording your own finished interval requires labour.manage and labour.record. Recording a finished interval for another worker or correcting labour requires labour.manage. Use wastage.list, measurement.list, labour.list, wastage_reason.list, labour_role.list, and measurement_type.list to find existing records before a write that takes an ID. Repeating an identical request_id returns the recorded row even if the reason, role, or measurement type has since been deactivated. A direct facade retry rolls back the no-write transaction. A shared plan can still log an action without creating another capture. No operation asks for a step-up code. Quantities are exact decimal strings.",
+        body: "These writes are the shop floor and its settings: wastage.record and wastage.correct; measurement.record and measurement.correct; labour.clock_in, clock_in_for, clock_out, clock_out_for, record, record_for and correct; wastage_reason, labour_role and measurement_type create and update. Each names company_id. A review runs the real write and rolls it back. Clock in and out for yourself with floor.view and labour.record. Use the _for operations to clock another worker with labour.manage. Those operations refuse your own user ID. Recording your own finished interval requires labour.manage and labour.record. Recording a finished interval for another worker or correcting labour requires labour.manage. Use wastage.list, measurement.list, labour.list, wastage_reason.list, labour_role.list, and measurement_type.list to find existing records before a write that takes an ID. wastage.report totals wastage across runs for a half-open date range [from, to), optionally one reason, grouping by reason, item and native unit and counting only the latest row of each correction chain. Repeating an identical request_id returns the recorded row even if the reason, role, or measurement type has since been deactivated. A direct facade retry rolls back the no-write transaction. A shared plan can still log an action without creating another capture. No operation asks for a step-up code. Quantities are exact decimal strings.",
     }],
 }) }

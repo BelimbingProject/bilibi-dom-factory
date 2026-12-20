@@ -1015,6 +1015,67 @@ async fn main() -> Result<(), Error> {
     };
     verify("concurrent labour one row", id(&a?) == id(&b?))?;
 
+    // A capture can be backdated (within the run) and the report finds it in
+    // the date range it names, grouped by reason.
+    let at_text: String = c
+        .query_one(
+            "SELECT to_jsonb(clock_timestamp()-interval '30 seconds')#>>'{}'",
+            &[],
+        )
+        .await?
+        .get(0);
+    let mut backdated = waste("xp2-backdated", "1");
+    backdated["occurred_at"] = json!(at_text);
+    let backdated = pe.record_wastage(db, &manager, 1, run, &backdated).await?;
+    let at: std::time::SystemTime = at_text
+        .parse::<jiff::Timestamp>()
+        .map(std::time::SystemTime::from)?;
+    let window = pe
+        .wastage_report(
+            db,
+            &manager,
+            1,
+            at,
+            at + std::time::Duration::from_secs(1),
+            Some(id(&reason)),
+        )
+        .await?;
+    verify(
+        "the wastage report groups a backdated capture by reason",
+        window.len() == 1
+            && window[0]["quantity"] == "1"
+            && window[0]["records"] == 1
+            && window[0]["reason_id"] == id(&reason),
+    )?;
+    let stored: std::time::SystemTime = backdated["occurred_at"]
+        .as_str()
+        .ok_or("occurred at")?
+        .parse::<jiff::Timestamp>()
+        .map(std::time::SystemTime::from)?;
+    verify("wastage keeps the entered occurred_at", stored == at)?;
+    // The same report through the registered agent operation.
+    let registry = app
+        .services
+        .get::<bilibi_agent_api::Registry>("base/agent_api.registry")?;
+    let to_text: String = c
+        .query_one(
+            "SELECT to_jsonb($1::timestamptz + interval '1 second')#>>'{}'",
+            &[&at],
+        )
+        .await?
+        .get(0);
+    let read = registry
+        .read(
+            db,
+            &manager,
+            "factory.production_execution.wastage.report",
+            &json!({"company_id":1,"from":at_text,"to":to_text,"reason_id":id(&reason)}),
+        )
+        .await?;
+    verify(
+        "the wastage report operation returns the grouped row",
+        read["result"][0]["quantity"] == "1" && read["result"][0]["reason_id"] == id(&reason),
+    )?;
     println!("== authorization tenant boundaries and storage guards");
     refusal(
         "capture without grant",

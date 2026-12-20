@@ -41,7 +41,15 @@ Product Definition and posts through Inventory).
   Inventory balances each unit on its own. For optional output costs in the
   order form, facade or agent operation, follow
   [Inventory valuation and monthly closing](../inventory/README.md#inventory-valuation-and-monthly-closing).
-  Inventory keeps the costs on the linked posting. An identical retry of a
+  Inventory keeps the costs on the linked posting. A live transform whose
+  recorded lines are the published formula's quantities (each item's total,
+  converted to native units with the same conversion versions the posting
+  uses) derives its variance evidence from the formula instead of demanding a
+  hand-written one: each differing native unit records that basis. A run that
+  does not match the formula is refused with the recorded and formula totals
+  per item and the fields to supply (`variance.shared` or `variance.units`).
+  An import keeps the caller's variance, because its formula unit conversion
+  has no exact version to read. An identical retry of a
   `request_id` returns the original execution and posts nothing; the same ID
   with different content is `Request id conflict`.
 - `list_hold_overrides(execution)`: the immutable override evidence.
@@ -143,6 +151,8 @@ Capture methods take `(scope, company, target_id, &attrs)` and return JSON objec
 | `correct_labour` | Previous entry; request/correction_reason, optional role/run/note/start/stop; omitted retains, null stop reopens | `labour.manage` |
 | `record_measurement` | Run; request/measurement_type_id/value, optional output identity/note/measured_at | `measurement.record` |
 | `correct_measurement` | Previous measurement; request/correction_reason/value, optional note | `measurement.correct` |
+
+`factory.production_execution.wastage.report` totals wastage across a company's runs for a half-open `[from, to)` range, optionally one reason, grouped by reason, item and native unit; only the latest row of each correction chain counts. Wastage records accept an `occurred_at` (a date-time with offset, not before the run's start and not in the future); omit it for now.
 
 The shop-floor and configuration pages submit the same reviewed operations as AI Connect. The operations call the owner on the plan transaction. See the registered `factory.production_execution.capture` guide and schemas for inputs and worker-specific rules ([`src/capture_agent.rs`](src/capture_agent.rs)). The AI Connect capture lists show current entries. Full capture and configuration write results require `floor.view` and `configuration.view`, respectively.
 

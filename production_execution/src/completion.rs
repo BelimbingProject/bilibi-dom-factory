@@ -639,7 +639,28 @@ impl Completer {
                 )
                 .await?
         };
-        let (request, resource) = validate(scope, &selected, source, completion)?;
+        let (mut request, resource) = validate(scope, &selected, source, completion)?;
+        // A live transform whose recorded lines are the formula's own
+        // quantities explains its native-unit differences from the formula;
+        // an import keeps the caller's variance, because its formula unit
+        // conversion has no exact version to read.
+        if source == Source::Live
+            && request.variance.is_none()
+            && !request.inputs.is_empty()
+            && !request.outputs.is_empty()
+        {
+            request.variance = crate::formula_variance::derive(
+                &self.inventory,
+                client,
+                scope,
+                company,
+                &selected.formula,
+                &request.operation_code,
+                &request.inputs,
+                &request.outputs,
+            )
+            .await?;
+        }
         if let Some(resource) = resource {
             if source == Source::Import {
                 let import = self
