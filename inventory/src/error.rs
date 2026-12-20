@@ -51,10 +51,10 @@ pub enum Error {
     InsufficientStock,
     #[error("Unregistered posting authority")]
     UnregisteredPostingAuthority,
-    #[error("Variance required")]
-    VarianceRequired,
-    #[error("No variance")]
-    NoVariance,
+    #[error("Variance required: {0}")]
+    VarianceRequired(String),
+    #[error("No variance: {0}")]
+    NoVariance(String),
     #[error("Identity not found")]
     IdentityNotFound,
     #[error("Identity required")]

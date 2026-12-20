@@ -467,6 +467,49 @@ impl WriteHandler for Write {
         Box::pin(async { Err(bilibi_agent_api::Error::ChannelNotAllowed) })
     }
 
+    fn accepts_references(&self) -> &'static [(&'static str, &'static str)] {
+        match self {
+            Self::CreateDefinition => &[("product_id", "product")],
+            _ => &[],
+        }
+    }
+
+    /// A definition for a Core product an earlier step creates: everything but
+    /// the product's own facts is checked now, and commit checks the rest.
+    fn preview_dependent<'a>(
+        &'a self,
+        client: &'a dyn OperationClient,
+        scope: &'a Scope,
+        input: &'a Value,
+        references: &'a bilibi_agent_api::PlanReferences,
+    ) -> OperationFuture<'a> {
+        Box::pin(async move {
+            references.require(self.accepts_references())?;
+            if references.kind("product_id") != Some("product") {
+                return Err(bilibi_agent_api::invalid(
+                    "product_id",
+                    "must be the new product an earlier step creates",
+                ));
+            }
+            let company = id(input, "company_id")?;
+            let item_id = id(input, "item_id")?;
+            let tx = client
+                .transaction()
+                .ok_or(bilibi_agent_api::Error::Backend(
+                    bilibi_database::Error::Internal,
+                ))?;
+            owner()?
+                .create_definition_preview_on(tx, scope, company, item_id)
+                .await
+                .map_err(refuse)?;
+            Ok(json!({
+                "summary": "Create a product manufacturing definition linking the new Core product to its output item",
+                "definition": {"product_id": input["product_id"], "company_id": company, "item_id": item_id},
+            })
+            .into())
+        })
+    }
+
     fn simulates_preview(&self) -> bool {
         true
     }

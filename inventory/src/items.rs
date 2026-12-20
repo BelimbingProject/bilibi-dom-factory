@@ -217,6 +217,11 @@ fn title_errors(errors: &mut Vec<FieldError>, title: Option<&str>) {
     }
 }
 
+/// The status a new item takes when the company configured no statuses: a
+/// neutral lifecycle marker, never a vocabulary. A configured vocabulary's
+/// first entry wins over it.
+const DEFAULT_STATUS: &str = "ACTIVE";
+
 /// Checks a new item against Belimbing's create rules and the company's item
 /// settings, deciding every refusal before the write.
 pub(crate) async fn validate_new(
@@ -230,12 +235,14 @@ pub(crate) async fn validate_new(
     let settings = settings::effective(tx.sql(), store, scope, company_id).await?;
     let sku = given(Some(&new.sku)).map(|sku| sku.to_uppercase());
     let title = given(Some(&new.title)).map(|_| new.title.clone());
-    let status = given(new.status.as_ref()).or_else(|| {
-        settings
-            .statuses
-            .as_ref()
-            .and_then(|statuses| statuses.first().cloned())
-    });
+    let status = given(new.status.as_ref())
+        .or_else(|| {
+            settings
+                .statuses
+                .as_ref()
+                .and_then(|statuses| statuses.first().cloned())
+        })
+        .or_else(|| Some(DEFAULT_STATUS.to_owned()));
     let currency = given(new.currency_code.as_ref())
         .map(|code| code.to_uppercase())
         .or_else(|| settings.default_currency_code.clone());

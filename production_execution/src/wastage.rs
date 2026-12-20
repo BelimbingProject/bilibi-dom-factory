@@ -3,7 +3,7 @@
 use crate::{
     capture::{self, Table},
     codes::decimal,
-    contributions::{WASTAGE_CORRECT, WASTAGE_RECORD},
+    contributions::{FLOOR_VIEW, WASTAGE_CORRECT, WASTAGE_RECORD},
     orders, Error, ProductionExecution, Result, AUTHORITY,
 };
 use bilibi_database::Db;
@@ -44,6 +44,63 @@ impl ProductionExecution {
     ) -> Result<Vec<Value>> {
         let c = db.get().await.map_err(bilibi_database::Error::from)?;
         capture::list(&**c, scope, company, Table::Wastage, Some(execution), None).await
+    }
+    /// Wastage across the company's runs in the half-open range `[from, to)`, one row per
+    /// reason, item and native unit, optionally only one reason.
+    pub async fn wastage_report(
+        &self,
+        db: &bilibi_database::Db,
+        scope: &Scope,
+        company: i64,
+        from: std::time::SystemTime,
+        to: std::time::SystemTime,
+        reason: Option<i64>,
+    ) -> Result<Vec<Value>> {
+        let client = db.get().await.map_err(bilibi_database::Error::from)?;
+        self.wastage_report_on(&**client, scope, company, from, to, reason)
+            .await
+    }
+    /// Wastage across the company's runs in the half-open range `[from, to)`,
+    /// one row per reason, item and native unit, optionally only one reason.
+    /// Only the latest row of each correction chain counts, so a corrected or
+    /// voided capture is not counted twice, and corrections dated outside the
+    /// range still settle the capture they correct.
+    pub(crate) async fn wastage_report_on(
+        &self,
+        client: &(impl tokio_postgres::GenericClient + Sync),
+        scope: &Scope,
+        company: i64,
+        from: std::time::SystemTime,
+        to: std::time::SystemTime,
+        reason: Option<i64>,
+    ) -> Result<Vec<Value>> {
+        bilibi_company::authorize_work_target(client, scope, company, FLOOR_VIEW).await?;
+        bilibi_company::require_live(client, scope, company).await?;
+        if to <= from {
+            return Err(Error::Capture(
+                "The end of the range must be after its start",
+            ));
+        }
+        let rows = client
+            .query(
+                "SELECT w.reason_id,r.code,r.label,w.item_id,w.unit_id,trim_scale(sum(w.quantity))::text AS quantity,count(*)::bigint AS captures FROM factory_wastage_records w JOIN factory_wastage_reasons r ON r.tenant_id=w.tenant_id AND r.company_id=w.company_id AND r.id=w.reason_id WHERE w.tenant_id=$1 AND w.company_id=$2 AND w.quantity > 0 AND w.occurred_at >= $3 AND w.occurred_at < $4 AND ($5::bigint IS NULL OR w.reason_id=$5) AND NOT EXISTS (SELECT 1 FROM factory_wastage_records later WHERE later.tenant_id=w.tenant_id AND later.company_id=w.company_id AND later.corrects_id=w.id) GROUP BY w.reason_id,r.code,r.label,w.item_id,w.unit_id ORDER BY r.code,w.item_id,w.unit_id",
+                &[&scope.tenant(), &company, &from, &to, &reason],
+            )
+            .await?;
+        Ok(rows
+            .iter()
+            .map(|row| {
+                json!({
+                    "reason_id": row.get::<_, i64>("reason_id"),
+                    "reason_code": row.get::<_, String>("code"),
+                    "reason_label": row.get::<_, String>("label"),
+                    "item_id": row.get::<_, i64>("item_id"),
+                    "unit_id": row.get::<_, i64>("unit_id"),
+                    "quantity": row.get::<_, String>("quantity"),
+                    "records": row.get::<_, i64>("captures"),
+                })
+            })
+            .collect())
     }
     async fn wastage(
         &self,

@@ -57,7 +57,7 @@ fn instant(at: SystemTime) -> String {
         .expect("database timestamp in range")
         .to_string()
 }
-fn time(input: &Value, field: &str) -> Result<SystemTime> {
+pub(crate) fn time(input: &Value, field: &str) -> Result<SystemTime> {
     input[field]
         .as_str()
         .and_then(|s| s.parse::<jiff::Timestamp>().ok())

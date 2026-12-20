@@ -14,24 +14,19 @@ use bilibi_authz::{
 use bilibi_factory_inventory::{
     Decimal, Inventory, MaterialTyping, NewItem, NewLocation, NewUnit, PostingRequest, StockLine,
 };
-use bilibi_factory_product_definition::{
-    NewDefinition, NewResource, NewResourceType, ProductDefinition,
-};
+use bilibi_factory_product_definition::{NewResource, NewResourceType, ProductDefinition};
 use bilibi_tenancy::{ProofFuture, Scope};
 use bilibi_walkthrough_fixture::registry::{Contribution, Provenance};
 use serde_json::{json, Value};
 use std::time::{Duration, SystemTime};
 use tokio_postgres::Transaction;
 
-#[path = "core_products.rs"]
-mod core_products;
-
 bilibi_walkthrough_fixture::walkthrough_vocabulary!();
 bilibi_walkthrough_fixture::walkthrough_module_roles!();
 bilibi_walkthrough_fixture::inventory::submit! { Contribution::new(VOCABULARY,"factory.h6.roles",Provenance {module:"base/authz",source:file!(),line:line!()}, &VocabularyContribution {
     domains:&[],verbs:&[],capabilities:&[] as &[CapabilityDefinition],system_principals:&[],
     roles:&[
-        RoleDefinition {code:"manager",name:"manager",description:"Walkthrough fixture role",grant_all:false,capabilities:&["factory.production-execution.floor.view","factory.production-execution.configuration.view","factory.production-execution.configuration.manage","factory.product-definition.configuration.view","factory.product-definition.configuration.manage","products.view","factory.inventory.configuration.view","factory.inventory.configuration.manage","commerce.inventory.item.create","commerce.inventory.item.view"]},
+        RoleDefinition {code:"manager",name:"manager",description:"Walkthrough fixture role",grant_all:false,capabilities:&["factory.production-execution.floor.view","factory.production-execution.configuration.view","factory.production-execution.configuration.manage","factory.product-definition.configuration.view","factory.product-definition.configuration.manage","products.view","products.manage","factory.inventory.configuration.view","factory.inventory.configuration.manage","commerce.inventory.item.create","commerce.inventory.item.view"]},
         RoleDefinition {code:"viewer",name:"viewer",description:"Walkthrough fixture role",grant_all:false,capabilities:&["factory.production-execution.floor.view"]},
     ],
 }) }
@@ -351,24 +346,28 @@ async fn main() -> Result<(), Error> {
         )
         .await?
         .id;
-    let product = pd
-        .create_definition(
-            db,
-            &manager.scope,
-            1,
-            &NewDefinition {
-                product_id: core_products::goods(
-                    &**db.get().await?,
-                    manager.scope.tenant(),
-                    "H6",
-                    "Operation definition",
-                )
-                .await?,
-                item_id: items[1],
-            },
-        )
-        .await?
-        .product_id;
+    // One plan creates the Core product and links its definition: the second
+    // step's product_id is {"$ref":"1.id"}, resolved when the plan saves.
+    let linked = [
+        op(
+            "core.product.create",
+            json!({"code":"H6","name":"Operation definition","kind":"goods","base_unit":"unit"}),
+        ),
+        op(
+            "factory.product_definition.definition.create",
+            json!({"company_id":1,"product_id":{"$ref":"1.id"},"item_id":items[1]}),
+        ),
+    ];
+    preview(db, &plans, &manager, &linked).await?;
+    let linked = commit(db, &plans, &manager, &json!({}), &linked).await?;
+    let product = linked["results"][0]["result"]["result"]["id"]
+        .as_i64()
+        .ok_or("new product id")?;
+    verify(
+        "a definition links the product an earlier plan step creates",
+        linked["results"][1]["result"]["result"]["definition"]["product_id"].as_i64()
+            == Some(product),
+    )?;
     pd.publish_formula(db, &manager.scope,1,product,&json!({"lines":[
         {"item_id":items[0],"unit_id":units[0],"role":"input","quantity":"3","material_hold_rule":{"hours":2}},
         {"item_id":items[1],"unit_id":units[0],"role":"output","quantity":"3"}]})).await?;

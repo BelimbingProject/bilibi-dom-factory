@@ -664,31 +664,32 @@ async fn main() -> Result<(), Error> {
             .iter()
             .any(|e| e.output_role.as_deref() == Some("trim")),
     )?;
-    refusal(
-        "variance evidence where nothing differs",
-        inventory
-            .record_transform(
-                db,
-                &manager,
-                1,
-                &PostingRequest {
-                    variance: shared("unused"),
-                    ..transform(
-                        "t-2",
-                        vec![StockLine {
-                            identity_id: Some(part_1),
-                            ..line(part, floor, "30")
-                        }],
-                        vec![StockLine {
-                            identity: lot("PIECE-1"),
-                            ..line(piece, floor, "30")
-                        }],
-                    )
-                },
-                &AUTHORITY,
-            )
-            .await,
-        "No variance",
+    let unused = inventory
+        .record_transform(
+            db,
+            &manager,
+            1,
+            &PostingRequest {
+                variance: shared("unused"),
+                ..transform(
+                    "t-2",
+                    vec![StockLine {
+                        identity_id: Some(part_1),
+                        ..line(part, floor, "30")
+                    }],
+                    vec![StockLine {
+                        identity: lot("PIECE-1"),
+                        ..line(piece, floor, "30")
+                    }],
+                )
+            },
+            &AUTHORITY,
+        )
+        .await;
+    verify(
+        "variance evidence where nothing differs names no unit",
+        unused.err().map(|error| error.to_string()).as_deref()
+            == Some("No variance: no native unit differs"),
     )?;
     let second = inventory
         .record_transform(

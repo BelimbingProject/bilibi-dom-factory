@@ -22,6 +22,8 @@ pub enum Error {
     InvalidExecution,
     #[error("Invalid lines")]
     InvalidLines,
+    #[error("Variance required: {0}")]
+    VarianceRequired(String),
     #[error("Invalid material hold rule")]
     InvalidMaterialHoldRule,
     #[error("Invalid hold override")]

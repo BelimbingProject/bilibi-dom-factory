@@ -580,6 +580,66 @@ async fn main() -> Result<(), Error> {
         mat_detail["http_status"] == "200"
             && mat_detail["result"]["properties"] == json!({"grade": "A36"}),
     )?;
+    // With no status vocabulary configured, a material created without a
+    // status takes the neutral default instead of being refused.
+    let clear_statuses = json!({"operations":[{
+        "key": "factory.inventory.item_settings.configure",
+        "input": {"company_id": 1, "default_currency_code": "USD"}
+    }]});
+    let cleared = curl(
+        &origin,
+        &manager_token,
+        "POST",
+        "/api/v1/plans/commit",
+        Some(&clear_statuses),
+    )?;
+    verify("item statuses cleared", cleared["http_status"] == "200")?;
+    let default_mat = json!({"operations":[{
+        "key": "factory.inventory.material.create",
+        "input": {
+            "company_id": 1,
+            "sku": "PARITY-MAT-2",
+            "title": "Default status plate",
+            "native_unit_id": page_unit_id,
+            "material_type_id": null,
+            "properties": {}
+        }
+    }]});
+    let default_saved = curl(
+        &origin,
+        &manager_token,
+        "POST",
+        "/api/v1/plans/commit",
+        Some(&default_mat),
+    )?;
+    let default_item = default_saved["results"][0]["result"]["result"]["record"]["item_id"]
+        .as_i64()
+        .ok_or("default material item id")?;
+    let default_status: String = db
+        .get()
+        .await?
+        .query_one(
+            "SELECT status FROM commerce_inventory_items WHERE id=$1",
+            &[&default_item],
+        )
+        .await?
+        .get(0);
+    verify(
+        "a material created without a status takes the neutral default",
+        default_status == "ACTIVE",
+    )?;
+    let restore_statuses = json!({"operations":[{
+        "key": "factory.inventory.item_settings.configure",
+        "input": {"company_id": 1, "statuses": ["Ready"], "default_currency_code": "USD"}
+    }]});
+    let restored = curl(
+        &origin,
+        &manager_token,
+        "POST",
+        "/api/v1/plans/commit",
+        Some(&restore_statuses),
+    )?;
+    verify("item statuses restored", restored["http_status"] == "200")?;
     let mat_update = json!({"operations":[{
         "key": "factory.inventory.material.update",
         "input": {

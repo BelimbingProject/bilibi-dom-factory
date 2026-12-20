@@ -775,6 +775,78 @@ async fn main() -> Result<(), Error> {
             .any(|unit| unit.variance.starts_with('-') || unit.variance.starts_with('1')),
     )?;
     refusal(
+        "evidence for a unit with no difference is named beside the real one",
+        pe.complete_operation(
+            db,
+            &manager,
+            1,
+            order.id,
+            Source::Live,
+            &Completion {
+                request_id: "run-extra-variance".into(),
+                inputs: vec![
+                    StockLine {
+                        identity_id: Some(aged_3),
+                        ..line(held, store, "10")
+                    },
+                    StockLine {
+                        identity_id: Some(free_lot),
+                        ..line(free, store, "5")
+                    },
+                ],
+                outputs: vec![
+                    StockLine {
+                        identity: lot("P-extra"),
+                        ..line(product_item, floor, "13")
+                    },
+                    StockLine {
+                        identity: lot("T-extra"),
+                        ..line(trim, floor, "1")
+                    },
+                ],
+                variance: Some(Variance::Units(vec![
+                    UnitVariance {
+                        unit_id: kg.id,
+                        evidence: "scale drift".into(),
+                        reconciliation_basis: "weighed".into(),
+                    },
+                    UnitVariance {
+                        unit_id: 9999,
+                        evidence: "unused".into(),
+                        reconciliation_basis: "none".into(),
+                    },
+                ])),
+                ..blend("run-extra-variance", aged)
+            },
+        )
+        .await,
+        "unit 9999 has no difference",
+    )?;
+    refusal(
+        "an omitted operation item is named against the formula",
+        pe.complete_operation(
+            db,
+            &manager,
+            1,
+            order.id,
+            Source::Live,
+            &Completion {
+                request_id: "run-omitted".into(),
+                inputs: vec![StockLine {
+                    identity_id: Some(free_lot),
+                    ..line(free, store, "5")
+                }],
+                outputs: vec![StockLine {
+                    identity: lot("P-omitted"),
+                    ..line(product_item, floor, "14")
+                }],
+                ..blend("run-omitted", aged)
+            },
+        )
+        .await,
+        &format!("item {held} input: recorded 0, formula 10"),
+    )?;
+    refusal(
         "a short run without variance evidence",
         pe.complete_operation(
             db,
@@ -793,6 +865,157 @@ async fn main() -> Result<(), Error> {
         )
         .await,
         "Variance required",
+    )?;
+
+    // A formula that defines a cross-unit conversion explains its native-unit
+    // difference: 500 g in and 0.4 kg out needs no hand-written variance.
+    let g = inventory
+        .create_unit(
+            db,
+            &manager,
+            1,
+            &NewUnit {
+                code: "g".into(),
+                name: "Gram".into(),
+            },
+        )
+        .await?
+        .id;
+    let grams = inventory
+        .define_conversion(db, &manager, 1, free, g, decimal("0.001"))
+        .await?;
+    let varout = inventory
+        .create_material(
+            db,
+            &manager,
+            1,
+            &NewItem {
+                sku: "XP-VAROUT".into(),
+                title: "XP-VAROUT".into(),
+                status: Some("active".into()),
+                currency_code: Some("MYR".into()),
+                ..Default::default()
+            },
+            kg.id,
+            &MaterialTyping::default(),
+        )
+        .await?
+        .item_id;
+    let vari = pd
+        .create_definition(
+            db,
+            &manager,
+            1,
+            &NewDefinition {
+                product_id: core_products::goods(
+                    &**client,
+                    manager.tenant(),
+                    "P-VAR",
+                    "Variance product",
+                )
+                .await?,
+                item_id: varout,
+            },
+        )
+        .await?;
+    pd.publish_formula(
+        db,
+        &manager,
+        1,
+        vari.product_id,
+        &json!({"lines":[
+        {"item_id":free,"unit_id":g,"role":"input","quantity":"500"},
+        {"item_id":varout,"unit_id":kg.id,"role":"output","quantity":"0.4"}]}),
+    )
+    .await?;
+    pd.publish_routing(db, &manager, 1, vari.product_id, &json!({"operations":[{"code":"weigh","sequence":1,"inputs":[free],"outputs":[varout],"allowed_resource_ids":[r1]}]})).await?;
+    let variance_order = pe
+        .create_order(
+            db,
+            &manager,
+            1,
+            &NewOrder {
+                work_plan: Default::default(),
+                code: "ORD-VAR".into(),
+                kind: OrderKind::Order,
+                product_id: vari.product_id,
+                formula_version: 1,
+                routing_version: 1,
+                demand_ref: None,
+            },
+        )
+        .await?;
+    pe.release_order(db, &manager, 1, variance_order.id, Some(1))
+        .await?;
+    pe.start_order(db, &manager, 1, variance_order.id, Some(2))
+        .await?;
+    let weigh = |request_id: &str, quantity: &str, made: &str| Completion {
+        request_id: request_id.into(),
+        operation_code: "weigh".into(),
+        resource_id: r1,
+        operator_type: "user".into(),
+        operator_id: manager.user(),
+        started_at: started,
+        completed_at: completed,
+        evidence: "formula run".into(),
+        inputs: vec![StockLine {
+            unit_id: Some(g),
+            conversion_version: Some(grams.version),
+            identity_id: Some(free_lot),
+            ..line(free, store, quantity)
+        }],
+        outputs: vec![StockLine {
+            identity: lot(&format!("VAROUT-{request_id}")),
+            ..line(varout, floor, made)
+        }],
+        variance: None,
+        hold_override: None,
+    };
+    let explained = pe
+        .complete_operation(
+            db,
+            &manager,
+            1,
+            variance_order.id,
+            Source::Live,
+            &weigh("run-formula", "500", "0.4"),
+        )
+        .await?;
+    verify(
+        "a formula-matching cross-unit run records the formula's variance",
+        explained.variance.is_some(),
+    )?;
+    refusal(
+        "a run off the formula is refused with what differs",
+        pe.complete_operation(
+            db,
+            &manager,
+            1,
+            variance_order.id,
+            Source::Live,
+            &weigh("run-off-formula", "400", "0.5"),
+        )
+        .await,
+        "recorded 0.4, formula 0.5",
+    )?;
+    // A new conversion version must not turn an identical retry into a
+    // conflict: the derived variance is not part of the retry fingerprint.
+    inventory
+        .define_conversion(db, &manager, 1, free, g, decimal("0.002"))
+        .await?;
+    let replayed = pe
+        .complete_operation(
+            db,
+            &manager,
+            1,
+            variance_order.id,
+            Source::Live,
+            &weigh("run-formula", "500", "0.4"),
+        )
+        .await?;
+    verify(
+        "an identical retry returns the original after a conversion changes",
+        replayed.id == explained.id,
     )?;
 
     println!("== validation and atomicity");

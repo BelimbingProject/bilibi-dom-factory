@@ -482,7 +482,7 @@ reads.
 
 | Key | Scopes | Default |
 | --- | --- | --- |
-| `factory.inventory.item_statuses` | tenant, company | none: any non-blank status is accepted |
+| `factory.inventory.item_statuses` | tenant, company | none: any non-blank status is accepted; a new item without one is `ACTIVE` |
 | `factory.inventory.default_currency_code` | tenant, company | none: each item names its own currency |
 | `factory.inventory.delivery_location_code` | tenant, company | none: deliveries of tracked finished goods wait until you set a location code |
 | `factory.inventory.receiving_location_code` | tenant, company | none: purchase receipts without a named location land in receiving exceptions until set |

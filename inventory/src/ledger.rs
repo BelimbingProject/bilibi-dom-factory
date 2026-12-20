@@ -681,10 +681,30 @@ async fn variance(
         .iter()
         .any(|(unit, _)| !named.contains_key(unit))
     {
-        return Err(Error::VarianceRequired);
+        let missing = differences
+            .iter()
+            .filter(|(unit, _)| !named.contains_key(unit))
+            .map(|(unit, difference)| format!("unit {unit} differs by {difference}"))
+            .collect::<Vec<_>>()
+            .join(", ");
+        return Err(Error::VarianceRequired(format!(
+            "{missing}; give variance.shared or variance.units evidence for each differing native unit"
+        )));
     }
     if evidence.is_some() && (differences.is_empty() || named.len() > differences.len()) {
-        return Err(Error::NoVariance);
+        let unused = named
+            .keys()
+            .filter(|unit| !differences.iter().any(|(differing, _)| differing == *unit))
+            .map(i64::to_string)
+            .collect::<Vec<_>>()
+            .join(", ");
+        return Err(Error::NoVariance(
+            match (differences.is_empty(), unused.is_empty()) {
+                (true, true) => "no native unit differs".to_owned(),
+                (true, false) => format!("no native unit differs (evidence names unit {unused})"),
+                (false, _) => format!("unit {unused} has no difference; remove its evidence"),
+            },
+        ));
     }
     Ok(differences
         .into_iter()

@@ -564,6 +564,39 @@ impl ProductDefinition {
         bilibi_company::require_writable(tx.sql(), scope, company, true).await?;
         self.create_definition_inner(tx, scope, company, new).await
     }
+    /// The checks of a definition create that do not need the Core product,
+    /// for a plan whose earlier step creates that product: company access, the
+    /// item, and the item's uniqueness. The product's own checks (exists,
+    /// goods, active, not already defined) run at commit, once the plan has
+    /// resolved the new product's ID.
+    pub(crate) async fn create_definition_preview_on(
+        &self,
+        client: &(impl tokio_postgres::GenericClient + Sync),
+        scope: &Scope,
+        company: i64,
+        item_id: i64,
+    ) -> Result<()> {
+        bilibi_company::authorize_work_target(client, scope, company, contributions::MANAGE)
+            .await?;
+        bilibi_company::require_writable(client, scope, company, true).await?;
+        self.inventory
+            .get_item_on(client, scope, company, item_id)
+            .await?;
+        if client
+            .query_opt(
+                "SELECT 1 FROM factory_product_definitions WHERE tenant_id=$1 AND company_id=$2 AND item_id=$3",
+                &[&scope.tenant(), &company, &item_id],
+            )
+            .await?
+            .is_some()
+        {
+            return Err(Error::Invalid {
+                field: "Item id",
+                message: "has already been taken",
+            });
+        }
+        Ok(())
+    }
     async fn create_definition_inner(
         &self,
         tx: &mut bilibi_database::MutationTransaction<'_>,
