@@ -29,6 +29,9 @@ pub(crate) async fn derive(
 ) -> Result<Option<Variance>> {
     let mut materials: BTreeMap<i64, Material> = BTreeMap::new();
     let mut unit_codes: BTreeMap<i64, String> = BTreeMap::new();
+    // The conversion version each recorded line pins, by item and unit. A
+    // unit two lines pin differently is ambiguous and derives nothing.
+    let mut pinned: BTreeMap<(i64, i64), Option<i32>> = BTreeMap::new();
     let mut records = Vec::new();
     for (role, sign, lines) in [("input", 1, inputs), ("output", -1, outputs)] {
         for line in lines {
@@ -44,6 +47,17 @@ pub(crate) async fn derive(
                 }
             };
             let unit = line.unit_id.unwrap_or(material.native_unit.id);
+            if unit != material.native_unit.id {
+                let key = (line.item_id, unit);
+                match pinned.get(&key) {
+                    Some(previous) if *previous != line.conversion_version => {
+                        pinned.insert(key, None);
+                    }
+                    _ => {
+                        pinned.insert(key, line.conversion_version);
+                    }
+                }
+            }
             let factor = if unit == material.native_unit.id {
                 "1".to_owned()
             } else if line.conversion_version.is_none() {
@@ -98,11 +112,21 @@ pub(crate) async fn derive(
                 material
             }
         };
+        let version = if line.unit_id == material.native_unit.id {
+            None
+        } else {
+            // Only a version a recorded line pinned: the latest conversion is
+            // a choice, not the line's meaning.
+            match pinned.get(&(line.item_id, line.unit_id)).copied().flatten() {
+                Some(version) => Some(version),
+                None => return Ok(None),
+            }
+        };
         let factor = if line.unit_id == material.native_unit.id {
             "1".to_owned()
         } else {
             inventory
-                .get_conversion_on(client, scope, company, line.item_id, line.unit_id, None)
+                .get_conversion_on(client, scope, company, line.item_id, line.unit_id, version)
                 .await
                 .map_err(|error| {
                     Error::VarianceRequired(format!(
