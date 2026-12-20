@@ -1301,8 +1301,17 @@ async fn main() -> Result<(), Error> {
         code: "ORD-IMPORT-ONLY".into(),
         ..new_order.clone()
     };
+    grants
+        .set_system(
+            db,
+            &admin,
+            "factory-import-fixture",
+            "factory.production-execution.import",
+            Some(false),
+        )
+        .await?;
     refusal(
-        "declaring a principal grants nothing",
+        "a denied principal is refused",
         importer.create_order(db, &import_order).await,
         "Access denied",
     )?;

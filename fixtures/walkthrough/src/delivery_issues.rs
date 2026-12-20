@@ -941,7 +941,7 @@ async fn main() -> Result<(), Error> {
             &admin,
             "factory-inventory",
             "factory.inventory.configuration.manage",
-            None,
+            Some(false),
         )
         .await?;
     let d10_first = "delivery:10:revision:1:delivered:line:1";

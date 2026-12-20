@@ -42,7 +42,7 @@ pub(crate) const DELIVERY_LOCATION_KEY: &str = "factory.inventory.delivery_locat
 pub(crate) const RECEIVING_LOCATION_KEY: &str = "factory.inventory.receiving_location_code";
 /// Dedicated location code where returned Commerce sales goods are stocked.
 pub(crate) const RETURN_LOCATION_KEY: &str = "factory.inventory.return_location_code";
-/// Posts delivery deductions and purchase receipt stock movements. The declaration grants nothing by itself.
+/// Posts delivery deductions and purchase receipt stock movements.
 pub(crate) const DELIVERY_PRINCIPAL: &str = "factory-inventory";
 
 macro_rules! provenance {
@@ -67,7 +67,6 @@ inventory::submit! { Contribution::new(OPTIONAL_CAPABILITIES, "factory-inventory
     principal: DELIVERY_PRINCIPAL,
     module: "supply_chain/purchasing",
     capabilities: &["supply-chain.purchasing.view"],
-    standing: true,
 }) }
 
 bilibi_menu::contribute!(
