@@ -263,7 +263,7 @@ A line deducts stock only when the product is one this company makes, the item i
 
 A missing location, an unknown unit, short stock, or stock held only in lots leaves the deduction recorded without a `transaction_id` and records `last_error` / `error_message` while the worker retries. Updating the issue location setting, defining the unit conversion, replenishing stock, publishing a later retry event for the same line, or calling `retry_delivery_deduction` retries the unposted row against current configuration and stock. Once `transaction_id` is set, the same company, delivery and line never deducts again: a repeated event, a later event for that line, or a manual retry does not post a second deduction. The ledger request id is the event key. The posting is an ordinary consumption, so weighted-average cost stays on the ledger path. Evidence names the delivery and the order. The shipment reference is the delivery number when that number fits a context reference, otherwise `delivery:<id>`.
 
-The queue worker `factory/inventory/delivery-deduction` posts the consumption as the `factory-inventory` principal. Grant that principal `factory.inventory.configuration.manage` in the tenant before the deduction can post. The principal declaration grants nothing by itself.
+The queue worker `factory/inventory/delivery-deduction` posts the consumption as the `factory-inventory` principal. That principal holds `factory.inventory.configuration.manage` as installed; if a tenant administrator denies it, deductions stay pending until it is allowed again and retried.
 
 ## Sales returns
 
