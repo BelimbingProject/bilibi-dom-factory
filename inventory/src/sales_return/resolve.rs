@@ -234,14 +234,16 @@ async fn try_settle(
                 return Err(Blocker::Exception {
                     code: "damaged_goods",
                     field: "location_id",
-                    message: "Returned goods are marked damaged. Choose a quarantine or scrap location to stock, or dismiss.".into(),
+                    message: "Goods are marked damaged, so choose a quarantine or scrap location, or dismiss.".into(),
                 });
             }
             Some("for_inspection") => {
                 return Err(Blocker::Exception {
                     code: "inspection_required",
                     field: "location_id",
-                    message: "Returned goods require inspection. Choose a stock location once inspected, or dismiss.".into(),
+                    message:
+                        "Goods need inspection, so choose a location after inspecting, or dismiss."
+                            .into(),
                 });
             }
             _ => {}

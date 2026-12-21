@@ -397,14 +397,14 @@ impl FormulaEditor {
                 &mut self.summary,
                 &mut self.errors,
                 "formula-add-output",
-                "Add at least one output line matching the product's output item.",
+                "Add at least one output line matching the output item of this product.",
             );
         } else if !has_product_output && self.summary.items.is_empty() {
             push_error(
                 &mut self.summary,
                 &mut self.errors,
                 "formula-out-0-item",
-                "At least one output line must match this product definition's output item.",
+                "At least one output line must match the output item of this product definition.",
             );
         }
 
@@ -604,7 +604,7 @@ impl FormulaEditor {
         })?;
         parts.push(render(SubSection {
             title: "Outputs",
-            hint: "Include at least one output line matching this product's output item.",
+            hint: "Include at least one output line matching the output item of this product.",
             action: add_output,
             body: render(Stack { parts: output_rows })?,
         })?);

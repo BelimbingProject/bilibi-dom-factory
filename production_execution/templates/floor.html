@@ -3,7 +3,7 @@
 {% import "feedback.html" as feedback %}
 {% call feedback::flash_group(messages=flash) %}{% endcall %}
 {% call ui::page(id="factory-floor") %}
-{% call ui::header(subtitle="Record what happened on a run: scrapped material, who worked on it, and what its output measured.") %}Shop floor{% endcall %}
+{% call ui::header() %}Shop floor{% endcall %}
 {{ error }}
 {{ body }}
 {% endcall %}

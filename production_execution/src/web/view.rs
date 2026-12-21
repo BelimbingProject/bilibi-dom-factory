@@ -263,7 +263,7 @@ impl Floor {
                 "wastage",
                 "location_id",
                 "Drawn from",
-                "The run's location",
+                "Run location",
                 d,
                 self.locations
                     .iter()
@@ -427,7 +427,7 @@ impl Floor {
             t["id"].as_i64()
                 == bilibi_ui::params::positive_id(Some(s::get(d, "measurement_type_id")))
         }) {
-            after[0].hint = "Choose what was measured to enter its value.".into();
+            after[0].hint = "Choose a measurement type to enter a value.".into();
         }
         after.push(s::field("measurement", "note", "Note (optional)", d));
         let choices = self.choices(
@@ -435,7 +435,7 @@ impl Floor {
             "What was measured",
             "pick_measurement_type",
             s::get(d, "measurement_type_id"),
-            "No active measurement types. An administrator defines them under Measurement types.",
+            "No active measurement types yet, so ask an administrator to add them in Measurement types.",
         )?;
         let form = s::render(s::FormView {
             id: "measurement-form",
@@ -611,7 +611,7 @@ impl Floor {
                 self.allowed.contains(caps::MEASUREMENT_CORRECT),
                 (
                     "No measurements",
-                    "Nothing has been measured on this run's output yet.",
+                    "Nothing measured on this run output yet.",
                 ),
             )?,
         )

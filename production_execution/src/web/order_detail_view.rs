@@ -593,7 +593,7 @@ impl OrderDetail {
                 PendingTransition::Release => ConfirmDialog {
                     id: "order-release-confirm",
                     consequence: "Release this production order?",
-                    detail: "Releasing marks this order ready for the shop floor with its saved formula and routing revisions.",
+                    detail: "Releasing marks this order ready for the shop floor with the saved formula and routing revisions.",
                     confirm: "Release",
                     working: "Releasing…",
                     confirm_event: "confirm_release",

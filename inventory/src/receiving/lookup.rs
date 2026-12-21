@@ -58,7 +58,7 @@ pub(super) async fn resolve_material(
                 code: "item_unresolved",
                 field: "item_id",
                 message: format!(
-                    "Purchase order #{} line {} ({}) has no item reference (SKU). Choose a material to stock.",
+                    "Purchase order #{} line {} ({}) has no SKU, so choose a material to stock.",
                     row.order_number, row.order_line_number, row.description
                 ),
             });
@@ -76,7 +76,7 @@ pub(super) async fn resolve_material(
                 code: "item_unresolved",
                 field: "item_id",
                 message: format!(
-                    "No item with SKU {normalized_sku} exists in Inventory. Create the material or choose an existing one."
+                    "No material matches SKU {normalized_sku}, so create it or choose an existing one."
                 ),
             });
         };
@@ -351,7 +351,7 @@ pub(super) async fn resolve_cost(
         return Err(Blocker::Exception {
             code: "cost_unresolved",
             field: "unit_cost",
-            message: "Receipt has no unit cost and the purchase order line cost could not be read. Enter a unit cost to post.".into(),
+            message: "No unit cost could be read from the receipt or purchase order line, so enter one to post.".into(),
         });
     };
 
@@ -365,7 +365,7 @@ pub(super) async fn resolve_cost(
                 code: "currency_mismatch",
                 field: "unit_cost",
                 message: format!(
-                    "Purchase order currency {po_cur} differs from item currency {item_currency}. Enter a unit cost in {item_currency} to post."
+                    "Order currency {po_cur} differs from item currency {item_currency}, so enter a unit cost in {item_currency}."
                 ),
             });
         }

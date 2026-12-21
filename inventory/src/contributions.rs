@@ -157,27 +157,27 @@ pub(crate) fn currency_valid(value: &Value) -> bool {
 inventory::submit! { Contribution::new(DEFINITIONS, ITEM_STATUSES_KEY, provenance!(), &Setting::Definition(Definition {
     value_type: ValueType::Array, scopes: TENANT_OR_COMPANY, default: || Value::Null, nullable: true, encrypted: false, minimum: None, maximum: None,
     validator: Some(Validator { accepts: statuses_valid, message: "Give distinct, non-blank statuses, or none" }),
-    editor: Some(Editor { group: "Factory", label: "Item statuses", help: "The statuses an item may hold, in order; the first is the default. Unset, any non-blank status is accepted.", capability: Some(CONFIGURATION_MANAGE), reveal_duration_ms: 5_000 }),
+    editor: Some(Editor { group: "Factory", label: "Item statuses", help: "Allowed item statuses in order, defaulting to the first (leave empty to allow any status).", capability: Some(CONFIGURATION_MANAGE), reveal_duration_ms: 5_000 }),
 })) }
 inventory::submit! { Contribution::new(DEFINITIONS, DEFAULT_CURRENCY_KEY, provenance!(), &Setting::Definition(Definition {
     value_type: ValueType::String, scopes: TENANT_OR_COMPANY, default: || json!(null), nullable: true, encrypted: false, minimum: None, maximum: None,
     validator: Some(Validator { accepts: currency_valid, message: "Give a three-letter currency code, or none" }),
-    editor: Some(Editor { group: "Factory", label: "Default item currency", help: "ISO 4217 code an item takes when none is given. Unset, each item names its own.", capability: Some(CONFIGURATION_MANAGE), reveal_duration_ms: 5_000 }),
+    editor: Some(Editor { group: "Factory", label: "Default item currency", help: "Default three-letter currency code for new items when none is given.", capability: Some(CONFIGURATION_MANAGE), reveal_duration_ms: 5_000 }),
 })) }
 inventory::submit! { Contribution::new(DEFINITIONS, DELIVERY_LOCATION_KEY, provenance!(), &Setting::Definition(Definition {
     value_type: ValueType::String, scopes: TENANT_OR_COMPANY, default: || json!(null), nullable: true, encrypted: false, minimum: None, maximum: None,
     validator: Some(Validator { accepts: delivery_location_valid, message: "Enter a location code in uppercase, or leave this empty" }),
-    editor: Some(Editor { group: "Factory", label: "Finished goods issue location", help: "Enter the location code stock should leave when a tracked finished good is delivered. Example: MAIN. Leave this empty and deliveries of those goods wait until you set it.", capability: Some(CONFIGURATION_MANAGE), reveal_duration_ms: 5_000 }),
+    editor: Some(Editor { group: "Factory", label: "Finished goods issue location", help: "Location code issued on finished-good deliveries, such as MAIN, or leave empty to hold deliveries.", capability: Some(CONFIGURATION_MANAGE), reveal_duration_ms: 5_000 }),
 })) }
 inventory::submit! { Contribution::new(DEFINITIONS, RECEIVING_LOCATION_KEY, provenance!(), &Setting::Definition(Definition {
     value_type: ValueType::String, scopes: TENANT_OR_COMPANY, default: || json!(null), nullable: true, encrypted: false, minimum: None, maximum: None,
     validator: Some(Validator { accepts: delivery_location_valid, message: "Enter a location code in uppercase, or leave this empty" }),
-    editor: Some(Editor { group: "Factory", label: "Purchase receiving location", help: "Enter the default location code where received purchase order goods are stocked when a receipt does not name one. Example: RECEIVING. Leave empty to send receipts without a location to receiving exceptions.", capability: Some(CONFIGURATION_MANAGE), reveal_duration_ms: 5_000 }),
+    editor: Some(Editor { group: "Factory", label: "Purchase receiving location", help: "Default location code for purchase receipts without one, such as RECEIVING, or leave empty to hold them as exceptions.", capability: Some(CONFIGURATION_MANAGE), reveal_duration_ms: 5_000 }),
 })) }
 inventory::submit! { Contribution::new(DEFINITIONS, RETURN_LOCATION_KEY, provenance!(), &Setting::Definition(Definition {
     value_type: ValueType::String, scopes: TENANT_OR_COMPANY, default: || json!(null), nullable: true, encrypted: false, minimum: None, maximum: None,
     validator: Some(Validator { accepts: delivery_location_valid, message: "Enter a location code in uppercase, or leave this empty" }),
-    editor: Some(Editor { group: "Factory", label: "Sales return location", help: "Enter the location code where returned goods from Commerce sales returns are stocked. Example: RETURNS. Returned goods stay segregated here until inspected; leave empty to hold sales returns as exceptions.", capability: Some(CONFIGURATION_MANAGE), reveal_duration_ms: 5_000 }),
+    editor: Some(Editor { group: "Factory", label: "Sales return location", help: "Location code holding Commerce sales returns until inspected, such as RETURNS, or leave empty to hold them as exceptions.", capability: Some(CONFIGURATION_MANAGE), reveal_duration_ms: 5_000 }),
 })) }
 
 // Bilimbi `priv/web_routes.exs`: five pages behind the configuration view

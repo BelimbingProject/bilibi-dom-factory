@@ -114,7 +114,7 @@ pub(super) async fn render_tab(
     let empty = if exceptions.company_id.is_none() {
         EmptyState::missing(
             "Select a company",
-            "Choose a workplace in the top bar to view its receiving exceptions.",
+            "Choose a workplace in the top bar to view receiving exceptions.",
         )
     } else if !list.search.trim().is_empty() || !status_filter.is_empty() {
         let mut empty = EmptyState::missing(
@@ -302,7 +302,7 @@ fn render_location_modal(form: &ReceivingLocationForm, catalog: &Catalog) -> Res
         .label("Default receiving location")
         .value(&form.location_code)
         .placeholder("Search locations")
-        .hint("Used when a purchase receipt does not name a warehouse or location. Leave empty to require manual resolution.")
+        .hint("Leave empty to resolve receipts without a location by hand.")
         .options(options)
         .errors(
             form.errors
@@ -334,7 +334,7 @@ fn render_location_modal(form: &ReceivingLocationForm, catalog: &Catalog) -> Res
     render(Modal {
         id: "receiving-location-modal",
         title: "Default receiving location",
-        description: "Choose where received purchase order stock is placed when a receipt carries no location.",
+        description: "",
         cancel_event: "cancel_receiving_location",
         width: ModalWidth::Narrow,
         close_icon: true,
@@ -354,7 +354,6 @@ fn render_resolve_modal(form: &ResolveForm, catalog: &Catalog) -> Result<Html> {
             .label("Material")
             .value(&form.item_id)
             .placeholder("Search materials")
-            .hint("Choose the stocked material this receipt line adds.")
             .options(catalog.material_choices())
             .errors(form.errors.field_errors("item_id", "Material")),
     )?);
@@ -363,7 +362,6 @@ fn render_resolve_modal(form: &ResolveForm, catalog: &Catalog) -> Result<Html> {
             .label("Location")
             .value(&form.location_id)
             .placeholder("Search locations")
-            .hint("Where the received stock will be placed.")
             .options(catalog.location_choices())
             .errors(form.errors.field_errors("location_id", "Location")),
     )?);
@@ -380,7 +378,7 @@ fn render_resolve_modal(form: &ResolveForm, catalog: &Catalog) -> Result<Html> {
             .prompt(format!("Use receipt unit ({})", form.unit_code))
             .options(choices(&unit_options))
             .value(&form.unit_id)
-            .hint("Leave blank to match the receipt line's unit.")
+            .hint("Leave blank to match the receipt line unit.")
             .errors(form.errors.field_errors("unit_id", "Unit")),
     )?);
     fields.push(&render(
@@ -395,7 +393,7 @@ fn render_resolve_modal(form: &ResolveForm, catalog: &Catalog) -> Result<Html> {
             .label("Unit cost per native unit")
             .value(&form.unit_cost)
             .attr("inputmode", "decimal")
-            .hint("Optional cost in the item's currency; required when the PO currency differs.")
+            .hint("Required when the purchase order currency differs from the item currency.")
             .errors(form.errors.field_errors("unit_cost", "Unit cost")),
     )?);
 

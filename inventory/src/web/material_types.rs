@@ -315,10 +315,7 @@ impl MaterialTypes {
             &self.columns,
             "grid",
             rows,
-            EmptyState::missing(
-                "No material types",
-                "Create a type to define its properties.",
-            ),
+            EmptyState::missing("No material types", "Create a type to define properties."),
             true,
         )?);
         if self.confirming.is_some() {
@@ -335,7 +332,7 @@ impl MaterialTypes {
             PageVariant::List,
             Header {
                 title: text("Material types"),
-                subtitle: "Define the properties that a company's materials record.",
+                subtitle: "",
                 actions,
                 ..Header::default()
             },

@@ -259,7 +259,7 @@ impl OrdersList {
             title: "New production order",
             cancel_event: "close_create",
             width: ModalWidth::Wide,
-            description: "Pin an active product's published formula and routing revisions.",
+            description: "",
             close_icon: true,
             body: form,
             ..Modal::default()
@@ -375,7 +375,7 @@ impl OrdersList {
             variant: PageVariant::List,
             back: Html::EMPTY,
             title: Html::text("Production orders"),
-            subtitle: "Create, release, start, execute, and close production orders.",
+            subtitle: "",
             title_actions: Html::EMPTY,
             actions,
             body: s::render(Stack { parts })?,

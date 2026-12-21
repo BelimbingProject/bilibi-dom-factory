@@ -400,7 +400,7 @@ impl RoutingEditor {
         }
         let mut issues = Vec::new();
         if !produces_product {
-            issues.push("no operation outputs the product definition's output item");
+            issues.push("no operation outputs the output item of this product definition");
         }
         if extra_input {
             issues.push("a step uses an input item not listed in the latest formula");

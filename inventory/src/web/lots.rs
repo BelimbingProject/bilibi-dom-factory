@@ -11,8 +11,7 @@ use std::{
     sync::{Arc, LazyLock},
 };
 
-pub(super) const DESCRIPTION: &str =
-    "Lots and units created on receipts, with stock status from their positions.";
+pub(super) const DESCRIPTION: &str = "";
 
 const PAGE_SIZES: [u64; 3] = [25, 50, 100];
 

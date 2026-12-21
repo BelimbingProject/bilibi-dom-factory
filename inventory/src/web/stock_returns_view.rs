@@ -113,7 +113,7 @@ pub(super) async fn render_tab(
     let empty = if returns.company_id.is_none() {
         EmptyState::missing(
             "Select a company",
-            "Choose a workplace in the top bar to view its sales return exceptions.",
+            "Choose a workplace in the top bar to view sales return exceptions.",
         )
     } else if !list.search.trim().is_empty() || !status_filter.is_empty() {
         let mut empty = EmptyState::missing(
@@ -283,7 +283,7 @@ fn render_location_modal(form: &ReturnLocationForm, catalog: &Catalog) -> Result
             .label("Sales return location")
             .value(&form.location_code)
             .placeholder("Search locations")
-            .hint("Segregated return or inspection warehouse where returned goods are stocked. Leave empty to hold returns as exceptions.")
+            .hint("Leave empty to hold returned goods as exceptions.")
             .options(options)
             .errors(
                 form.errors
@@ -315,7 +315,7 @@ fn render_location_modal(form: &ReturnLocationForm, catalog: &Catalog) -> Result
     render(Modal {
         id: "return-location-modal",
         title: "Sales return location",
-        description: "Choose where returned goods from Commerce sales returns are stocked.",
+        description: "",
         cancel_event: "cancel_return_location",
         width: ModalWidth::Narrow,
         close_icon: true,
@@ -335,7 +335,7 @@ fn render_resolve_modal(form: &ResolveReturnForm, catalog: &Catalog) -> Result<H
             .label("Material (optional override)")
             .value(&form.item_id)
             .placeholder("Search materials")
-            .hint("Leave blank to use Product Definition's finished-yield material.")
+            .hint("Leave blank to use the finished-yield material.")
             .options(catalog.material_choices())
             .errors(form.errors.field_errors("item_id", "Material")),
     )?);
@@ -344,7 +344,6 @@ fn render_resolve_modal(form: &ResolveReturnForm, catalog: &Catalog) -> Result<H
             .label("Location")
             .value(&form.location_id)
             .placeholder("Search locations")
-            .hint("Where the returned goods will be placed.")
             .options(catalog.location_choices())
             .errors(form.errors.field_errors("location_id", "Location")),
     )?);
@@ -361,7 +360,7 @@ fn render_resolve_modal(form: &ResolveReturnForm, catalog: &Catalog) -> Result<H
             .label("Unit (optional override)")
             .value(&form.unit_id)
             .placeholder(format!("Use return unit ({})", form.unit_code))
-            .hint("Leave blank to match the return line's unit.")
+            .hint("Leave blank to match the return line unit.")
             .options(unit_options)
             .errors(form.errors.field_errors("unit_id", "Unit")),
     )?);

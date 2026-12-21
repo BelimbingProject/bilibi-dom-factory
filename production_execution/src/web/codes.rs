@@ -68,16 +68,14 @@ impl Kind {
             Self::Labour => {
                 "The roles people work in on a run, as they clock in on the shop floor."
             }
-            Self::Measurement => {
-                "What operators measure on a run's output, with its unit and the limits a value is flagged outside."
-            }
+            Self::Measurement => "What operators measure on a run output, with unit and limits.",
         }
     }
     fn empty(self) -> &'static str {
         match self {
             Self::Wastage => "Add the reasons operators may give for scrapped material.",
             Self::Labour => "Add the roles people may clock in as.",
-            Self::Measurement => "Add what operators measure on a run's output.",
+            Self::Measurement => "Add what operators measure on a run output.",
         }
     }
     fn measurement(self) -> bool {
@@ -349,7 +347,7 @@ impl Codes {
             }
             "Code, value type, and unit are fixed once created. Changed limits apply to new measurements only."
         } else {
-            fields[0].hint = "Fixed once created, so recorded history keeps its meaning.".into();
+            fields[0].hint = "Fixed once created.".into();
             ""
         };
         if existing {
