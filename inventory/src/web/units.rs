@@ -206,6 +206,8 @@ impl Units {
                 .value(&self.form.code);
             if existing {
                 code = code.readonly();
+            } else {
+                code = code.hint("Fixed once created.");
             }
             body.push(&editor(
                 "unit-editor",
@@ -265,7 +267,7 @@ impl Units {
             PageVariant::List,
             Header {
                 title: text("Units"),
-                subtitle: "Company units used by materials and conversions. Codes stay stable after creation.",
+                subtitle: "",
                 actions,
                 ..Header::default()
             },

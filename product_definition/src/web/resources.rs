@@ -448,7 +448,7 @@ impl Resources {
             flash: self.notice.flash_map(),
             id: "resources-index",
             title: "Resources",
-            subtitle: "Register a resource against a company type and its property definitions.",
+            subtitle: "",
             actions,
             body,
             dialog,

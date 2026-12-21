@@ -625,7 +625,7 @@ impl Materials {
             PageVariant::List,
             Header {
                 title: text("Materials"),
-                subtitle: "Register an item with a native unit, material type, and typed values.",
+                subtitle: "",
                 actions,
                 ..Header::default()
             },

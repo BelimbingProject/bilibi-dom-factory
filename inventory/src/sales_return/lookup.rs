@@ -167,7 +167,8 @@ pub(super) async fn resolve_location(
         return Err(Blocker::Exception {
             code: "location_unresolved",
             field: "location_id",
-            message: "No Sales return location is configured. Set Sales return location or choose a location to stock.".into(),
+            message: "Set a Sales return location or choose a location to restock this return."
+                .into(),
         });
     };
     let found = tx

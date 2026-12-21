@@ -312,7 +312,7 @@ impl Conversions {
             PageVariant::List,
             Header {
                 title: text("Conversions"),
-                subtitle: "Each change publishes a new factor version. Earlier versions remain available for posted transactions.",
+                subtitle: "Changes publish a new factor version for later transactions.",
                 ..Header::default()
             },
             "conversion-error",
@@ -446,7 +446,7 @@ impl Conversions {
             id: "conversion-publish-modal",
             title: &format!("Publish conversion · {}", selected.sku),
             description: &format!(
-                "Publish a new factor version relative to {}. Earlier versions stay available for posted transactions.",
+                "Publishes a new factor version relative to {}.",
                 selected.native_unit.code
             ),
             cancel_event: "close_publish",
@@ -484,7 +484,7 @@ fn conversion_modal_errors(error: bilibi_agent_api::Error) -> Result<ModalErrors
                             remapped
                                 .entry("unit_id".into())
                                 .or_default()
-                                .push("cannot be the material's native unit".into());
+                                .push("cannot be the native unit of the material".into());
                         } else {
                             remapped.entry("request".into()).or_default().push(message);
                         }

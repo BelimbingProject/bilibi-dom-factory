@@ -460,7 +460,7 @@ impl ExecutionDraft {
             title: "Record operation execution",
             cancel_event: "close_execution",
             width: ModalWidth::Wide,
-            description: "Post actual inputs and outputs atomically to Inventory.",
+            description: "",
             close_icon: true,
             body: s::render(Stack { parts })?,
             ..Modal::default()

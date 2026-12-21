@@ -54,7 +54,7 @@ pub(super) fn posting_modal(form: &PostForm, catalog: &Catalog) -> Result<Html> 
         "item_id",
         "Material",
         &form.item_id,
-        "Stock is recorded against a material.",
+        "",
         catalog.material_choices(),
         &form.errors.field_errors("item_id", "Material"),
     ))?);
@@ -64,7 +64,7 @@ pub(super) fn posting_modal(form: &PostForm, catalog: &Catalog) -> Result<Html> 
                 "from_location_id",
                 "From location",
                 &form.from_location_id,
-                "Where the stock is now.",
+                "",
                 catalog,
                 "from_location_id",
                 "From location",
@@ -74,7 +74,7 @@ pub(super) fn posting_modal(form: &PostForm, catalog: &Catalog) -> Result<Html> 
                 "to_location_id",
                 "To location",
                 &form.to_location_id,
-                "Where the stock is going.",
+                "",
                 catalog,
                 "to_location_id",
                 "To location",
@@ -82,16 +82,16 @@ pub(super) fn posting_modal(form: &PostForm, catalog: &Catalog) -> Result<Html> 
             )?);
         }
         PostAction::Receipt | PostAction::Issue | PostAction::Count => {
-            let (label, hint) = if form.action == PostAction::Count {
-                ("Location counted", "The place you counted.")
+            let label = if form.action == PostAction::Count {
+                "Location counted"
             } else {
-                ("Location", "Where this quantity sits.")
+                "Location"
             };
             fields.push(&location_combo(
                 "location_id",
                 label,
                 &form.location_id,
-                hint,
+                "",
                 catalog,
                 "location_id",
                 "Location",
@@ -112,7 +112,7 @@ pub(super) fn posting_modal(form: &PostForm, catalog: &Catalog) -> Result<Html> 
             Field::in_form("posting", "identity_code")
                 .label("Lot or unit code")
                 .value(&form.identity_code)
-                .hint("Unique for this material. This is how you create a lot.")
+                .hint("Unique code for this material.")
                 .errors(
                     form.errors
                         .field_errors("identity_code", "Lot or unit code"),
@@ -146,7 +146,6 @@ pub(super) fn posting_modal(form: &PostForm, catalog: &Catalog) -> Result<Html> 
                 .value(&form.quantity)
                 .attr("inputmode", "decimal")
                 .required()
-                .hint("A positive quantity in the material's native unit.")
                 .errors(form.errors.field_errors("quantity", "Quantity")),
         )?);
         let observation = if form.observation.is_empty() {
@@ -159,8 +158,7 @@ pub(super) fn posting_modal(form: &PostForm, catalog: &Catalog) -> Result<Html> 
                 .label("How the quantity was taken")
                 .kind(InputKind::Select)
                 .value(observation)
-                .options(observation_choices())
-                .hint("Measured, declared or counted. The ledger keeps the word you choose."),
+                .options(observation_choices()),
         )?);
     }
     fields.push(&super::render(
@@ -177,7 +175,7 @@ pub(super) fn posting_modal(form: &PostForm, catalog: &Catalog) -> Result<Html> 
                 .label("Unit cost")
                 .value(&form.unit_cost)
                 .attr("inputmode", "decimal")
-                .hint("Optional cost per native unit. Leave blank to book the receipt at zero until you settle it."),
+                .hint("Leave blank to book at zero until settled."),
         )?);
     }
     let mut actions = Vec::new();
@@ -220,15 +218,11 @@ pub(super) fn posting_modal(form: &PostForm, catalog: &Catalog) -> Result<Html> 
         id: "posting-modal",
         title: form.action.title(),
         description: match form.action {
-            PostAction::Receipt => {
-                "Posts a receipt. A lot or unit code on the line creates that identity."
-            }
+            PostAction::Receipt => "Enter a lot or unit code to create one on this receipt.",
             PostAction::Transfer => {
                 "Moves stock between two locations and keeps any lot or unit you cite."
             }
-            PostAction::Issue => {
-                "Draws stock out. An issue and a consumption are the same posting."
-            }
+            PostAction::Issue => "Removes stock from a location for an issue or consumption.",
             PostAction::Count => {
                 "Posts the difference between the count and the book as a correction."
             }
@@ -252,7 +246,7 @@ fn count_fields(form: &PostForm, catalog: &Catalog, item_id: Option<i64>) -> Res
             .label("Book quantity")
             .value(&book)
             .attr("readonly", "readonly")
-            .hint("Show book quantity after you choose the material and location. The adjustment is your count minus this figure."),
+            .hint("Adjustment equals counted quantity minus this figure."),
     )?;
     body.push(&super::render(
         Field::in_form("posting", "counted_quantity")
@@ -260,7 +254,6 @@ fn count_fields(form: &PostForm, catalog: &Catalog, item_id: Option<i64>) -> Res
             .value(&form.counted_quantity)
             .attr("inputmode", "decimal")
             .required()
-            .hint("The quantity you found, in the material's native unit.")
             .errors(
                 form.errors
                     .field_errors("counted_quantity", "Counted quantity"),
@@ -270,7 +263,7 @@ fn count_fields(form: &PostForm, catalog: &Catalog, item_id: Option<i64>) -> Res
         "corrects_transaction_id",
         "Movement to correct",
         &form.corrects_transaction_id,
-        "A count adjusts an earlier movement. It does not replace the ledger.",
+        "Adjusts an earlier movement without replacing the ledger.",
         catalog.transaction_choices(item_id),
         &form
             .errors
@@ -282,7 +275,6 @@ fn count_fields(form: &PostForm, catalog: &Catalog, item_id: Option<i64>) -> Res
             .kind(InputKind::Textarea)
             .value(&form.reason)
             .required()
-            .hint("What the count found, in words a later reader can check.")
             .errors(form.errors.field_errors("reason", "Reason")),
     )?);
     body.push(&super::render(
@@ -290,7 +282,7 @@ fn count_fields(form: &PostForm, catalog: &Catalog, item_id: Option<i64>) -> Res
             .label("Unit cost of the adjustment")
             .value(&form.unit_cost)
             .attr("inputmode", "decimal")
-            .hint("Per native unit. Leave blank to record the quantity change at zero cost.")
+            .hint("Leave blank to record this adjustment at zero cost.")
             .errors(form.errors.field_errors("unit_cost", "Unit cost")),
     )?);
     Ok(body)
@@ -352,7 +344,6 @@ pub(super) fn location_modal(form: &LocationForm) -> Result<Html> {
             .label("Name")
             .value(&form.name)
             .required()
-            .hint("The name people see when they pick a location.")
             .errors(form.errors.field_errors("name", "Name")),
     )?);
     fields.push(&super::render(
@@ -382,8 +373,7 @@ pub(super) fn location_modal(form: &LocationForm) -> Result<Html> {
     super::render(Modal {
         id: "location-modal",
         title: "Add a location",
-        description:
-            "Locations are the places stock can sit. Create one before you receive into it.",
+        description: "",
         cancel_event: "cancel_location",
         width: ModalWidth::Narrow,
         close_icon: true,

@@ -361,10 +361,7 @@ impl Types {
             &self.columns,
             self.rows()?,
             true,
-            (
-                "No resource types",
-                "Create a type to define its properties.",
-            ),
+            ("No resource types", "Create a type to define properties."),
         )?;
         let mut body = self.notice.alert("resource-type-error")?;
         body.push(&self.editor()?);
@@ -404,7 +401,7 @@ impl Types {
             flash: self.notice.flash_map(),
             id: "resource-types-index",
             title: "Resource types",
-            subtitle: "Define the properties that a company's resources record.",
+            subtitle: "",
             actions,
             body,
             dialog,

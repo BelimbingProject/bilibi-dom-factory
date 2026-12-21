@@ -495,7 +495,7 @@ impl Valuation {
 
     fn render_cost_basis_modal(display: &DisplayContext, draft: &CostBasisDraft) -> Result<Html> {
         let description = format!(
-            "Entry #{} · {} · {} on {} ({}). Append a landed or invoice cost delta without altering prior rows.",
+            "Adds a cost adjustment for entry #{} ({}, {} on {}, {}).",
             draft.transaction_entry_id,
             draft.sku,
             quantity_with_unit(&draft.native_quantity, &draft.unit_code),

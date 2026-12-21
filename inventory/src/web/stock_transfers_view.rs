@@ -97,7 +97,7 @@ pub(super) async fn render_tab(
     let empty = if transfers.company_id.is_none() {
         EmptyState::missing(
             "Select a company",
-            "Choose a workplace in the top bar to view its warehouse transfer exceptions.",
+            "Choose a workplace in the top bar to view warehouse transfer exceptions.",
         )
     } else if !list.search.trim().is_empty() || !status_filter.is_empty() {
         let mut empty = EmptyState::missing(
@@ -320,7 +320,6 @@ fn render_resolve_modal(form: &ResolveTransferForm, catalog: &Catalog) -> Result
             .label("Material")
             .value(&form.item_id)
             .placeholder("Search materials")
-            .hint("Choose the stocked material this transfer line moves.")
             .options(catalog.material_choices())
             .errors(form.errors.field_errors("item_id", "Material")),
     )?);
@@ -353,7 +352,6 @@ fn render_resolve_modal(form: &ResolveTransferForm, catalog: &Catalog) -> Result
             .label("To location")
             .value(&form.to_location_id)
             .placeholder("Search locations")
-            .hint("Stock location this movement arrives at.")
             .options(catalog.location_choices())
             .errors(form.errors.field_errors("to_location_id", "To location")),
         )?);
@@ -371,7 +369,7 @@ fn render_resolve_modal(form: &ResolveTransferForm, catalog: &Catalog) -> Result
             .prompt(format!("Use transfer unit ({})", form.unit_code))
             .options(choices(&unit_options))
             .value(&form.unit_id)
-            .hint("Leave blank to match the event's unit.")
+            .hint("Leave blank to match the transfer unit.")
             .errors(form.errors.field_errors("unit_id", "Unit")),
     )?);
     let lot_options: Vec<Choice> = catalog
@@ -391,9 +389,7 @@ fn render_resolve_modal(form: &ResolveTransferForm, catalog: &Catalog) -> Result
             .label("Lot or unit code")
             .value(&form.lot_code)
             .placeholder("Search lots")
-            .hint(
-                "Leave blank to keep the event's lot, or choose an existing lot for this material.",
-            )
+            .hint("Leave blank to keep the transfer lot, or choose an existing lot.")
             .options(lot_options)
             .errors(form.errors.field_errors("lot_code", "Lot code")),
     )?);

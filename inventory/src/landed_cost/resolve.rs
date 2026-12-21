@@ -163,7 +163,7 @@ pub(super) async fn load_receipt_target(
             code: "purchase_receipt_exception",
             field: "purchase_receipt",
             message: format!(
-                "Purchase receipt #{} line {} is in receiving exceptions; resolve the receipt before retrying this landed cost.",
+                "Resolve purchase receipt #{} line {} in receiving exceptions before retrying this landed cost.",
                 receipt.receipt_number, receipt.line_number
             ),
         }),

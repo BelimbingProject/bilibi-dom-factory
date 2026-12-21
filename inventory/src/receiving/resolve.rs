@@ -99,7 +99,7 @@ impl From<Error> for Blocker {
             | Error::InsufficientUnidentifiedStock => Self::Exception {
                 code: "insufficient_stock",
                 field: "purchase_receipt",
-                message: "Stock from the original receipt has already been consumed or moved; reversal cannot take stock negative.".into(),
+                message: "Stock from this receipt was already used or moved, so reversing it would go negative.".into(),
             },
             Error::PeriodClosed(_) => Self::Exception {
                 code: "period_closed",

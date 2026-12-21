@@ -9,7 +9,7 @@ use crate::{Balance, MaterialTransaction};
 use bilibi_database::{Db, Result};
 use serde_json::Value;
 
-pub(super) const DESCRIPTION: &str = "The entries posted for this movement. A count, transfer or issue from here uses the same posting as the stock list.";
+pub(super) const DESCRIPTION: &str = "";
 
 pub(super) struct Movement {
     pub(super) pages: Pages,

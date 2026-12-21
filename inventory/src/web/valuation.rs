@@ -21,8 +21,7 @@ use std::{
     sync::{Arc, LazyLock},
 };
 
-pub(super) const DESCRIPTION: &str =
-    "Review weighted-average stock values and settle receipt or output costs.";
+pub(super) const DESCRIPTION: &str = "";
 
 pub(super) const PAGE_SIZES: [u64; 3] = [25, 50, 100];
 

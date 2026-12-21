@@ -18,7 +18,7 @@ use std::{
     sync::{Arc, LazyLock},
 };
 
-pub(super) const DESCRIPTION: &str = "Receive stock, move it, issue it, and record a count. Production output is listed here and recorded on the shop floor.";
+pub(super) const DESCRIPTION: &str = "";
 
 const PAGE_SIZES: [u64; 3] = [25, 50, 100];
 

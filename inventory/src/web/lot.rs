@@ -10,7 +10,7 @@ use crate::{Identity, IdentityPosition, MaterialTransaction, Trace};
 use bilibi_database::{Db, Result};
 use serde_json::Value;
 
-pub(super) const DESCRIPTION: &str = "Stock status follows the positions of this lot or unit. Transfer, issue or count it here, or from Stock.";
+pub(super) const DESCRIPTION: &str = "";
 
 pub(super) struct Lot {
     pub(super) id: i64,

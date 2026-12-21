@@ -23,8 +23,7 @@ use std::{
     sync::{Arc, LazyLock},
 };
 
-pub(super) const DESCRIPTION: &str =
-    "Preview completed monthly stock valuation and record period closings or recalculations.";
+pub(super) const DESCRIPTION: &str = "";
 
 pub(super) const PAGE_SIZES: [u64; 3] = [25, 50, 100];
 pub(super) const CLOSING_FIELDS: &[(&str, &str, &str)] =

@@ -170,7 +170,7 @@ impl ItemSettings {
             PageVariant::Form,
             Header {
                 title: text("Item settings"),
-                subtitle: "Set the company's item statuses and default currency.",
+                subtitle: "",
                 ..Header::default()
             },
             "item-settings-error",
@@ -196,13 +196,13 @@ fn render_form(form: &Form) -> Result<Html> {
             Field::in_form("settings", "statuses")
                 .kind(InputKind::Textarea)
                 .label("Item statuses")
-                .hint("One status per line. The first is the default. Leave empty to inherit the tenant setting or allow any status.")
+                .hint("One per line, first is default, or leave empty to use the tenant setting.")
                 .value(&form.statuses),
         )?,
         currency: render(
             Field::in_form("settings", "currency")
                 .label("Default currency")
-                .hint("Three-letter currency code. Leave empty to inherit or require a currency on each item.")
+                .hint("Three-letter code, or leave empty to use the tenant setting.")
                 .value(&form.currency),
         )?,
         save: render(Button {

@@ -60,7 +60,7 @@ pub(super) async fn resolve_material(
                 code: "item_unresolved",
                 field: "item_id",
                 message: format!(
-                    "No item with SKU {normalized_sku} exists in Inventory. Create the material or choose an existing one."
+                    "No material matches SKU {normalized_sku}, so create it or choose an existing one."
                 ),
             });
         };
@@ -141,7 +141,7 @@ pub(super) async fn resolve_location(
             code: "location_unresolved",
             field,
             message: format!(
-                "Location {code} was not found in Inventory. Create the location or choose an existing one."
+                "Location {code} does not exist, so create it or choose an existing one."
             ),
         })
 }
