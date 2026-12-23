@@ -4,15 +4,18 @@
 use bilibi_authz::{
     grants::Grants, CapabilityDefinition, RoleDefinition, VocabularyContribution, VOCABULARY,
 };
-use bilibi_database::Db;
+use bilibi_database::{Db, Error as DbError};
 use bilibi_factory_inventory::{
     ClosePeriodRequest, CostBasisRequest, CostEntry, CostEntryFilter, Decimal, Inventory,
     MaterialTyping, NewItem, NewLocation, NewUnit, Observation, PostingAuthority, PostingRequest,
     StockLine, POSTING_AUTHORITIES,
 };
 use bilibi_tenancy::Scope;
+use bilibi_ui::page::{LiveInput, LiveRequest, PageRequest, PageService};
 use bilibi_walkthrough_fixture::registry::{Contribution, Layer, Module, Provenance};
+use serde_json::{json, Value};
 use std::{
+    collections::HashMap,
     str::FromStr,
     time::{Duration, SystemTime},
 };
@@ -169,6 +172,15 @@ impl Stock<'_> {
             .sum()
     }
 
+    /// The two THB balances are saved as 6.6666 together and shown as two 3.33.
+    fn check_total(&mut self, label: &str, html: &str) {
+        self.check(
+            &format!("{label} total THB"),
+            html.contains("6.66 THB") && !html.contains("6.67 THB"),
+            "true",
+        );
+    }
+
     fn value(entries: &[CostEntry]) -> Decimal {
         entries.iter().map(|entry| dec(&entry.extended_cost)).sum()
     }
@@ -202,6 +214,51 @@ impl Stock<'_> {
         );
         Ok(())
     }
+}
+
+/// The Closings page of a month as a signed-in browser is sent it, after one
+/// event when given.
+async fn closings_page(
+    db: &mut Db,
+    pages: &PageService<Scope, DbError>,
+    scope: &Scope,
+    token: &str,
+    query: &HashMap<String, String>,
+    event: Option<&Value>,
+) -> Result<String, Error> {
+    let path = HashMap::new();
+    let mut state = pages
+        .0
+        .mount(PageRequest {
+            db,
+            operation: "closings",
+            scope: Some(scope),
+            path: &path,
+            query,
+            body: &[],
+            framed: false,
+        })
+        .await?
+        .ok_or("closings page is not live")?;
+    let mut body = state
+        .update(LiveRequest {
+            db,
+            scope,
+            credential: token,
+            input: LiveInput::Refresh,
+        })
+        .await?;
+    if let Some(event) = event {
+        body = state
+            .update(LiveRequest {
+                db,
+                scope,
+                credential: token,
+                input: LiveInput::Event(event),
+            })
+            .await?;
+    }
+    Ok(body.html.as_str().to_owned())
 }
 
 #[tokio::main]
@@ -476,6 +533,36 @@ async fn main() -> Result<(), Error> {
     let entries = stock.entries(db, old).await?;
     stock.check("old: movements", Stock::amounts(&entries), "3.375 -0.03");
 
+    println!("== Two balances booked before the rule, each shown as 3.33");
+    let held = [
+        stock.material(db, "HELD-1", "THB").await?,
+        stock.material(db, "HELD-2", "THB").await?,
+    ];
+    db.get()
+        .await?
+        .batch_execute(
+            "CREATE TABLE held AS SELECT * FROM currencies WHERE code='THB';
+             DELETE FROM currencies WHERE code='THB';",
+        )
+        .await?;
+    for (n, item) in held.into_iter().enumerate() {
+        stock
+            .receive(
+                db,
+                &format!("held-{n}"),
+                last_month(1),
+                item,
+                "3",
+                None,
+                Some("1.1111"),
+            )
+            .await?;
+    }
+    db.get()
+        .await?
+        .batch_execute("INSERT INTO currencies SELECT * FROM held; DROP TABLE held;")
+        .await?;
+
     println!("== A back-dated receipt revalues later use in whole cents");
     let back = stock.material(db, "BACK", "MYR").await?;
     stock
@@ -511,6 +598,30 @@ async fn main() -> Result<(), Error> {
             "0",
         );
     }
+    let pages = app
+        .services
+        .get::<PageService<Scope, DbError>>("factory/inventory.pages")?;
+    let period = HashMap::from([
+        ("year".to_owned(), year.to_string()),
+        ("month".to_owned(), month.to_string()),
+    ]);
+    let html = closings_page(db, &pages, &stock.scope, &login.token, &period, None).await?;
+    stock.check_total("preview", &html);
+    let confirm = json!({"type": "open_close_modal"});
+    let html = closings_page(
+        db,
+        &pages,
+        &stock.scope,
+        &login.token,
+        &period,
+        Some(&confirm),
+    )
+    .await?;
+    stock.check(
+        "close dialog total THB",
+        html.contains("closing value ") && !html.contains("6.67 THB"),
+        "true",
+    );
     inventory
         .close_period(
             db,
@@ -526,6 +637,8 @@ async fn main() -> Result<(), Error> {
         )
         .await?;
     println!("closed {year}-{month:02}");
+    let html = closings_page(db, &pages, &stock.scope, &login.token, &period, None).await?;
+    stock.check_total("saved run", &html);
 
     if stock.failed > 0 {
         return Err(format!("{} unexpected figure(s)", stock.failed).into());

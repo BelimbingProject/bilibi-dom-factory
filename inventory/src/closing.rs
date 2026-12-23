@@ -770,6 +770,16 @@ impl Inventory {
         .await
     }
 
+    pub(crate) async fn closing_line_values_on(
+        &self,
+        client: &(impl GenericClient + Sync),
+        scope: &Scope,
+        company: i64,
+        closing_ids: &[i64],
+    ) -> Result<Vec<(i64, String, String)>, Error> {
+        closing_read::line_values(client, scope, company, closing_ids).await
+    }
+
     pub(crate) async fn default_closing_period_on(
         &self,
         client: &(impl GenericClient + Sync),

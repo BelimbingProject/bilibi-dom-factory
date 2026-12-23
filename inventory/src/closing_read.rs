@@ -145,6 +145,28 @@ pub(crate) async fn list(
     ))
 }
 
+/// `(closing_id, currency_code, closing_value)` of every line of these runs.
+pub(crate) async fn line_values(
+    client: &(impl GenericClient + Sync),
+    scope: &Scope,
+    company: i64,
+    closing_ids: &[i64],
+) -> Result<Vec<(i64, String, String)>, Error> {
+    access::readable(client, scope, company).await?;
+    let rows = client
+        .query(
+            "SELECT closing_id, currency_code::text, closing_value::numeric(48,12)::text
+             FROM factory_inventory_closing_lines
+             WHERE tenant_id=$1 AND company_id=$2 AND closing_id=ANY($3)",
+            &[&scope.tenant(), &company, &closing_ids],
+        )
+        .await?;
+    Ok(rows
+        .iter()
+        .map(|row| (row.get(0), row.get(1), row.get(2)))
+        .collect())
+}
+
 pub(crate) async fn default_period(
     client: &(impl GenericClient + Sync),
     tenant: i64,

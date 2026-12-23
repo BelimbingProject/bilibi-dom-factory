@@ -3,14 +3,14 @@
 //! `factory.inventory.closing.record` via `PageContracts`). Rendering lives in
 //! `closings_view.rs`.
 use super::{
+    closings_view::shown_totals,
     event, grid,
     valuation_shared::{contract_call, display_context, next_request_id, ModalErrors},
     Ctx, Notice,
 };
 use crate::{
     agent_valuation::CLOSING_RECORD_CONTRACT, money::StockMoney, ClosingPreview,
-    CurrencyClosingTotal, Error as InventoryError, PeriodClosing, PeriodClosingSummary,
-    PlannedCostAdjustment,
+    Error as InventoryError, PeriodClosing, PeriodClosingSummary, PlannedCostAdjustment,
 };
 use bilibi_database::{Db, Error, Result};
 use bilibi_datetime::DisplayContext;
@@ -75,7 +75,7 @@ pub(super) struct CloseModalDraft {
     pub(super) line_count: usize,
     pub(super) adjustment_count: usize,
     pub(super) open_revaluations: Vec<PlannedCostAdjustment>,
-    pub(super) totals: Vec<CurrencyClosingTotal>,
+    pub(super) totals: String,
     pub(super) note: String,
     pub(super) errors: ModalErrors,
 }
@@ -92,6 +92,7 @@ pub(super) struct Closings {
     pub(super) prior_block: Option<PriorBlock>,
     pub(super) total_runs: u64,
     pub(super) runs: Vec<PeriodClosingSummary>,
+    pub(super) run_values: Vec<(i64, String, String)>,
     pub(super) inspected: Option<PeriodClosing>,
     pub(super) modal: Option<CloseModalDraft>,
     pub(super) preview_columns: ListColumns,
@@ -210,6 +211,7 @@ impl Closings {
             prior_block: None,
             total_runs: 0,
             runs: Vec::new(),
+            run_values: Vec::new(),
             inspected: None,
             modal: None,
             preview_columns: ListColumns::mount("closing-preview-lines", line_builtin_columns())
@@ -304,6 +306,7 @@ impl Closings {
         self.preview = None;
         self.prior_block = None;
         self.runs.clear();
+        self.run_values.clear();
         self.total_runs = 0;
         self.inspected = None;
 
@@ -329,6 +332,15 @@ impl Closings {
             self.total_runs = total;
             self.list
                 .clamp_to_last_page(total.div_ceil(self.list.page_size), true);
+            let ids: Vec<i64> = self.runs.iter().map(|r| r.id).collect();
+            let values = {
+                let client = db.get().await?;
+                inv.closing_line_values_on(&**client, ctx.scope, ctx.company(), &ids)
+                    .await
+            };
+            if let Some(values) = self.notice.take(values)? {
+                self.run_values = values;
+            }
         }
 
         let periods = {
@@ -507,7 +519,13 @@ impl Closings {
                         line_count: preview.lines.len(),
                         adjustment_count: preview.adjustments.len(),
                         open_revaluations: preview.open_revaluations.clone(),
-                        totals: preview.totals.clone(),
+                        totals: shown_totals(
+                            &self.money,
+                            preview
+                                .lines
+                                .iter()
+                                .map(|l| (l.currency_code.as_str(), l.closing_value.as_str())),
+                        )?,
                         note: String::new(),
                         errors: ModalErrors::default(),
                     });

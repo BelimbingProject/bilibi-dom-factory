@@ -13,8 +13,8 @@ use super::{
     },
     Ctx,
 };
-use crate::{money::StockMoney, ClosingPreviewLine, CurrencyClosingTotal, PeriodClosing};
-use bilibi_database::{Db, Result};
+use crate::{money::StockMoney, ClosingPreviewLine, Decimal, PeriodClosing};
+use bilibi_database::{Db, Error, Result};
 use bilibi_datetime::DisplayContext;
 use bilibi_ui::{
     choices, list_state::PageCounts, status_badge, Alert, BackLink, BadgeKind, Button,
@@ -22,7 +22,7 @@ use bilibi_ui::{
     Form, Header, Html, IconButton, InputKind, Modal, ModalWidth, PageVariant, Pagination,
     SectionHeading, StatItem, StatStrip, StatusKind, TableEmpty,
 };
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 impl Closings {
     pub(super) async fn render(&mut self, db: &Db, ctx: &Ctx<'_>) -> Result<String> {
@@ -232,7 +232,13 @@ impl Closings {
             ..SectionHeading::default()
         })?;
 
-        let closing_totals_text = format_currency_totals(&self.money, &preview.totals);
+        let closing_totals_text = shown_totals(
+            &self.money,
+            preview
+                .lines
+                .iter()
+                .map(|l| (l.currency_code.as_str(), l.closing_value.as_str())),
+        )?;
         out.push(&render(StatStrip {
             id: "closings-preview-stats",
             title: "Preview figures",
@@ -380,7 +386,13 @@ impl Closings {
                 } else {
                     status_badge(BadgeKind::Success, "Current")
                 };
-                let totals = format_currency_totals(&self.money, &r.totals);
+                let totals = shown_totals(
+                    &self.money,
+                    self.run_values
+                        .iter()
+                        .filter(|(id, ..)| *id == r.id)
+                        .map(|(_, code, value)| (code.as_str(), value.as_str())),
+                )?;
                 let mut row = FlexRow::new(r.id.to_string())
                     .cell(
                         "period",
@@ -664,13 +676,13 @@ impl Closings {
         } else {
             "Close period"
         };
-        let totals_summary = format_currency_totals(money, &draft.totals);
         let description = format!(
-            "{label} · Run #{} ({} timezone) · {} material(s), {} planned adjustment(s), closing value {totals_summary}. Recording locks this month.",
+            "{label} · Run #{} ({} timezone) · {} material(s), {} planned adjustment(s), closing value {}. Recording locks this month.",
             draft.next_run_number,
             draft.timezone,
             draft.line_count,
             draft.adjustment_count,
+            draft.totals,
         );
 
         let mut fields = draft.errors.render_feedback(
@@ -751,13 +763,25 @@ impl Closings {
     }
 }
 
-fn format_currency_totals(money: &StockMoney, totals: &[CurrencyClosingTotal]) -> String {
-    if totals.is_empty() {
-        return "0".into();
+/// Each currency's total as the sum of the line values as they are shown.
+pub(super) fn shown_totals<'a>(
+    money: &StockMoney,
+    lines: impl IntoIterator<Item = (&'a str, &'a str)>,
+) -> Result<String> {
+    let mut totals = BTreeMap::<&str, Decimal>::new();
+    for (code, value) in lines {
+        let value = value.parse().map_err(|_| Error::Internal)?;
+        let total = totals.entry(code).or_default();
+        *total = total
+            .checked_add(money.round(code, value))
+            .ok_or(Error::Internal)?;
     }
-    totals
-        .iter()
-        .map(|t| format_value(money, &t.closing_value, &t.currency_code))
+    if totals.is_empty() {
+        return Ok("0".into());
+    }
+    Ok(totals
+        .into_iter()
+        .map(|(code, total)| format_value(money, &total.to_string(), code))
         .collect::<Vec<_>>()
-        .join(" · ")
+        .join(" · "))
 }
