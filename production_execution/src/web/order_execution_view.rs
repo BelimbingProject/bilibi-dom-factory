@@ -394,20 +394,39 @@ impl ExecutionDraft {
             },
         })?);
 
+        let variance_required = self.needs_variance(selected, materials);
         let mut extra_body = Html::EMPTY;
         let mut var_ev = grid_field(
             "exec-variance-evidence".into(),
             "extra[variance_evidence]".into(),
-            "Variance evidence (optional)",
+            if variance_required {
+                "Variance evidence"
+            } else {
+                "Variance evidence (optional)"
+            },
             &self.variance_evidence,
         );
+        if variance_required {
+            var_ev = var_ev
+                .required()
+                .hint("Required because quantities differ from the formula.");
+        }
         var_ev.errors = errors_for(&self.errors, "exec-variance-evidence");
         let mut var_basis = grid_field(
             "exec-variance-basis".into(),
             "extra[variance_basis]".into(),
-            "Variance reason (optional)",
+            if variance_required {
+                "Variance reason"
+            } else {
+                "Variance reason (optional)"
+            },
             &self.variance_basis,
         );
+        if variance_required {
+            var_basis = var_basis
+                .required()
+                .hint("Required to explain why quantities differ from the formula.");
+        }
         var_basis.errors = errors_for(&self.errors, "exec-variance-basis");
         extra_body.push(&s::render(Grid2 {
             parts: vec![s::render(var_ev)?, s::render(var_basis)?],
@@ -432,8 +451,13 @@ impl ExecutionDraft {
         parts.push(s::render(Fold {
             id: "exec-extra-fold",
             title: "Variance or hold override",
-            summary: "Explain a quantity difference from the formula, or override an active material hold",
-            open: !self.variance_evidence.is_empty()
+            summary: if variance_required {
+                "Required because input and output quantities differ from the formula"
+            } else {
+                "Explain a quantity difference from the formula, or override an active material hold"
+            },
+            open: variance_required
+                || !self.variance_evidence.is_empty()
                 || !self.variance_basis.is_empty()
                 || !self.hold_override_reason.is_empty()
                 || self.errors.contains_key("exec-variance-evidence")

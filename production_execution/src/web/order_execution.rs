@@ -8,7 +8,10 @@ use bilibi_factory_product_definition::SelectedRevisions;
 use bilibi_ui::ErrorSummary;
 use rust_decimal::Decimal;
 use serde_json::{json, Map, Value};
-use std::{collections::HashMap, str::FromStr};
+use std::{
+    collections::{BTreeMap, HashMap},
+    str::FromStr,
+};
 
 #[derive(Clone, Debug, Default)]
 pub(super) struct StockLineDraft {
@@ -84,6 +87,14 @@ impl ExecutionDraft {
     pub(super) fn clear_errors(&mut self) {
         self.errors.clear();
         self.summary = ErrorSummary::new("exec-error-summary");
+    }
+
+    fn clear_variance_errors(&mut self) {
+        self.errors.remove("exec-variance-evidence");
+        self.errors.remove("exec-variance-basis");
+        self.summary
+            .items
+            .retain(|i| i.target != "exec-variance-evidence" && i.target != "exec-variance-basis");
     }
 
     fn seed_for_operation(
@@ -230,6 +241,7 @@ impl ExecutionDraft {
                         line.identity_id = s::get(&posted, "identity_id").into();
                     }
                 }
+                self.clear_variance_errors();
             }
             "exec_add_output" => {
                 self.outputs.push(StockLineDraft {
@@ -261,6 +273,7 @@ impl ExecutionDraft {
                         line.new_identity_code = s::get(&posted, "new_identity_code").into();
                     }
                 }
+                self.clear_variance_errors();
             }
             "exec_change_extra" => {
                 let posted = s::form(payload, "extra")?;
@@ -658,5 +671,101 @@ impl ExecutionDraft {
         }
         self.summary.push("exec-evidence", message);
         message.to_owned()
+    }
+
+    pub(super) fn needs_variance(
+        &self,
+        selected: Option<&SelectedRevisions>,
+        materials: &[Material],
+    ) -> bool {
+        let clear_hint = self
+            .errors
+            .get("exec-variance-evidence")
+            .is_some_and(|errs| errs.iter().any(|m| m.starts_with("Clear")));
+        if clear_hint {
+            return false;
+        }
+        if self.errors.contains_key("exec-variance-evidence")
+            || self.errors.contains_key("exec-variance-basis")
+        {
+            return true;
+        }
+        let native_unit_id = |item_id: i64| -> Option<i64> {
+            materials
+                .iter()
+                .find(|m| m.item_id == item_id)
+                .map(|m| m.native_unit.id)
+        };
+        let mut by_unit: BTreeMap<i64, Decimal> = BTreeMap::new();
+        let mut actual_by_role: BTreeMap<(&str, i64), Decimal> = BTreeMap::new();
+        let mut any_line = false;
+        for (role, sign, lines) in [
+            ("input", Decimal::ONE, &self.inputs),
+            ("output", -Decimal::ONE, &self.outputs),
+        ] {
+            for line in lines {
+                let Ok(item_id) = line.item_id.trim().parse::<i64>() else {
+                    continue;
+                };
+                let Ok(qty) = Decimal::from_str(line.quantity.trim()) else {
+                    continue;
+                };
+                if qty <= Decimal::ZERO {
+                    continue;
+                }
+                let Some(unit_id) = native_unit_id(item_id) else {
+                    continue;
+                };
+                any_line = true;
+                *by_unit.entry(unit_id).or_default() += sign * qty;
+                *actual_by_role.entry((role, item_id)).or_default() += qty;
+            }
+        }
+        if !any_line || by_unit.values().all(Decimal::is_zero) {
+            return false;
+        }
+        if let Some(sel) = selected {
+            if let Some(op) = sel
+                .routing
+                .operations
+                .iter()
+                .find(|o| o.code == self.operation_code)
+            {
+                let mut formula_by_role: BTreeMap<(&str, i64), Decimal> = BTreeMap::new();
+                let mut comparable = true;
+                for line in &sel.formula.lines {
+                    let in_op = match line.role.as_str() {
+                        "input" => op.inputs.contains(&line.item_id),
+                        "output" => op.outputs.contains(&line.item_id),
+                        _ => false,
+                    };
+                    if !in_op {
+                        continue;
+                    }
+                    let Some(native) = native_unit_id(line.item_id) else {
+                        comparable = false;
+                        break;
+                    };
+                    if line.unit_id != native {
+                        comparable = false;
+                        break;
+                    }
+                    let Ok(qty) = Decimal::from_str(line.quantity.trim()) else {
+                        comparable = false;
+                        break;
+                    };
+                    let key = if line.role == "input" {
+                        ("input", line.item_id)
+                    } else {
+                        ("output", line.item_id)
+                    };
+                    *formula_by_role.entry(key).or_default() += qty;
+                }
+                if comparable && !formula_by_role.is_empty() && formula_by_role == actual_by_role {
+                    return false;
+                }
+            }
+        }
+        true
     }
 }
