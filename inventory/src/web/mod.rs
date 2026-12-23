@@ -9,10 +9,10 @@
 //! checks `factory.inventory.configuration.view` on each request and live event;
 //! each write-shaped event checks `…configuration.manage`, then calls the shared
 //! operation. The owner rechecks that capability inside the transaction. Lists
-//! are the shared `FlexTable` over built-in `ListColumns`. The Bilimbi
-//! configuration tables have no sort, filter or pager. Materials, Stock and
-//! Lots search and page over every matching row. A retirement waits for a `ConfirmDialog`, which replaces
-//! `data-confirm`.
+//! are the shared `FlexTable` over built-in `ListColumns`. Units, material types,
+//! conversions and item settings have no sort, filter or pager. Materials, Stock
+//! and Lots search and page over every matching row. A retirement waits for a
+//! `ConfirmDialog`, which replaces `data-confirm`.
 use crate::{
     contributions::{CONFIGURATION_MANAGE, CONFIGURATION_VIEW},
     money::StockMoney,
