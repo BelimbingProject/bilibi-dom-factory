@@ -1,13 +1,26 @@
 //! Selection and capture intents of Bilimbi `FloorLive`; SQL stays in facades.
 use super::{order_shared as os, shared as s, Pages};
-use crate::{contributions as caps, Execution, Order, RunYield};
+use crate::{contributions as caps, Execution, Order, OrderListFilter, RunYield};
 use bilibi_database::{Db, Error, Result};
 use bilibi_datetime::DisplayContext;
 use bilibi_factory_inventory::Location;
 use bilibi_tenancy::Scope;
-use bilibi_ui::{BuiltinColumn, ListColumns};
+use bilibi_ui::{BuiltinColumn, ListColumns, ListSpec, ListState};
 use serde_json::{json, Value};
 use std::collections::{HashMap, HashSet};
+use std::sync::{Arc, LazyLock};
+
+pub(super) const PAGE_SIZES: [u64; 3] = [25, 50, 100];
+static SPEC: LazyLock<Arc<ListSpec>> = LazyLock::new(|| {
+    ListSpec {
+        page_sizes: PAGE_SIZES.to_vec(),
+        omit_defaults: true,
+        omit_blank: vec!["search".into()],
+        ..ListSpec::default()
+    }
+    .shared()
+    .expect("shop floor order list spec")
+});
 
 pub(super) struct Line {
     pub(super) key: String,
@@ -22,7 +35,9 @@ pub(super) struct Line {
 pub(super) struct Floor {
     pub(super) pages: Pages,
     pub(super) labour: super::labour::Labour,
+    pub(super) list: ListState,
     pub(super) orders: Vec<Order>,
+    pub(super) order_total: u64,
     pub(super) order: Option<Order>,
     pub(super) runs: Vec<Execution>,
     pub(super) run: Option<Execution>,
@@ -60,7 +75,9 @@ impl Floor {
         Ok(Self {
             pages: pages.clone(),
             labour: super::labour::Labour::new()?,
+            list: ListState::parse(&HashMap::new(), SPEC.clone()).map_err(|_| Error::Invalid)?,
             orders: vec![],
+            order_total: 0,
             order: None,
             runs: vec![],
             run: None,
@@ -125,7 +142,7 @@ impl Floor {
         ])
     }
     pub(super) fn query(&self) -> HashMap<String, String> {
-        let mut q = HashMap::new();
+        let mut q = self.list.to_params();
         if let Some(o) = &self.order {
             q.insert("order".into(), o.id.to_string());
         }
@@ -140,6 +157,7 @@ impl Floor {
         scope: &Scope,
         q: &HashMap<String, String>,
     ) -> Result<()> {
+        self.list = ListState::parse(q, SPEC.clone()).map_err(|_| Error::Invalid)?;
         self.error = None;
         self.success = None;
         self.correction = None;
@@ -203,6 +221,7 @@ impl Floor {
         let companies = s::companies(db, scope, caps::FLOOR_VIEW).await?;
         let Some(company) = s::one_company(scope, &companies) else {
             self.orders.clear();
+            self.order_total = 0;
             self.runs.clear();
             self.order = None;
             self.run = None;
@@ -220,17 +239,56 @@ impl Floor {
             .display
             .display(&**c, scope, scope.current_company(), locale)
             .await?;
-        match self
-            .pages
-            .execution
-            .list_orders(db, scope, company, None)
-            .await
-        {
-            Ok(v) => self.orders = v,
-            Err(e) => {
-                self.orders.clear();
-                self.error = Some(e.to_string());
+        if self.order.is_none() {
+            let search = {
+                let text = self.list.search.trim();
+                (!text.is_empty()).then(|| text.to_owned())
+            };
+            let mut filter = OrderListFilter {
+                search,
+                limit: Some(self.list.page_size as i64),
+                offset: self.list.offset() as i64,
+                ..OrderListFilter::default()
+            };
+            match self
+                .pages
+                .execution
+                .list_orders_filtered(db, scope, &[company], &filter)
+                .await
+            {
+                Ok(page) => {
+                    self.order_total = page.total.max(0) as u64;
+                    let pages = self.order_total.div_ceil(self.list.page_size.max(1));
+                    if self.list.clamp_to_last_page(pages, true)
+                        && self.list.offset() as i64 != filter.offset
+                    {
+                        filter.offset = self.list.offset() as i64;
+                        match self
+                            .pages
+                            .execution
+                            .list_orders_filtered(db, scope, &[company], &filter)
+                            .await
+                        {
+                            Ok(page) => self.orders = page.orders,
+                            Err(e) => {
+                                self.orders.clear();
+                                self.order_total = 0;
+                                self.error = Some(e.to_string());
+                            }
+                        }
+                    } else {
+                        self.orders = page.orders;
+                    }
+                }
+                Err(e) => {
+                    self.orders.clear();
+                    self.order_total = 0;
+                    self.error = Some(e.to_string());
+                }
             }
+        } else {
+            self.orders.clear();
+            self.order_total = 0;
         }
         if let Some(order) = &self.order {
             match self
@@ -387,11 +445,33 @@ impl Floor {
                 );
                 return Ok(());
             }
+            "filters" => {
+                let values = s::form(p, "filters")?;
+                self.list.apply_filters(&values);
+                let q = self.query();
+                return self.select(db, scope, &q).await;
+            }
+            "page" => {
+                let page_str = p["page"]
+                    .as_str()
+                    .map(str::to_owned)
+                    .or_else(|| p["page"].as_u64().map(|n| n.to_string()));
+                self.list.put_page(page_str.as_deref());
+                let q = self.query();
+                return self.select(db, scope, &q).await;
+            }
+            "clear_filters" => {
+                self.list.search.clear();
+                self.list.page = 1;
+                let q = self.query();
+                return self.select(db, scope, &q).await;
+            }
             "pick_order" | "pick_run" | "back_to_orders" | "back_to_runs" => {
                 let mut q = self.query();
                 match kind {
                     "pick_order" => {
-                        q.clear();
+                        q.remove("order");
+                        q.remove("run");
                         if let Some(id) = s::id(p, "id") {
                             q.insert("order".into(), id.to_string());
                         }
@@ -401,7 +481,10 @@ impl Floor {
                             q.insert("run".into(), id.to_string());
                         }
                     }
-                    "back_to_orders" => q.clear(),
+                    "back_to_orders" => {
+                        q.remove("order");
+                        q.remove("run");
+                    }
                     _ => {
                         q.remove("run");
                     }

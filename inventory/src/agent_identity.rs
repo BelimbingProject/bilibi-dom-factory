@@ -1,7 +1,7 @@
 //! `factory.inventory.identity.list`, the read the Lots page and agents share.
 use crate::{
     agent_operations::{
-        company_schema, id_schema, identity_json, integer, inventory, limit, limit_schema, object,
+        company_schema, id_schema, identity_json, integer, limit, limit_schema, object, offset,
         optional, refuse,
     },
     contributions::CONFIGURATION_VIEW,
@@ -19,6 +19,7 @@ fn listed_json(row: &ListedIdentity) -> Value {
     let mut value = identity_json(&row.identity);
     if let Value::Object(map) = &mut value {
         map.insert("sku".into(), json!(row.sku));
+        map.insert("title".into(), json!(row.title));
         map.insert("on_hand".into(), json!(row.on_hand));
         map.insert("unit_code".into(), json!(row.unit_code));
         map.insert("location".into(), json!(row.location));
@@ -43,18 +44,23 @@ impl ReadHandler for Read {
         Box::pin(async move {
             let Read::List = self;
             let connection = client.sql_client().await?;
-            let rows = inventory()?
-                .list_identities_on(
-                    connection,
-                    scope,
-                    integer(input, "company_id")?,
-                    optional(input, "item_id")?,
-                    bilibi_agent_api::optional_text_field(input, "kind").as_deref(),
-                    bilibi_agent_api::optional_text_field(input, "status").as_deref(),
-                    limit(input)?,
-                )
-                .await
-                .map_err(refuse)?;
+            let company = integer(input, "company_id")?;
+            let search = bilibi_agent_api::optional_text_field(input, "search").unwrap_or_default();
+            let off = offset(input)?;
+            let lim = limit(input)?.unwrap_or(100);
+            let (rows, _) = crate::list_pages::identities(
+                connection,
+                scope,
+                company,
+                optional(input, "item_id")?,
+                bilibi_agent_api::optional_text_field(input, "kind").as_deref(),
+                bilibi_agent_api::optional_text_field(input, "status").as_deref(),
+                &search,
+                lim,
+                off,
+            )
+            .await
+            .map_err(refuse)?;
             Ok(Value::Array(rows.iter().map(listed_json).collect()).into())
         })
     }
@@ -68,12 +74,14 @@ fn schema() -> Value {
             "item_id": id_schema(),
             "kind": {"type":"string","enum":["lot","unit"]},
             "status": {"type":"string","enum":["available","depleted"],"description":"Available means the lot or unit still has stock. Depleted means its positions sum to zero. Status changes only when a receipt, transfer, consumption or correction moves it."},
+            "search": {"type":"string","maxLength":200,"description":"Matches the code, SKU, name or location."},
             "limit": limit_schema(),
+            "offset": {"type":"integer","minimum":0,"description":"Rows to skip. 0 when omitted."},
         }),
     )
 }
 fn output() -> Value {
-    json!({"type":"array","description":"Identities with sku, on_hand, unit_code, location and status available or depleted."})
+    json!({"type":"array","description":"Identities with sku, title, on_hand, unit_code, location and status available or depleted."})
 }
 
 macro_rules! read {
@@ -84,7 +92,7 @@ macro_rules! read {
 
 inventory::submit! { Contribution::new(DEFINITIONS, "factory/inventory.identity.list", Provenance { module: "factory/inventory", source: file!(), line: line!() }, &Definitions {
     operations: &[
-        read!("factory.inventory.identity.list", "List lots and units", "List lot and unit identities ordered by code, with on-hand quantity and available or depleted status.", ["lot","unit","identity","status","available","depleted","genealogy"], schema, output, Read::List),
+        read!("factory.inventory.identity.list", "List lots and units", "List lot and unit identities ordered by code, with on-hand quantity and available or depleted status. Search and offset reach every match.", ["lot","unit","identity","status","available","depleted","genealogy"], schema, output, Read::List),
     ],
     guides: &[],
 }) }

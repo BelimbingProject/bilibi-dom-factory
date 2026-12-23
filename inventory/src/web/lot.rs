@@ -95,6 +95,23 @@ impl Lot {
                 .trace_forward(db, ctx.scope, ctx.company(), self.id)
                 .await,
         )?;
+        let mut item_ids = Vec::new();
+        if let Some(identity) = &self.identity {
+            item_ids.push(identity.item_id);
+        }
+        for transaction in &self.draws {
+            item_ids.extend(transaction.entries.iter().filter_map(|entry| entry.item_id));
+        }
+        item_ids.sort_unstable();
+        item_ids.dedup();
+        if let Some(form) = &self.posting {
+            self.catalog
+                .fill_posting(db, ctx, ctx.company(), form, &mut self.notice)
+                .await?;
+        }
+        self.catalog
+            .include_materials(db, ctx, &[ctx.company()], &item_ids, &mut self.notice)
+            .await?;
         Ok(())
     }
 

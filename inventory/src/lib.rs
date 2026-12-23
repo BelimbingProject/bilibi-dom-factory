@@ -51,6 +51,7 @@ mod ledger;
 mod ledger_math;
 mod ledger_reads;
 mod ledger_request;
+mod list_pages;
 mod locations;
 mod material_types;
 mod materials;
@@ -116,7 +117,7 @@ pub use valuation_model::*;
 pub const SERVICE: &str = "factory/inventory.inventory";
 
 const DEFAULT_LIMIT: i64 = 100;
-const MAXIMUM_LIMIT: i64 = 500;
+pub(crate) const MAXIMUM_LIMIT: i64 = 500;
 
 const CATALOG_ROWS: Option<i64> = Some(MAXIMUM_LIMIT);
 
@@ -126,6 +127,11 @@ fn limit(requested: Option<i64>) -> Result<i64> {
         limit @ 1..=MAXIMUM_LIMIT => Ok(limit),
         _ => Err(bilibi_database::Error::Invalid.into()),
     }
+}
+
+/// A list search needle: trimmed, lower case, at most 200 characters.
+pub(crate) fn needle(raw: &str) -> String {
+    raw.trim().to_lowercase().chars().take(200).collect()
 }
 
 pub struct Inventory {

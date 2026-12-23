@@ -111,11 +111,13 @@ pub(super) struct Preset {
 pub(super) struct PostForm {
     pub(super) action: PostAction,
     pub(super) item_id: String,
+    pub(super) item_query: String,
     pub(super) quantity: String,
     pub(super) location_id: String,
     pub(super) from_location_id: String,
     pub(super) to_location_id: String,
     pub(super) identity_id: String,
+    pub(super) identity_query: String,
     pub(super) identity_kind: String,
     pub(super) identity_code: String,
     pub(super) observation: String,
@@ -124,6 +126,7 @@ pub(super) struct PostForm {
     pub(super) reason: String,
     pub(super) counted_quantity: String,
     pub(super) corrects_transaction_id: String,
+    pub(super) movement_query: String,
     pub(super) book_quantity: String,
     pub(super) book_unit: String,
     pub(super) errors: ModalErrors,
@@ -134,6 +137,7 @@ impl PostForm {
         Self {
             action,
             item_id: preset.item_id.map(|id| id.to_string()).unwrap_or_default(),
+            item_query: String::new(),
             quantity: String::new(),
             location_id: preset
                 .location_id
@@ -149,6 +153,7 @@ impl PostForm {
                 .identity_id
                 .map(|id| id.to_string())
                 .unwrap_or_default(),
+            identity_query: String::new(),
             identity_kind: "lot".into(),
             identity_code: String::new(),
             observation: action.observation().into(),
@@ -160,6 +165,7 @@ impl PostForm {
                 .corrects_transaction_id
                 .map(|id| id.to_string())
                 .unwrap_or_default(),
+            movement_query: String::new(),
             book_quantity: String::new(),
             book_unit: String::new(),
             errors: ModalErrors::default(),
@@ -182,12 +188,15 @@ fn take_form(form: &mut PostForm, value: &Value) -> Result<()> {
             *slot = value.clone();
         }
     };
+    let previous_item = form.item_id.clone();
     set(&mut form.item_id, "item_id");
+    set(&mut form.item_query, "item_query");
     set(&mut form.quantity, "quantity");
     set(&mut form.location_id, "location_id");
     set(&mut form.from_location_id, "from_location_id");
     set(&mut form.to_location_id, "to_location_id");
     set(&mut form.identity_id, "identity_id");
+    set(&mut form.identity_query, "identity_query");
     set(&mut form.identity_kind, "identity_kind");
     set(&mut form.identity_code, "identity_code");
     set(&mut form.observation, "observation");
@@ -196,6 +205,14 @@ fn take_form(form: &mut PostForm, value: &Value) -> Result<()> {
     set(&mut form.reason, "reason");
     set(&mut form.counted_quantity, "counted_quantity");
     set(&mut form.corrects_transaction_id, "corrects_transaction_id");
+    set(&mut form.movement_query, "movement_query");
+    if !previous_item.is_empty() && form.item_id != previous_item {
+        form.identity_id.clear();
+        form.identity_query.clear();
+        form.corrects_transaction_id.clear();
+        form.movement_query.clear();
+        form.book_quantity.clear();
+    }
     Ok(())
 }
 
@@ -642,6 +659,7 @@ pub(super) fn is_post_event(name: &str) -> bool {
             | "record_transfer"
             | "record_consumption"
             | "record_count"
+            | "refresh_posting"
             | "refresh_book"
             | "cancel_posting"
             | "open_location"
@@ -669,7 +687,7 @@ pub(super) async fn on_event(
         }
         *location = None;
         *posting = Some(PostForm::open(action, preset));
-        return Ok(false);
+        return Ok(true);
     }
     match name {
         "cancel_posting" => {
@@ -687,6 +705,12 @@ pub(super) async fn on_event(
         "cancel_location" => {
             *location = None;
             Ok(false)
+        }
+        "refresh_posting" => {
+            if let Some(form) = posting.as_mut() {
+                take_form(form, value)?;
+            }
+            Ok(true)
         }
         "refresh_book" => {
             if let Some(form) = posting.as_mut() {

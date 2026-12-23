@@ -38,7 +38,7 @@ impl OrdersList {
                         OrderKind::Batch => "Batch",
                     }),
                 )
-                .slot("status", os::status_badge(order.status)?)
+                .slot("status", os::order_status_badge(order)?)
                 .cell(
                     "product",
                     Cell::text(os::product_label(&self.product_names, order.product_id)),

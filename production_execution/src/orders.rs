@@ -18,7 +18,7 @@ pub(crate) const ORDER_SUBJECT: &str = "factory.production_order";
 pub(crate) const ORDER_FLOW: &str = "factory.production_order";
 
 const ORDER_COLUMNS: &str =
-    "id,company_id,code,kind,status,version,product_id,formula_version,routing_version,demand_ref,released_at,started_at,ended_at";
+    "id,company_id,code,kind,status,version,product_id,formula_version,routing_version,demand_ref,origin,released_at,started_at,ended_at";
 const ORDER_AUDIT_PROJECTION: &str = "(to_jsonb(factory_production_orders) - 'traveller') || jsonb_build_object('traveller', jsonb_build_object('line_count', jsonb_array_length(traveller->'operations'), 'fingerprint', encode(sha256(convert_to(traveller::text,'UTF8')),'hex')))";
 pub(crate) const EXECUTION_COLUMNS: &str = "id,company_id,order_id,request_id,request_fingerprint,source,operation_code,resource_id,operator_type,operator_id,started_at,completed_at,inputs,outputs,variance,evidence,inventory_transaction_id,formula_version,routing_version";
 
@@ -42,6 +42,7 @@ fn order(row: &Row) -> Result<Order> {
         formula_version: row.get("formula_version"),
         routing_version: row.get("routing_version"),
         demand_ref: row.get("demand_ref"),
+        origin: source(row.get("origin"))?,
         released_at: row.get("released_at"),
         started_at: row.get("started_at"),
         ended_at: row.get("ended_at"),
@@ -351,7 +352,7 @@ impl SubjectAdapter for OrderSubject {
     ) -> OwnerFuture<'a, Vec<Change>> {
         Box::pin(async move {
             let lock_sql = format!(
-                "SELECT status, version, {ORDER_AUDIT_PROJECTION} AS old_row
+                "SELECT status, version, origin, {ORDER_AUDIT_PROJECTION} AS old_row
                  FROM factory_production_orders
                  WHERE tenant_id=$1 AND id=$2
                  FOR UPDATE"
@@ -362,8 +363,12 @@ impl SubjectAdapter for OrderSubject {
                 .ok_or(bilibi_database::Error::NotFound)?;
             let current: String = row.get("status");
             let version: i32 = row.get("version");
+            let origin: String = row.get("origin");
             if current != subject.status || i64::from(version) != subject.version {
                 return Err(bilibi_database::Error::Conflict);
+            }
+            if to == "released" && origin == "import" {
+                return Err(bilibi_database::Error::Invalid);
             }
             let timestamp_col = match to {
                 "released" => "released_at = clock_timestamp()",

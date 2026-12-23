@@ -117,6 +117,27 @@ pub(crate) async fn list(
         .collect())
 }
 
+pub(crate) async fn by_ids(
+    client: &(impl GenericClient + Sync),
+    scope: &Scope,
+    company_id: i64,
+    ids: &[i64],
+) -> Result<Vec<Item>, Error> {
+    if ids.is_empty() {
+        return Ok(Vec::new());
+    }
+    readable_for(client, scope, company_id, ITEM_LIST).await?;
+    let sql = format!(
+        "SELECT {COLUMNS} FROM commerce_inventory_items WHERE tenant_id=$1 AND company_id=$2 AND id = ANY($3) ORDER BY sku"
+    );
+    Ok(client
+        .query(&sql, &[&scope.tenant(), &company_id, &ids])
+        .await?
+        .iter()
+        .map(read)
+        .collect())
+}
+
 pub(crate) async fn get(
     client: &(impl GenericClient + Sync),
     scope: &Scope,

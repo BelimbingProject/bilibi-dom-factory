@@ -299,7 +299,7 @@ pub(super) async fn render(page: &mut Stock, db: &Db, ctx: &Ctx<'_>) -> Result<S
             ],
         )
     })?);
-    let materials = page.catalog.materials.len();
+    let materials = usize::from(page.catalog.has_materials);
     let locations = page.catalog.locations.len();
     let allowed = |name: &str| {
         manage && super::posting::open_refused(name, ctx.company(), materials, locations).is_none()

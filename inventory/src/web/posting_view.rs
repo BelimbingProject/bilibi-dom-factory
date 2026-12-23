@@ -3,6 +3,7 @@ use super::{action, buttons, posting::*, text, Notice};
 use bilibi_database::Result;
 use bilibi_ui::{
     Button, ButtonVariant, Choice, Combobox, Field, Form, Html, InputKind, Modal, ModalWidth,
+    PickerHit, RecordPicker, RecordState, RelatedRecord,
 };
 use bilibi_ui::{FlashGroup, Header, PageVariant};
 
@@ -50,14 +51,16 @@ pub(super) fn posting_modal(form: &PostForm, catalog: &Catalog) -> Result<Html> 
     let mut fields =
         form.errors
             .render_feedback("posting-error-summary", "posting-error-alert", POST_FIELDS)?;
-    fields.push(&super::render(combo(
+    fields.push(&search_combo(
         "item_id",
+        "item_query",
         "Material",
         &form.item_id,
+        &form.item_query,
         "",
         catalog.material_choices(),
         &form.errors.field_errors("item_id", "Material"),
-    ))?);
+    )?);
     match form.action {
         PostAction::Transfer => {
             fields.push(&location_combo(
@@ -119,14 +122,16 @@ pub(super) fn posting_modal(form: &PostForm, catalog: &Catalog) -> Result<Html> 
                 ),
         )?);
     } else {
-        fields.push(&super::render(combo(
+        fields.push(&search_combo(
             "identity_id",
+            "identity_query",
             "Lot or unit",
             &form.identity_id,
+            &form.identity_query,
             "Leave blank to move unidentified stock.",
             catalog.identity_choices(item_id),
             &form.errors.field_errors("identity_id", "Lot or unit"),
-        ))?);
+        )?);
     }
     if form.action == PostAction::Count {
         fields.push(&count_fields(form, catalog, item_id)?);
@@ -207,13 +212,16 @@ pub(super) fn posting_modal(form: &PostForm, catalog: &Catalog) -> Result<Html> 
         actions.push(Html::raw(show_book));
     }
     actions.push(action("posting-cancel", "Cancel", "cancel_posting", None)?);
-    let body = super::render(Form {
+    let body = Form {
         id: "posting-form",
-        event: form.action.event(),
+        event: "refresh_posting",
+        change: true,
         body: fields,
         actions: buttons(actions)?,
         ..Form::default()
-    })?;
+    }
+    .submit_event(form.action.event())
+    .map_err(|_| bilibi_database::Error::Internal)?;
     super::render(Modal {
         id: "posting-modal",
         title: form.action.title(),
@@ -259,16 +267,18 @@ fn count_fields(form: &PostForm, catalog: &Catalog, item_id: Option<i64>) -> Res
                     .field_errors("counted_quantity", "Counted quantity"),
             ),
     )?);
-    body.push(&super::render(combo(
+    body.push(&search_combo(
         "corrects_transaction_id",
+        "movement_query",
         "Movement to correct",
         &form.corrects_transaction_id,
+        &form.movement_query,
         "Adjusts an earlier movement without replacing the ledger.",
         catalog.transaction_choices(item_id),
         &form
             .errors
             .field_errors("corrects_transaction_id", "Movement to correct"),
-    ))?);
+    )?);
     body.push(&super::render(
         Field::in_form("posting", "reason")
             .label("Reason")
@@ -306,6 +316,69 @@ fn location_combo(
         catalog.location_choices(),
         &errors.field_errors(error_key, error_label),
     ))
+}
+
+fn search_combo(
+    key: &str,
+    query_key: &str,
+    label: &str,
+    value: &str,
+    query: &str,
+    hint: &str,
+    options: Vec<Choice>,
+    errors: &[String],
+) -> Result<Html> {
+    let id = format!("posting_{key}");
+    let selected = (!value.is_empty()).then(|| {
+        let text = options
+            .iter()
+            .find(|choice| choice.value == value)
+            .map(Choice::text)
+            .unwrap_or_else(|| format!("#{value}"));
+        (
+            value,
+            RelatedRecord::new(
+                format!("{id}-pill"),
+                "",
+                value,
+                RecordState::Named {
+                    label: text,
+                    href: None,
+                },
+            ),
+        )
+    });
+    let hits: Vec<PickerHit> = options
+        .into_iter()
+        .map(|choice| PickerHit {
+            value: choice.value,
+            label: choice.label,
+            kind_label: choice.detail,
+            instant: None,
+        })
+        .collect();
+    let mut picker = RecordPicker::new(
+        &id,
+        "posting",
+        key,
+        label,
+        query,
+        &hits,
+        selected,
+        ("", ""),
+        errors.to_vec(),
+    )
+    .search_name(format!("posting[{query_key}]"))
+    .open_on_focus()
+    .form_choice(
+        Field::in_form("posting", key)
+            .id(format!("{id}-value"))
+            .value(value),
+    );
+    if !hint.is_empty() {
+        picker = picker.hint(hint);
+    }
+    super::render(picker)
 }
 
 fn combo(

@@ -281,22 +281,40 @@ impl OrderDetail {
                 self.history_actors.insert(id, ranked.label(id));
             }
         }
-        self.items = os::refusal(
-            self.pages
-                .inventory
-                .list_items(db, scope, company, None, Some(500))
-                .await
-                .map_err(crate::Error::from),
-        )?
-        .unwrap_or_default();
-        self.materials = os::refusal(
-            self.pages
-                .inventory
-                .list_materials(db, scope, company, Some(500))
-                .await
-                .map_err(crate::Error::from),
-        )?
-        .unwrap_or_default();
+        let mut item_ids: Vec<i64> = Vec::new();
+        if let Some(selected) = &self.selected {
+            item_ids.extend(selected.formula.lines.iter().map(|line| line.item_id));
+        }
+        for run in &self.executions {
+            item_ids.extend(run.inputs.iter().map(|line| line.item_id));
+            item_ids.extend(run.outputs.iter().map(|line| line.item_id));
+        }
+        item_ids.sort_unstable();
+        item_ids.dedup();
+        self.items = if item_ids.is_empty() {
+            Vec::new()
+        } else {
+            os::refusal(
+                self.pages
+                    .inventory
+                    .list_items_by_ids(db, scope, company, &item_ids)
+                    .await
+                    .map_err(crate::Error::from),
+            )?
+            .unwrap_or_default()
+        };
+        self.materials = if item_ids.is_empty() {
+            Vec::new()
+        } else {
+            os::refusal(
+                self.pages
+                    .inventory
+                    .list_materials_by_ids(db, scope, company, &item_ids)
+                    .await
+                    .map_err(crate::Error::from),
+            )?
+            .unwrap_or_default()
+        };
         self.units = os::refusal(
             self.pages
                 .inventory

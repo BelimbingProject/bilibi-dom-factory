@@ -107,6 +107,15 @@ pub(crate) fn optional(input: &Value, field: &str) -> Outcome<Option<i64>> {
 pub(crate) fn limit(input: &Value) -> Outcome<Option<i64>> {
     optional(input, "limit")
 }
+pub(crate) fn offset(input: &Value) -> Outcome<i64> {
+    match &input["offset"] {
+        Value::Null => Ok(0),
+        value => value
+            .as_i64()
+            .filter(|n| *n >= 0)
+            .ok_or_else(|| bilibi_agent_api::invalid("offset", "must be zero or greater")),
+    }
+}
 
 pub(crate) fn unit_json(unit: &Unit) -> Value {
     json!({"id":unit.id,"code":unit.code,"name":unit.name,"retired":unit.retired})
@@ -222,7 +231,26 @@ impl ReadHandler for Read {
                         .await
                         .map_err(refuse)?,
                 ),
-                Self::TransactionList => transactions(inventory.list_transactions_on(connection, scope, company, optional(input, "item_id")?, bilibi_agent_api::optional_text_field(input, "kind").as_deref(), limit(input)?).await.map_err(refuse)?),
+                Self::TransactionList => {
+                    let search = bilibi_agent_api::optional_text_field(input, "search").unwrap_or_default();
+                    let off = offset(input)?;
+                    let lim = limit(input)?.unwrap_or(100);
+                    let kind = bilibi_agent_api::optional_text_field(input, "kind");
+                    let item = optional(input, "item_id")?;
+                    let (rows, _) = crate::list_pages::transactions(
+                        connection,
+                        scope,
+                        company,
+                        item,
+                        kind.as_deref(),
+                        &search,
+                        lim,
+                        off,
+                    )
+                    .await
+                    .map_err(refuse)?;
+                    transactions(rows)
+                },
                 Self::TransactionGet => transaction_json(
                     &inventory
                         .get_transaction_on(connection, scope, company, integer(input, "transaction_id")?)
@@ -703,7 +731,7 @@ fn position_schema() -> Value {
 fn transaction_list_schema() -> Value {
     object(
         &["company_id"],
-        json!({"company_id":company_schema(),"item_id":id_schema(),"kind":{"type":"string","enum":["receipt","transfer","consumption","correction","output","transform","count"],"description":"Omit for every kind. count is a correction posted from a counted quantity."},"limit":limit_schema()}),
+        json!({"company_id":company_schema(),"item_id":id_schema(),"kind":{"type":"string","enum":["receipt","transfer","consumption","correction","output","transform","count"],"description":"Omit for every kind. count is a correction posted from a counted quantity."},"search":{"type":"string","maxLength":200,"description":"Matches the movement id, evidence, SKU or name."},"limit":limit_schema(),"offset":{"type":"integer","minimum":0,"description":"Rows to skip. 0 when omitted."}}),
     )
 }
 fn transaction_schema() -> Value {
@@ -785,7 +813,7 @@ inventory::submit! { Contribution::new(DEFINITIONS, "factory/inventory.agent", P
         read!("factory.inventory.location.list", "List stock locations", "List the company's stock locations ordered by code.", ["location","warehouse","stock","bin"], location_list_schema, locations_output, Read::LocationList),
         read!("factory.inventory.location.get", "Read a stock location", "Read one stock location by ID.", ["location","stock"], location_get_schema, location_output, Read::LocationGet),
         read!("factory.inventory.stock.position", "Read a stock position", "Read the exact stock of one item at one location: the sum of its signed stock entries in the material's native unit.", ["stock","position","on hand","quantity","balance","location"], position_schema, position_output, Read::StockPosition),
-        read!("factory.inventory.transaction.list", "List material transactions", "List the company's Material Transactions, newest first, optionally those containing one item or one kind. Kind count lists corrections posted from a counted quantity.", ["transaction","ledger","movement","history","receipt","transfer","consumption","correction","count"], transaction_list_schema, transactions_output, Read::TransactionList),
+        read!("factory.inventory.transaction.list", "List material transactions", "List the company's Material Transactions, newest first, optionally those containing one item or one kind. Search and offset reach every match. Kind count lists corrections posted from a counted quantity.", ["transaction","ledger","movement","history","receipt","transfer","consumption","correction","count"], transaction_list_schema, transactions_output, Read::TransactionList),
         read!("factory.inventory.transaction.get", "Read a material transaction", "Read one Material Transaction with its signed entries and genealogy links.", ["transaction","ledger","entries"], transaction_schema, transaction_output, Read::TransactionGet),
         read!("factory.inventory.transaction.corrections", "List a transaction's corrections", "List the corrections of a Material Transaction, following corrections of corrections, in ID order.", ["correction","adjustment","transaction"], transaction_schema, transactions_output, Read::TransactionCorrections),
         read!("factory.inventory.transaction.balance", "Read a transaction's balance", "Read a transaction's material balance net of its corrections, per native unit and across units.", ["balance","variance","yield","transaction","agreement"], transaction_schema, balance_output, Read::TransactionBalance),

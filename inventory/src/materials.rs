@@ -50,9 +50,9 @@ pub struct MaterialTyping {
 }
 
 /// Columns of a material joined with its item (`i`) and native unit (`u`).
-const COLUMNS: &str = "m.id,m.item_id,m.company_id,i.sku,m.material_type_id,m.inventory_role,m.properties,m.lot_tracked,m.retired_at IS NOT NULL AS retired,u.id AS unit_id,u.code AS unit_code,u.name AS unit_name,u.retired_at IS NOT NULL AS unit_retired";
-const FROM: &str = "factory_inventory_materials m JOIN commerce_inventory_items i ON i.company_id=m.company_id AND i.id=m.item_id JOIN factory_inventory_units u ON u.company_id=m.company_id AND u.id=m.native_unit_id";
-fn read(row: &Row) -> (i64, Material) {
+pub(crate) const COLUMNS: &str = "m.id,m.item_id,m.company_id,i.sku,m.material_type_id,m.inventory_role,m.properties,m.lot_tracked,m.retired_at IS NOT NULL AS retired,u.id AS unit_id,u.code AS unit_code,u.name AS unit_name,u.retired_at IS NOT NULL AS unit_retired";
+pub(crate) const FROM: &str = "factory_inventory_materials m JOIN commerce_inventory_items i ON i.company_id=m.company_id AND i.id=m.item_id JOIN factory_inventory_units u ON u.company_id=m.company_id AND u.id=m.native_unit_id";
+pub(crate) fn read(row: &Row) -> (i64, Material) {
     let company_id = row.get("company_id");
     let properties = match row.get::<_, Value>("properties") {
         Value::Object(properties) => properties,
@@ -140,6 +140,157 @@ pub(crate) async fn list_in(
             Ok(material)
         })
         .collect::<Result<Vec<_>, Error>>()
+}
+
+/// One material on a paged list, with the item title the material row does not store.
+#[derive(Clone, Debug)]
+pub struct ListedMaterial {
+    pub material: Material,
+    pub title: String,
+}
+
+fn listed(row: &Row) -> Result<ListedMaterial, Error> {
+    let material = read(row).1;
+    if material.company_id < 1 {
+        return Err(Error::CompanyNotFound);
+    }
+    Ok(ListedMaterial {
+        material,
+        title: row.get("title"),
+    })
+}
+
+async fn list_page_query(
+    client: &(impl GenericClient + Sync),
+    scope: &Scope,
+    companies: &[i64],
+    search: &str,
+    limit: i64,
+    offset: i64,
+) -> Result<(Vec<ListedMaterial>, i64), Error> {
+    if companies.is_empty() {
+        return Ok((Vec::new(), 0));
+    }
+    let limit = limit.clamp(1, crate::MAXIMUM_LIMIT);
+    let offset = offset.max(0);
+    let search = crate::needle(search);
+    let predicate = format!(
+        "FROM {FROM} WHERE m.tenant_id=$1 AND m.company_id = ANY($2) AND m.company_id > 0 AND ($3 = '' OR strpos(lower(i.sku), $3) > 0 OR strpos(lower(i.title), $3) > 0)"
+    );
+    let total: i64 = client
+        .query_one(
+            &format!("SELECT count(*) {predicate}"),
+            &[&scope.tenant(), &companies, &search],
+        )
+        .await?
+        .get(0);
+    let rows = client
+        .query(
+            &format!("SELECT {COLUMNS}, i.title {predicate} ORDER BY i.sku, m.company_id LIMIT $4 OFFSET $5"),
+            &[&scope.tenant(), &companies, &search, &limit, &offset],
+        )
+        .await?;
+    let listed = rows.iter().map(listed).collect::<Result<Vec<_>, _>>()?;
+    Ok((listed, total))
+}
+
+/// Materials in one company, by SKU, one page at a time. Requires a desk.
+pub(crate) async fn list_page(
+    client: &(impl GenericClient + Sync),
+    scope: &Scope,
+    company_id: i64,
+    search: &str,
+    limit: i64,
+    offset: i64,
+) -> Result<(Vec<ListedMaterial>, i64), Error> {
+    readable(client, scope, company_id).await?;
+    list_page_query(client, scope, &[company_id], search, limit, offset).await
+}
+
+/// Materials in every positive `companies` id, by SKU, one page at a time.
+/// `search` matches the SKU or the item title. The total counts every match.
+pub(crate) async fn list_page_in(
+    client: &(impl GenericClient + Sync),
+    scope: &Scope,
+    companies: &[i64],
+    search: &str,
+    limit: i64,
+    offset: i64,
+) -> Result<(Vec<ListedMaterial>, i64), Error> {
+    crate::access::require_listed_companies(client, scope, companies).await?;
+    list_page_query(client, scope, companies, search, limit, offset).await
+}
+
+/// Materials for a chooser: the first `limit` matches, plus `selected`
+/// even when it falls outside that page.
+pub(crate) async fn search_choices(
+    client: &(impl GenericClient + Sync),
+    scope: &Scope,
+    company_id: i64,
+    search: &str,
+    selected: Option<i64>,
+    limit: i64,
+) -> Result<Vec<ListedMaterial>, Error> {
+    readable(client, scope, company_id).await?;
+    let limit = limit.clamp(1, crate::MAXIMUM_LIMIT);
+    let search = crate::needle(search);
+    let selected = selected.filter(|id| *id > 0);
+    let rows = client
+        .query(
+            &format!(
+                "SELECT {COLUMNS}, i.title FROM {FROM}
+                 WHERE m.tenant_id=$1 AND m.company_id=$2
+                   AND (($3 = '' OR strpos(lower(i.sku), $3) > 0 OR strpos(lower(i.title), $3) > 0)
+                        OR m.item_id = $4)
+                 ORDER BY (m.item_id = $4) DESC, i.sku
+                 LIMIT $5"
+            ),
+            &[&scope.tenant(), &company_id, &search, &selected, &limit],
+        )
+        .await?;
+    rows.iter().map(listed).collect()
+}
+
+pub(crate) async fn by_item_ids_in(
+    client: &(impl GenericClient + Sync),
+    scope: &Scope,
+    companies: &[i64],
+    ids: &[i64],
+) -> Result<Vec<ListedMaterial>, Error> {
+    crate::access::require_listed_companies(client, scope, companies).await?;
+    if companies.is_empty() || ids.is_empty() {
+        return Ok(Vec::new());
+    }
+    let sql = format!(
+        "SELECT {COLUMNS}, i.title FROM {FROM} WHERE m.tenant_id=$1 AND m.company_id = ANY($2) AND m.company_id > 0 AND m.item_id = ANY($3) ORDER BY i.sku, m.company_id"
+    );
+    client
+        .query(&sql, &[&scope.tenant(), &companies, &ids])
+        .await?
+        .iter()
+        .map(listed)
+        .collect()
+}
+
+pub(crate) async fn by_item_ids(
+    client: &(impl GenericClient + Sync),
+    scope: &Scope,
+    company_id: i64,
+    ids: &[i64],
+) -> Result<Vec<Material>, Error> {
+    if ids.is_empty() {
+        return Ok(Vec::new());
+    }
+    readable(client, scope, company_id).await?;
+    let sql = format!(
+        "SELECT {COLUMNS} FROM {FROM} WHERE m.tenant_id=$1 AND m.company_id=$2 AND m.item_id = ANY($3) ORDER BY i.sku"
+    );
+    Ok(client
+        .query(&sql, &[&scope.tenant(), &company_id, &ids])
+        .await?
+        .iter()
+        .map(|row| read(row).1)
+        .collect())
 }
 
 pub(crate) async fn get(

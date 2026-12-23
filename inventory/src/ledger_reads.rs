@@ -317,6 +317,91 @@ impl Inventory {
         genealogy::list_identities_in(client, scope, companies, item_id, kind, status, limit).await
     }
 
+    pub(crate) async fn list_identities_by_ids(
+        &self,
+        db: &Db,
+        scope: &Scope,
+        company_id: i64,
+        ids: &[i64],
+    ) -> Result<Vec<Identity>> {
+        connection!(db, client);
+        genealogy::by_ids(client, scope, company_id, ids).await
+    }
+
+    /// One page of lots and units. Search matches code, SKU, title or location.
+    /// The total counts every match.
+    pub async fn list_identities_page_in(
+        &self,
+        db: &Db,
+        scope: &Scope,
+        companies: &[i64],
+        item_id: Option<i64>,
+        kind: Option<&str>,
+        status: Option<&str>,
+        search: &str,
+        limit: i64,
+        offset: i64,
+    ) -> Result<(Vec<ListedIdentity>, i64)> {
+        connection!(db, client);
+        crate::list_pages::identities_in(
+            client, scope, companies, item_id, kind, status, search, limit, offset,
+        )
+        .await
+    }
+
+    /// One page of stock movements. Search matches the id, evidence, SKU or title.
+    pub async fn list_transactions_page_in(
+        &self,
+        db: &Db,
+        scope: &Scope,
+        companies: &[i64],
+        item_id: Option<i64>,
+        kind: Option<&str>,
+        search: &str,
+        limit: i64,
+        offset: i64,
+    ) -> Result<(Vec<MaterialTransaction>, i64)> {
+        connection!(db, client);
+        crate::list_pages::transactions_in(
+            client, scope, companies, item_id, kind, search, limit, offset,
+        )
+        .await
+    }
+
+    pub(crate) async fn search_identity_choices(
+        &self,
+        db: &Db,
+        scope: &Scope,
+        company_id: i64,
+        item_id: Option<i64>,
+        search: &str,
+        selected: Option<i64>,
+        limit: i64,
+    ) -> Result<Vec<ListedIdentity>> {
+        connection!(db, client);
+        crate::list_pages::identity_choices(
+            client, scope, company_id, item_id, search, selected, limit,
+        )
+        .await
+    }
+
+    pub(crate) async fn search_transaction_choices(
+        &self,
+        db: &Db,
+        scope: &Scope,
+        company_id: i64,
+        item_id: Option<i64>,
+        search: &str,
+        selected: Option<i64>,
+        limit: i64,
+    ) -> Result<Vec<MaterialTransaction>> {
+        connection!(db, client);
+        crate::list_pages::transaction_choices(
+            client, scope, company_id, item_id, search, selected, limit,
+        )
+        .await
+    }
+
     /// `counted` minus `book` in PostgreSQL. Both are non-negative decimal strings.
     pub async fn quantity_delta(
         &self,

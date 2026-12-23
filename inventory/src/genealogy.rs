@@ -66,6 +66,19 @@ pub(crate) async fn get(
     get_authorized(client, scope, company, id).await
 }
 
+pub(crate) async fn by_ids(
+    client: &(impl GenericClient + Sync),
+    scope: &Scope,
+    company: i64,
+    ids: &[i64],
+) -> Result<Vec<Identity>, Error> {
+    access::readable(client, scope, company).await?;
+    if ids.is_empty() {
+        return Ok(Vec::new());
+    }
+    fetch(client, scope.tenant(), company, ids).await
+}
+
 pub(crate) async fn get_authorized(
     client: &(impl GenericClient + Sync),
     scope: &Scope,
@@ -242,6 +255,7 @@ pub struct ListedIdentity {
     pub company_id: i64,
     pub identity: Identity,
     pub sku: String,
+    pub title: String,
     pub on_hand: String,
     pub unit_code: String,
     pub status: String,
@@ -297,6 +311,7 @@ pub(crate) async fn list_identities(
                         .map_err(|_| bilibi_database::Error::Invalid)?,
                 },
                 sku: row.get("sku"),
+                title: String::new(),
                 on_hand: row.get("on_hand"),
                 unit_code: row.get("unit_code"),
                 status: row.get("status"),
@@ -347,6 +362,7 @@ pub(crate) async fn list_identities_in(
                         .map_err(|_| bilibi_database::Error::Invalid)?,
                 },
                 sku: row.get("sku"),
+                title: String::new(),
                 on_hand: row.get("on_hand"),
                 unit_code: row.get("unit_code"),
                 status: row.get("status"),
