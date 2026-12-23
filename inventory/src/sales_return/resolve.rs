@@ -365,6 +365,7 @@ async fn try_settle(
         tx,
         &inventory.settings,
         &inventory.events,
+        &inventory.currencies,
         scope,
         company_id,
         kind,

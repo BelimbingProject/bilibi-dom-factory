@@ -7,8 +7,8 @@ use super::{
     Ctx, Notice,
 };
 use crate::{
-    agent_valuation::COST_BASIS_CONTRACT, CostEntry, CostEntryFilter, CostEntryKind,
-    MaterialValuation, MaterialValuationDetail,
+    agent_valuation::COST_BASIS_CONTRACT, money::StockMoney, CostEntry, CostEntryFilter,
+    CostEntryKind, MaterialValuation, MaterialValuationDetail,
 };
 use bilibi_database::{Db, Error, Result};
 use bilibi_ui::{
@@ -129,6 +129,7 @@ pub(super) struct Valuation {
     pub(super) total_rows: u64,
     pub(super) ledger_entries: Vec<CostEntry>,
     pub(super) modal: Option<CostBasisDraft>,
+    pub(super) money: StockMoney,
 }
 
 fn decimal_column(id: &str, label: &str) -> BuiltinColumn {
@@ -202,6 +203,7 @@ impl Valuation {
             total_rows: 0,
             ledger_entries: Vec::new(),
             modal: None,
+            money: StockMoney::default(),
         };
         page.load(db, ctx).await?;
         Ok(page)
@@ -315,6 +317,14 @@ impl Valuation {
         }
         self.list
             .clamp_to_last_page(self.total_rows.div_ceil(self.list.page_size), true);
+        let entries = self.ledger_entries.iter().chain(&self.detail_entries);
+        let codes: Vec<String> = entries
+            .map(|entry| &entry.currency_code)
+            .chain(self.valuations.iter().map(|row| &row.currency_code))
+            .chain(self.detail.iter().map(|d| &d.summary.currency_code))
+            .cloned()
+            .collect();
+        self.money = ctx.money(db, codes).await?;
         Ok(())
     }
 

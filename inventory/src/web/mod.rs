@@ -15,6 +15,7 @@
 //! `data-confirm`.
 use crate::{
     contributions::{CONFIGURATION_MANAGE, CONFIGURATION_VIEW},
+    money::StockMoney,
     Error as InventoryError, Inventory,
 };
 use askama::Template;
@@ -107,6 +108,19 @@ impl<'a> Ctx<'a> {
 
     fn inventory(&self) -> &Inventory {
         &self.pages.inventory
+    }
+
+    /// The currencies of the figures a page is about to show.
+    async fn money(&self, db: &Db, codes: Vec<String>) -> Result<StockMoney> {
+        let client = db.get().await?;
+        StockMoney::of(
+            &**client,
+            &self.pages.inventory.currencies,
+            self.scope,
+            codes,
+        )
+        .await
+        .map_err(|_| Error::Internal)
     }
 
     async fn can(&self, db: &Db, capability: &str) -> Result<bool> {

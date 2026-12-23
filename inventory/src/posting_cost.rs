@@ -1,7 +1,9 @@
 //! Real-time Weighted Average Date (WACD) cost planning and insertion for
 //! operational stock movements inside `ledger::post`, plus closed-period
 //! protection against back-dated physical movements.
-use crate::{ledger_request::TransactionKind, CostSource, Decimal, Error, Material};
+use crate::{
+    ledger_request::TransactionKind, money::StockMoney, CostSource, Decimal, Error, Material,
+};
 use bilibi_database::{Change, MutationTransaction};
 use bilibi_tenancy::Scope;
 use serde_json::json;
@@ -44,6 +46,9 @@ pub(crate) struct PostingCostInput<'a> {
     pub effective_at: SystemTime,
     pub timezone: &'a str,
     pub effective_date: &'a str,
+    pub money: &'a StockMoney,
+    /// The transaction this posting corrects.
+    pub corrects: Option<i64>,
 }
 
 pub(crate) struct PostingCostWrite<'a> {
@@ -55,6 +60,7 @@ pub(crate) struct PostingCostWrite<'a> {
     pub needs_revaluation: bool,
     pub evidence: &'a str,
     pub reason: Option<&'a str>,
+    pub money: &'a StockMoney,
 }
 
 /// Refuses an operational movement dated on or before any closed monthly period.
@@ -204,26 +210,29 @@ async fn material_pool(
     Ok((row.get(0), row.get(1), row.get(2)))
 }
 
+/// `(unit cost, total)` of a typed cost: a total as given (already checked
+/// against its currency), or quantity x unit cost rounded to `scale`.
 async fn explicit_inflow_cost(
     client: &(impl GenericClient + Sync),
     native_quantity: &str,
     unit_cost: Option<Decimal>,
     extended_cost: Option<Decimal>,
+    scale: i32,
 ) -> Result<(String, String), Error> {
     let row = client
         .query_one(
             "WITH calc AS (
                SELECT CASE
                  WHEN $3::numeric IS NOT NULL THEN round($3::numeric, 12)
-                 WHEN $2::numeric IS NOT NULL THEN round(abs($1::text::numeric) * $2::numeric, 12)
+                 WHEN $2::numeric IS NOT NULL THEN round(abs($1::text::numeric) * $2::numeric, $4::int)
                  ELSE 0::numeric
                END AS ext
              )
              SELECT
-               round(ext / abs($1::text::numeric), 12)::numeric(36,12)::text,
+               COALESCE(round($2::numeric, 12), round(ext / abs($1::text::numeric), 12))::numeric(36,12)::text,
                ext::numeric(48,12)::text
              FROM calc",
-            &[&native_quantity, &unit_cost, &extended_cost],
+            &[&native_quantity, &unit_cost, &extended_cost, &scale],
         )
         .await?;
     Ok((row.get(0), row.get(1)))
@@ -233,6 +242,7 @@ async fn draw_from_pool(
     client: &(impl GenericClient + Sync),
     pool: &mut (String, String, String),
     native_quantity: &str,
+    scale: i32,
 ) -> Result<(String, String), Error> {
     let row = client
         .query_one(
@@ -240,16 +250,21 @@ async fn draw_from_pool(
                SELECT
                  $1::text::numeric AS cur_q,
                  $2::text::numeric AS cur_v,
-                 $3::text::numeric AS uc,
+                 $3::text::numeric AS carried_uc,
                  $4::text::numeric AS q
+             ), rated AS (
+               SELECT
+                 cur_q, cur_v, q,
+                 CASE WHEN cur_q > 0 THEN round(cur_v / cur_q, 12) ELSE carried_uc END AS uc
+               FROM d
              ), calc AS (
                SELECT
                  cur_q, cur_v, uc, q,
                  CASE
                    WHEN cur_q + q <= 0 THEN -cur_v
-                   ELSE GREATEST(-cur_v, LEAST(0::numeric, round(q * uc, 12)))
+                   ELSE GREATEST(-cur_v, LEAST(0::numeric, round(q * uc, $5::int)))
                  END AS ext
-               FROM d
+               FROM rated
              )
              SELECT
                uc::numeric(36,12)::text,
@@ -257,7 +272,7 @@ async fn draw_from_pool(
                (cur_q + q)::numeric(36,12)::text,
                (CASE WHEN cur_q + q <= 0 THEN 0::numeric ELSE GREATEST(0::numeric, cur_v + ext) END)::numeric(48,12)::text
              FROM calc",
-            &[&pool.0, &pool.1, &pool.2, &native_quantity],
+            &[&pool.0, &pool.1, &pool.2, &native_quantity, &scale],
         )
         .await?;
     let (uc, ext): (String, String) = (row.get(0), row.get(1));
@@ -302,6 +317,18 @@ pub(crate) async fn plan_posting_costs(
         pools.insert(material_id, pool);
     }
 
+    for entry in input.stock_entries {
+        let Some(total) = entry.extended_cost else {
+            continue;
+        };
+        let code = &currencies[&entry.material_id];
+        if let Err(refusal) = input.money.check_total(code, "extended_cost", total) {
+            if !takes_back(tx.sql(), tenant, input, entry.material_id, total).await? {
+                return Err(refusal);
+            }
+        }
+    }
+
     let mut planned = Vec::with_capacity(input.stock_entries.len());
     match input.kind {
         TransactionKind::Receipt | TransactionKind::Output => {
@@ -311,6 +338,7 @@ pub(crate) async fn plan_posting_costs(
                     entry.native_quantity,
                     entry.unit_cost,
                     entry.extended_cost,
+                    input.money.scale(&currencies[&entry.material_id]),
                 )
                 .await?;
                 planned.push(PlannedCost {
@@ -335,11 +363,12 @@ pub(crate) async fn plan_posting_costs(
                 } else {
                     1_i32
                 };
+                let scale = input.money.scale(&currencies[&entry.material_id]);
                 let ec: String = tx
                     .sql()
                     .query_one(
-                        "SELECT ($1::integer * round(abs($2::text::numeric) * $3::text::numeric, 12))::numeric(48,12)::text",
-                        &[&sign, &entry.native_quantity, &uc],
+                        "SELECT ($1::integer * round(abs($2::text::numeric) * $3::text::numeric, $4::int))::numeric(48,12)::text",
+                        &[&sign, &entry.native_quantity, &uc, &scale],
                     )
                     .await?
                     .get(0);
@@ -360,7 +389,8 @@ pub(crate) async fn plan_posting_costs(
         TransactionKind::Consumption => {
             for entry in input.stock_entries {
                 let pool = pools.get_mut(&entry.material_id).expect("material pool");
-                let (uc, ec) = draw_from_pool(tx.sql(), pool, entry.native_quantity).await?;
+                let scale = input.money.scale(&currencies[&entry.material_id]);
+                let (uc, ec) = draw_from_pool(tx.sql(), pool, entry.native_quantity, scale).await?;
                 planned.push(PlannedCost {
                     entry_position: entry.position,
                     material_id: entry.material_id,
@@ -379,6 +409,7 @@ pub(crate) async fn plan_posting_costs(
             plan_transform_costs(
                 tx,
                 input.stock_entries,
+                input.money,
                 &currencies,
                 &mut pools,
                 &mut planned,
@@ -389,6 +420,7 @@ pub(crate) async fn plan_posting_costs(
             correction::plan_correction_costs(
                 tx,
                 input.stock_entries,
+                input.money,
                 &currencies,
                 &mut pools,
                 &mut planned,
@@ -399,9 +431,32 @@ pub(crate) async fn plan_posting_costs(
     Ok(planned)
 }
 
+/// Whether a correction's total is exactly what one entry of the corrected
+/// transaction is booked at, which may be finer than its currency when it was
+/// booked before stock values were rounded.
+async fn takes_back(
+    client: &(impl GenericClient + Sync),
+    tenant: i64,
+    input: &PostingCostInput<'_>,
+    material_id: i64,
+    total: Decimal,
+) -> Result<bool, Error> {
+    let Some(original) = input.corrects else {
+        return Ok(false);
+    };
+    Ok(client
+        .query_one(
+            "SELECT EXISTS(SELECT 1 FROM factory_inventory_cost_entries WHERE tenant_id=$1 AND company_id=$2 AND transaction_id=$3 AND material_id=$4 AND entry_kind<>'landed_cost' AND counterpart_role IS NULL GROUP BY transaction_entry_id HAVING abs(sum(extended_cost))=$5::numeric)",
+            &[&tenant, &input.company, &original, &material_id, &total],
+        )
+        .await?
+        .get(0))
+}
+
 async fn plan_transform_costs(
     tx: &mut MutationTransaction<'_>,
     stock_entries: &[StockEntryPlan<'_>],
+    money: &StockMoney,
     currencies: &BTreeMap<i64, String>,
     pools: &mut BTreeMap<i64, (String, String, String)>,
     planned: &mut Vec<PlannedCost>,
@@ -420,7 +475,8 @@ async fn plan_transform_costs(
             _ => {}
         }
         let pool = pools.get_mut(&entry.material_id).expect("material pool");
-        let (uc, ec) = draw_from_pool(tx.sql(), pool, entry.native_quantity).await?;
+        let (uc, ec) =
+            draw_from_pool(tx.sql(), pool, entry.native_quantity, money.scale(cur)).await?;
         input_exts.push(ec.clone());
         planned.push(PlannedCost {
             entry_position: entry.position,
@@ -450,6 +506,7 @@ async fn plan_transform_costs(
                 entry.native_quantity,
                 entry.unit_cost,
                 entry.extended_cost,
+                money.scale(cur),
             )
             .await?;
             if single_input_currency && input_currency.as_deref() == Some(cur.as_str()) {
@@ -485,6 +542,8 @@ async fn plan_transform_costs(
             .iter()
             .map(|&idx| outputs[idx].native_quantity)
             .collect();
+        // Derived outputs share the one input currency.
+        let scale = money.scale(input_currency.as_deref().unwrap_or_default());
         let rows = tx
             .sql()
             .query(
@@ -502,7 +561,7 @@ async fn plan_transform_costs(
                    SELECT
                      n.idx,
                      n.qty,
-                     round(a.pool * sum(n.qty) OVER (ORDER BY n.idx) / a.tot_q, 12) AS cumulative
+                     round(a.pool * sum(n.qty) OVER (ORDER BY n.idx) / a.tot_q, $4::int) AS cumulative
                    FROM numbered n CROSS JOIN absorbed a
                  ), final AS (
                    SELECT
@@ -513,7 +572,7 @@ async fn plan_transform_costs(
                  )
                  SELECT round(ext / qty, 12)::numeric(36,12)::text, ext::numeric(48,12)::text
                  FROM final ORDER BY idx",
-                &[&input_exts, &explicit_exts, &derived_qtys],
+                &[&input_exts, &explicit_exts, &derived_qtys, &scale],
             )
             .await?;
         for (&out_idx, row) in derived_indices.iter().zip(rows.iter()) {
@@ -594,6 +653,7 @@ pub(crate) async fn insert_posting_costs(
                 actor: meta.actor,
                 timezone: meta.timezone,
                 seed_materials: &seed_materials,
+                money: meta.money,
                 evidence: &rev_evidence,
                 reason: meta.reason,
             },

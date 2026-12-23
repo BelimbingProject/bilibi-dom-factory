@@ -5,7 +5,7 @@ use super::{
     resolve::{Blocker, ReceiptTarget},
     LandedCostEvent, TABLE,
 };
-use crate::{revaluation, Inventory};
+use crate::{money::StockMoney, revaluation, Inventory};
 use bilibi_database::{Change, Error as DbError, MutationTransaction};
 use bilibi_tenancy::Scope;
 use serde_json::json;
@@ -107,6 +107,7 @@ pub(super) async fn post_cost_entries_and_settle(
     reverses_inventory_lc_id: Option<i64>,
     need_reval: bool,
     rev_evidence: &str,
+    money: StockMoney,
 ) -> std::result::Result<LandedCostEvent, Blocker> {
     let tenant = scope.tenant();
     let company_id = row.company_id;
@@ -225,6 +226,7 @@ pub(super) async fn post_cost_entries_and_settle(
                             actor,
                             timezone: &tz_owned,
                             seed_materials: &[material_id],
+                            money: &money,
                             evidence: &rev_evidence_owned,
                             reason: reason_owned.as_deref(),
                         },

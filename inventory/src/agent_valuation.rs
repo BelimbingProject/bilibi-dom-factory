@@ -452,6 +452,7 @@ impl WriteHandler for ValuationWrite {
                     let after = crate::valuation::get_valuation_authorized(
                         tx.sql(),
                         &inv.settings,
+                        &inv.currencies,
                         scope,
                         company,
                         saved.item_id,
@@ -497,6 +498,7 @@ impl WriteHandler for ValuationWrite {
                         tx,
                         &inv.settings,
                         &inv.events,
+                        &inv.currencies,
                         scope,
                         company,
                         &request,

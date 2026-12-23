@@ -5,11 +5,11 @@ use super::{
     valuation::{CostBasisDraft, Valuation, COST_BASIS_FIELDS, DESCRIPTION, PAGE_SIZES},
     valuation_shared::{
         cost_source_label, date_cell, display_context, entry_kind_badge, format_date, format_money,
-        format_unit_cost, quantity_with_unit, tx_kind_label,
+        format_unit_cost, format_value, quantity_with_unit, tx_kind_label,
     },
     Ctx,
 };
-use crate::{CostEntry, CostEntryKind, MaterialValuationDetail};
+use crate::{money::StockMoney, CostEntry, CostEntryKind, MaterialValuationDetail};
 use bilibi_database::{Db, Result};
 use bilibi_datetime::DisplayContext;
 use bilibi_ui::{
@@ -133,6 +133,7 @@ impl Valuation {
                     .cell(
                         "unit_cost",
                         Cell::text(format_unit_cost(
+                            &self.money,
                             &v.unit_cost,
                             &v.currency_code,
                             &v.native_unit.code,
@@ -140,7 +141,7 @@ impl Valuation {
                     )
                     .cell(
                         "total_value",
-                        Cell::text(format_money(&v.total_value, &v.currency_code)),
+                        Cell::text(format_value(&self.money, &v.total_value, &v.currency_code)),
                     )
                     .cell(
                         "last_movement",
@@ -253,11 +254,16 @@ impl Valuation {
                 ),
                 StatItem::number(
                     "Average unit cost",
-                    format_unit_cost(&s.unit_cost, &s.currency_code, &s.native_unit.code),
+                    format_unit_cost(
+                        &self.money,
+                        &s.unit_cost,
+                        &s.currency_code,
+                        &s.native_unit.code,
+                    ),
                 ),
                 StatItem::number(
                     "Total value",
-                    format_money(&s.total_value, &s.currency_code),
+                    format_value(&self.money, &s.total_value, &s.currency_code),
                 ),
             ],
             ..StatStrip::default()
@@ -282,7 +288,11 @@ impl Valuation {
                     )
                     .cell(
                         "total_value",
-                        Cell::text(format_money(&loc.total_value, &s.currency_code)),
+                        Cell::text(format_value(
+                            &self.money,
+                            &loc.total_value,
+                            &s.currency_code,
+                        )),
                     );
                 row.dom_id = Some(format!("valuation-location-{}", loc.location.id));
                 row
@@ -320,7 +330,7 @@ impl Valuation {
             .load(&entries, |e| e.id.to_string());
         let entry_rows = entries
             .iter()
-            .map(|e| Self::entry_row(display, e, manage, "detail"))
+            .map(|e| Self::entry_row(display, &self.money, e, manage, "detail"))
             .collect::<Result<Vec<_>>>()?;
         let mut entry_table = FlexTable::new(
             "valuation-detail-entries-table",
@@ -387,7 +397,7 @@ impl Valuation {
         let rows = self
             .ledger_entries
             .iter()
-            .map(|e| Self::entry_row(display, e, manage, "ledger"))
+            .map(|e| Self::entry_row(display, &self.money, e, manage, "ledger"))
             .collect::<Result<Vec<_>>>()?;
 
         let mut flex = FlexTable::new(
@@ -440,6 +450,7 @@ impl Valuation {
 
     fn entry_row(
         display: &DisplayContext,
+        money: &StockMoney,
         e: &CostEntry,
         manage: bool,
         prefix: &str,
@@ -463,6 +474,7 @@ impl Valuation {
             .cell(
                 "unit_cost",
                 Cell::text(format_unit_cost(
+                    money,
                     &e.unit_cost,
                     &e.currency_code,
                     &e.native_unit.code,
@@ -470,7 +482,7 @@ impl Valuation {
             )
             .cell(
                 "extended_cost",
-                Cell::text(format_money(&e.extended_cost, &e.currency_code)),
+                Cell::text(format_money(money, &e.extended_cost, &e.currency_code)),
             )
             .cell("evidence", Cell::text(reference));
         row.dom_id = Some(format!("cost-entry-{prefix}-{}", e.id));

@@ -8,7 +8,7 @@ use super::{
     settlement::{fingerprint, landed_cost_evidence, post_cost_entries_and_settle, CostLeg},
     LandedCostEvent, LandedCostEventStatus, TABLE,
 };
-use crate::{settings, Decimal, Error, Inventory};
+use crate::{money::StockMoney, settings, Decimal, Error, Inventory};
 use bilibi_database::{Change, Error as DbError, MutationTransaction};
 use rust_decimal::prelude::FromStr;
 use serde_json::json;
@@ -157,6 +157,10 @@ pub(super) async fn settle_reversal(
             .await
             .map_err(Blocker::from)?;
 
+            let money = StockMoney::load(tx.sql(), &inventory.currencies, scope, company_id)
+                .await
+                .map_err(Blocker::from)?;
+            let scale = money.scale(&target.item_currency);
             let split = tx
                 .sql()
                 .query_one(
@@ -179,7 +183,7 @@ pub(super) async fn settle_reversal(
                          CASE
                            WHEN pool_q <= 0 OR pool_v <= 0 OR net_rcpt <= 0 OR on_hand_q <= 0 THEN 0::numeric(48,12)
                            WHEN on_hand_q >= net_rcpt THEN LEAST(settled, pool_v)
-                           ELSE LEAST(pool_v, settled, round(settled * on_hand_q / net_rcpt, 12)::numeric(48,12))
+                           ELSE LEAST(pool_v, settled, round(settled * on_hand_q / net_rcpt, $6::int)::numeric(48,12))
                          END AS on_hand_amt
                        FROM qty_split
                      )
@@ -198,6 +202,7 @@ pub(super) async fn settle_reversal(
                         &pool_qty,
                         &pool_val,
                         &target.receipt_native_qty,
+                        &scale,
                     ],
                 )
                 .await?;
@@ -285,6 +290,7 @@ pub(super) async fn settle_reversal(
                     "Open-period WACD revaluation from landed cost reversal #{}",
                     row.id
                 ),
+                money,
             )
             .await
         }

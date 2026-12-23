@@ -180,6 +180,7 @@ async fn execute_reversal(
                 tx,
                 &inventory.settings,
                 &inventory.events,
+                &inventory.currencies,
                 scope,
                 company_id,
                 TransactionKind::Correction,

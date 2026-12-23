@@ -84,6 +84,10 @@ confirmations verbatim.
   with no `Change` as invalid.
 - Use `bilibi_company::{authorize_work_target, require_live,
   require_writable}` for the company, not `companies` SQL of your own.
+- Round a stock value only through `money::StockMoney` (the currency's decimals
+  from Core, ADR 48), never `round(..., 12)` or a typed 2: an unrounded movement
+  makes stock value and the ledger disagree. Unit costs stay rates. The WACD
+  replay must round exactly as posting does, or a closing books differences.
 - Keep native ledger arithmetic in PostgreSQL, not `rust_decimal`: its
   `numeric(36,12)` quantities exceed Decimal's precision. Use the Inventory
   posting facade, not entry inserts, to preserve locking and retry semantics

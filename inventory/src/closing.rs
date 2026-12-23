@@ -2,10 +2,11 @@
 //! recalculation: dry-run previews, append-only `period_adjustment` cost
 //! postings, immutable closing snapshots and sequential period guards.
 use crate::{
-    access, closing_read, ledger_request::invalid, revaluation, settings, ClosePeriodRequest,
-    ClosingPreview, ClosingPreviewLine, CurrencyClosingTotal, Error, Inventory, PeriodClosing,
-    PeriodClosingSummary, PlannedCostAdjustment, Unit,
+    access, closing_read, ledger_request::invalid, money::StockMoney, revaluation, settings,
+    ClosePeriodRequest, ClosingPreview, ClosingPreviewLine, CurrencyClosingTotal, Error, Inventory,
+    PeriodClosing, PeriodClosingSummary, PlannedCostAdjustment, Unit,
 };
+use bilibi_currency::Currencies;
 use bilibi_database::{Change, Db, MutationTransaction};
 use bilibi_settings::Settings;
 use bilibi_tenancy::Scope;
@@ -233,6 +234,7 @@ async fn check_period_sequence(
 async fn calculate(
     client: &(impl GenericClient + Sync),
     settings: &Settings,
+    currencies: &Currencies,
     scope: &Scope,
     company: i64,
     year: i32,
@@ -294,10 +296,11 @@ async fn calculate(
         ),
     };
 
+    let money = StockMoney::load(client, currencies, scope, company).await?;
     let calculated: Value = client
         .query_one(
-            "SELECT factory_inventory_calculate_period_wacd($1, $2, $3::text::date, $4::text::date, $5)",
-            &[&tenant, &company, &period_start, &period_end, &timezone],
+            "SELECT factory_inventory_calculate_period_wacd($1, $2, $3::text::date, $4::text::date, $5, $6)",
+            &[&tenant, &company, &period_start, &period_end, &timezone, &money.json()],
         )
         .await?
         .get(0);
@@ -393,6 +396,7 @@ async fn calculate(
             &timezone,
             Some(&period_end),
             has_closing.then_some(seeds.as_slice()),
+            &money,
             &calculated["adjustments"],
         )
         .await?
@@ -451,21 +455,25 @@ async fn calculate(
 pub(crate) async fn preview(
     client: &(impl GenericClient + Sync),
     settings: &Settings,
+    currencies: &Currencies,
     scope: &Scope,
     company: i64,
     year: i32,
     month: i32,
 ) -> Result<ClosingPreview, Error> {
     access::readable(client, scope, company).await?;
-    Ok(calculate(client, settings, scope, company, year, month)
-        .await?
-        .0)
+    Ok(
+        calculate(client, settings, currencies, scope, company, year, month)
+            .await?
+            .0,
+    )
 }
 
 pub(crate) async fn close_on(
     tx: &mut MutationTransaction<'_>,
     settings: &Settings,
     events: &bilibi_events::Events,
+    currencies: &Currencies,
     scope: &Scope,
     company: i64,
     request: &ClosePeriodRequest,
@@ -501,6 +509,7 @@ pub(crate) async fn close_on(
     let (preview, raw_lines, period_replays, open_revaluations) = calculate(
         tx.sql(),
         settings,
+        currencies,
         scope,
         company,
         request.period_year,
@@ -656,6 +665,7 @@ impl Inventory {
         preview(
             client,
             &self.settings,
+            &self.currencies,
             scope,
             company_id,
             period_year,
@@ -704,11 +714,17 @@ impl Inventory {
         company_id: i64,
         request: &ClosePeriodRequest,
     ) -> Result<PeriodClosing, Error> {
-        Ok(
-            close_on(tx, &self.settings, &self.events, scope, company_id, request)
-                .await?
-                .0,
+        Ok(close_on(
+            tx,
+            &self.settings,
+            &self.events,
+            &self.currencies,
+            scope,
+            company_id,
+            request,
         )
+        .await?
+        .0)
     }
 
     /// Lists recorded monthly inventory closing runs, newest period and run
@@ -752,6 +768,16 @@ impl Inventory {
             Some(offset),
         )
         .await
+    }
+
+    pub(crate) async fn closing_line_values_on(
+        &self,
+        client: &(impl GenericClient + Sync),
+        scope: &Scope,
+        company: i64,
+        closing_ids: &[i64],
+    ) -> Result<Vec<(i64, String, String)>, Error> {
+        closing_read::line_values(client, scope, company, closing_ids).await
     }
 
     pub(crate) async fn default_closing_period_on(

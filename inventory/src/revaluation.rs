@@ -4,6 +4,7 @@
 use crate::{
     closing::{pending_material_closings, PendingPeriods},
     ledger_request::TransactionKind,
+    money::StockMoney,
     Decimal, Error, PlannedCostAdjustment, PostingRequest,
 };
 use bilibi_database::Change;
@@ -111,6 +112,7 @@ pub(crate) struct RevaluationScope<'a> {
     pub actor: i64,
     pub timezone: &'a str,
     pub seed_materials: &'a [i64],
+    pub money: &'a StockMoney,
     pub evidence: &'a str,
     pub reason: Option<&'a str>,
 }
@@ -129,6 +131,7 @@ pub(crate) async fn propagate_open_wacd(
         ctx.timezone,
         None,
         Some(ctx.seed_materials),
+        ctx.money,
         &json!([]),
     )
     .await?;
@@ -174,6 +177,7 @@ pub(crate) async fn plan_open_wacd(
     timezone: &str,
     closing_end: Option<&str>,
     seeds: Option<&[i64]>,
+    money: &StockMoney,
     period_adjustments: &Value,
 ) -> Result<Vec<ReplayAdjustment>, bilibi_database::Error> {
     if seeds.is_some_and(<[i64]>::is_empty) {
@@ -242,8 +246,8 @@ pub(crate) async fn plan_open_wacd(
 
     let calculated: Value = client
         .query_one(
-            "SELECT factory_inventory_calculate_period_wacd($1, $2, $3::text::date, $4::text::date, $5, $6)",
-            &[&tenant, &company, &p_start, &p_end, &timezone, &period_adjustments],
+            "SELECT factory_inventory_calculate_period_wacd($1, $2, $3::text::date, $4::text::date, $5, $6, $7)",
+            &[&tenant, &company, &p_start, &p_end, &timezone, &money.json(), &period_adjustments],
         )
         .await?
         .get(0);

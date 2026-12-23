@@ -3,10 +3,12 @@
 use crate::{
     access,
     ledger_request::invalid,
+    money::StockMoney,
     settings,
     valuation::{read_cost_entry, COST_ENTRY_COLUMNS, COST_ENTRY_FROM},
     CostBasisRequest, CostEntry, Decimal, Error, Inventory,
 };
+use bilibi_currency::Currencies;
 use bilibi_database::{Change, Db, MutationTransaction};
 use bilibi_settings::Settings;
 use bilibi_tenancy::Scope;
@@ -77,6 +79,7 @@ async fn record_cost_basis_on(
     tx: &mut MutationTransaction<'_>,
     settings: &Settings,
     events: &bilibi_events::Events,
+    currencies: &Currencies,
     scope: &Scope,
     company: i64,
     request: &CostBasisRequest,
@@ -166,6 +169,12 @@ async fn record_cost_basis_on(
     }
 
     let native_qty: String = target.get("native_qty");
+    let currency_code: String = target.get("currency_code");
+    let money = StockMoney::load(tx.sql(), currencies, scope, company).await?;
+    if let Some(total) = request.extended_cost {
+        money.check_total(&currency_code, "extended_cost", total)?;
+    }
+    let scale = money.scale(&currency_code);
     let calc = tx
         .sql()
         .query_one(
@@ -177,14 +186,19 @@ async fn record_cost_basis_on(
              ), tgt AS (
                SELECT CASE
                  WHEN $6::numeric IS NOT NULL THEN round($6::numeric, 12)
-                 ELSE round($4::text::numeric * $5::numeric, 12)
+                 ELSE round($4::text::numeric * $5::numeric, $7::int)
                END AS ext
+             ), change AS (
+               -- The replay's rule: a basis booked finer stays unless the total
+               -- moves by more than half a unit, and then by whole units.
+               SELECT factory_inventory_stock_value(tgt.ext, cur.basis, $7::int) - cur.basis AS delta
+               FROM cur CROSS JOIN tgt
              )
              SELECT
-               round(tgt.ext / $4::text::numeric, 12)::numeric(36,12)::text AS target_uc,
-               (tgt.ext - cur.basis)::numeric(48,12)::text AS delta,
-               (tgt.ext - cur.basis) = 0 AS unchanged
-             FROM cur CROSS JOIN tgt",
+               COALESCE(round($5::numeric, 12), round(tgt.ext / $4::text::numeric, 12))::numeric(36,12)::text AS target_uc,
+               change.delta::numeric(48,12)::text AS delta,
+               change.delta = 0 AS unchanged
+             FROM tgt CROSS JOIN change",
             &[
                 &tenant,
                 &company,
@@ -192,6 +206,7 @@ async fn record_cost_basis_on(
                 &native_qty,
                 &request.unit_cost,
                 &request.extended_cost,
+                &scale,
             ],
         )
         .await?;
@@ -209,7 +224,6 @@ async fn record_cost_basis_on(
     let seed_materials: Vec<i64> = target.get("seed_materials");
     let location_id: i64 = target.get("location_id");
     let native_unit_id: i64 = target.get("native_unit_id");
-    let currency_code: String = target.get("currency_code");
     let entry_id = request.transaction_entry_id;
     let replay_timezone = timezone.clone();
     let (id, cost_entry_ids) = tx
@@ -255,6 +269,7 @@ async fn record_cost_basis_on(
                             actor,
                             timezone: &replay_timezone,
                             seed_materials: &seed_materials,
+                            money: &money,
                             evidence: &rev_evidence,
                             reason: request.reason.as_deref(),
                         },
@@ -327,6 +342,15 @@ impl Inventory {
         company_id: i64,
         request: &CostBasisRequest,
     ) -> Result<CostEntry, Error> {
-        record_cost_basis_on(tx, &self.settings, &self.events, scope, company_id, request).await
+        record_cost_basis_on(
+            tx,
+            &self.settings,
+            &self.events,
+            &self.currencies,
+            scope,
+            company_id,
+            request,
+        )
+        .await
     }
 }

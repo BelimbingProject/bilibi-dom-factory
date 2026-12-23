@@ -128,7 +128,7 @@ pub async fn run_variance_and_regression_scenarios(ctx: &mut ScenarioCtx<'_>) ->
         let client = ctx.db.get().await?;
         let calc: Value = client
             .query_one(
-                "SELECT factory_inventory_calculate_period_wacd(1, 1, date_trunc('month', now() AT TIME ZONE 'UTC')::date, (date_trunc('month', now() AT TIME ZONE 'UTC') + interval '1 month - 1 day')::date, 'UTC')",
+                "SELECT factory_inventory_calculate_period_wacd(1, 1, date_trunc('month', now() AT TIME ZONE 'UTC')::date, (date_trunc('month', now() AT TIME ZONE 'UTC') + interval '1 month - 1 day')::date, 'UTC', '{\"MYR\": 2}')",
                 &[],
             )
             .await?
@@ -371,7 +371,7 @@ pub async fn run_variance_and_regression_scenarios(ctx: &mut ScenarioCtx<'_>) ->
             .get(0);
         let calc: Value = client
             .query_one(
-                "SELECT factory_inventory_calculate_period_wacd(1, 1, date_trunc('month', now() AT TIME ZONE 'UTC')::date, (date_trunc('month', now() AT TIME ZONE 'UTC') + interval '1 month - 1 day')::date, 'UTC')",
+                "SELECT factory_inventory_calculate_period_wacd(1, 1, date_trunc('month', now() AT TIME ZONE 'UTC')::date, (date_trunc('month', now() AT TIME ZONE 'UTC') + interval '1 month - 1 day')::date, 'UTC', '{\"MYR\": 2}')",
                 &[],
             )
             .await?

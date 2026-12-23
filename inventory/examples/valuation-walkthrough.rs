@@ -204,6 +204,9 @@ async fn main() -> Result<(), BoxError> {
         &pool,
         "http://localhost:4000",
     )?));
+    // The currency list, as every install has it: stock values round to it.
+    let modules = bilibi_web::modules()?;
+    bilibi_database::seeds::run(db, &modules, app.services.catalog()?, &app.services).await?;
     app.step_up.set_enforced(false);
     let grants = app.services.get::<Grants>("base/authz.grants")?;
     grants.reconcile(db).await?;
@@ -1651,9 +1654,9 @@ async fn main() -> Result<(), BoxError> {
     check(
         "WACD location shares sum to the exact company value",
         rem_val.locations.len() == 3
-            && eq_dec(&rem_val.locations[0].total_value, "3.333333333333")
-            && eq_dec(&rem_val.locations[1].total_value, "3.333333333334")
-            && eq_dec(&rem_val.locations[2].total_value, "3.333333333333"),
+            && eq_dec(&rem_val.locations[0].total_value, "3.34")
+            && eq_dec(&rem_val.locations[1].total_value, "3.33")
+            && eq_dec(&rem_val.locations[2].total_value, "3.33"),
     )?;
 
     let agent_locations = registry
@@ -1664,11 +1667,7 @@ async fn main() -> Result<(), BoxError> {
             &json!({"company_id": c2, "item_id": m_rem.item_id}),
         )
         .await?;
-    let expected_shares = [
-        (loc1.id, "3.333333333333"),
-        (loc2.id, "3.333333333334"),
-        (loc3.id, "3.333333333333"),
-    ];
+    let expected_shares = [(loc1.id, "3.34"), (loc2.id, "3.33"), (loc3.id, "3.33")];
     check(
         "agent valuation.get includes the quantity and rounded share at each stocked location",
         agent_locations["result"]["locations"]
@@ -4012,12 +4011,12 @@ async fn main() -> Result<(), BoxError> {
         .get_material_valuation(db, &manager.scope, c2, m_bd2.item_id, None)
         .await?;
     check(
-        "partial subsequent issue is revalued to -200.000000000004 and later 3-unit depletion clears exact remainder",
+        "partial subsequent issue is revalued to -200 and later 3-unit depletion clears exact remainder",
         eq_dec(&bd2_val_d4.summary.on_hand_quantity, "3")
-            && eq_dec(&bd2_val_d4.summary.total_value, "49.999999999996")
+            && eq_dec(&bd2_val_d4.summary.total_value, "50")
             && eq_dec(
                 bd2_d5_entry.extended_cost.as_deref().unwrap_or(""),
-                "-49.999999999996",
+                "-50",
             )
             && eq_dec(&bd2_val_d5.summary.on_hand_quantity, "0")
             && eq_dec(&bd2_val_d5.summary.total_value, "0"),
