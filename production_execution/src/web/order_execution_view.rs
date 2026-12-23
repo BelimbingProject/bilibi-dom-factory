@@ -407,9 +407,7 @@ impl ExecutionDraft {
             &self.variance_evidence,
         );
         if variance_required {
-            var_ev = var_ev
-                .required()
-                .hint("Required because quantities differ from the formula.");
+            var_ev = var_ev.required();
         }
         var_ev.errors = errors_for(&self.errors, "exec-variance-evidence");
         let mut var_basis = grid_field(
@@ -423,9 +421,7 @@ impl ExecutionDraft {
             &self.variance_basis,
         );
         if variance_required {
-            var_basis = var_basis
-                .required()
-                .hint("Required to explain why quantities differ from the formula.");
+            var_basis = var_basis.required();
         }
         var_basis.errors = errors_for(&self.errors, "exec-variance-basis");
         extra_body.push(&s::render(Grid2 {
