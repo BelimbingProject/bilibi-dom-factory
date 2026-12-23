@@ -291,13 +291,16 @@ pub(super) async fn resolve_unit(
     }
 }
 
+/// `(unit cost, total, unit cost to keep on the receipt)` of a receipt line.
+type ReceiptCost = (Option<Decimal>, Option<Decimal>, Option<Decimal>);
+
 pub(super) fn resolve_cost(
     row: &PurchaseReceipt,
     port: &PortFacts,
     resolution: &ResolvePurchaseReceipt,
     item_currency: &str,
     money: &StockMoney,
-) -> std::result::Result<(Option<Decimal>, Option<Decimal>, Option<Decimal>), Blocker> {
+) -> std::result::Result<ReceiptCost, Blocker> {
     if let Some(cost) = resolution.unit_cost {
         let cost = cost.normalize();
         if cost < Decimal::ZERO

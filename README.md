@@ -101,6 +101,10 @@ exits nonzero when a check fails.
 verifies WACD / variance splits, reversals, back-dated outflows, closed-period
 clamping, currency conversion, exceptions, 1:1 accounting event reconciliation,
 and the Stock landed cost exceptions tab. It exits nonzero when a check fails.
+`BILIBI_FACTORY_FIXTURE=disposable cargo run --bin stock-rounding` checks that
+every stock movement is booked in its currency's units (MYR, JPY and KWD), so
+stock value and the amounts sent to the ledger agree, and that a closing adds no
+rounding adjustment. It exits nonzero when a figure differs.
 
 For XI3, use a separate freshly migrated disposable database and run
 `BILIBI_FACTORY_FIXTURE=disposable cargo run --bin genealogy`. It registers a
