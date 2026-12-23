@@ -296,10 +296,7 @@ pub(super) async fn commit(
     take_form(form, value)?;
     form.errors = ModalErrors::default();
     if !ctx.can_manage(db).await? {
-        form.errors.banner = Some(format!(
-            "You do not have permission to {}.",
-            form.action.title().to_lowercase()
-        ));
+        form.errors.banner = Some(bilibi_ui::forbidden(&form.action.title().to_lowercase()));
         return Ok(false);
     }
     let Some(payload) = build_payload(form, db, ctx).await? else {
@@ -317,10 +314,7 @@ pub(super) async fn commit(
             form.errors = ModalErrors::from_contract_error(
                 error,
                 POST_FIELDS,
-                &format!(
-                    "You do not have permission to {}.",
-                    form.action.title().to_lowercase()
-                ),
+                &form.action.title().to_lowercase(),
             )?;
             Ok(false)
         }
@@ -551,7 +545,7 @@ pub(super) async fn commit_location(
     }
     form.errors = ModalErrors::default();
     if !ctx.can_manage(db).await? {
-        form.errors.banner = Some("You do not have permission to add a location.".into());
+        form.errors.banner = Some(bilibi_ui::forbidden("add a location"));
         return Ok(false);
     }
     if form.code.trim().is_empty() {
@@ -594,11 +588,8 @@ pub(super) async fn commit_location(
     {
         Ok(_) => Ok(true),
         Err(error) => {
-            form.errors = ModalErrors::from_contract_error(
-                error,
-                LOCATION_FIELDS,
-                "You do not have permission to add a location.",
-            )?;
+            form.errors =
+                ModalErrors::from_contract_error(error, LOCATION_FIELDS, "add a location")?;
             Ok(false)
         }
     }

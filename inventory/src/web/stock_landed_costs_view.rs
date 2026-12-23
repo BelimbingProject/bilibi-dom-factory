@@ -210,7 +210,7 @@ fn render_row(
             row.settled_currency_code.as_deref(),
         ) {
             html.push(&text(&format!(
-                " · WACD {} · Variance {}",
+                " · Average cost {} · Variance {}",
                 format_money(on_hand, ccy),
                 format_money(issued, ccy)
             )));

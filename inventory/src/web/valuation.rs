@@ -246,8 +246,7 @@ impl Valuation {
         self.total_rows = 0;
 
         if !ctx.can_view(db).await? {
-            self.notice
-                .say("You do not have permission to view inventory valuation.");
+            self.notice.denied("view inventory valuation");
             return Ok(());
         }
 
@@ -466,7 +465,7 @@ impl Valuation {
                 draft.errors = ModalErrors::from_contract_error(
                     error,
                     COST_BASIS_FIELDS,
-                    "You do not have permission to settle cost basis.",
+                    "settle cost basis",
                 )?;
                 self.modal = Some(draft);
             }

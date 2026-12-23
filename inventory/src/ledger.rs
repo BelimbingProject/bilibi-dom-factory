@@ -688,7 +688,7 @@ async fn variance(
             .collect::<Vec<_>>()
             .join(", ");
         return Err(Error::VarianceRequired(format!(
-            "{missing}; give variance.shared or variance.units evidence for each differing native unit"
+            "{missing}. Add the variance evidence and basis for each unit."
         )));
     }
     if evidence.is_some() && (differences.is_empty() || named.len() > differences.len()) {

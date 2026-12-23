@@ -9,7 +9,6 @@ use bilibi_tenancy::Scope;
 use bilibi_ui::{Button, ButtonVariant, ConfirmDialog, FlexRow, Html, ListColumns};
 use serde_json::{json, Value};
 
-const DENIED: &str = "You do not have permission to manage resource types.";
 const FORM: &str = "type";
 
 #[derive(Clone, Copy, PartialEq)]
@@ -123,7 +122,8 @@ impl Types {
         // Every write-shaped event asks again; the contract asks once more.
         if !s::can(db, scope, MANAGE).await? {
             self.pending_retire = None;
-            self.notice.fail(DENIED);
+            self.notice
+                .fail(bilibi_ui::forbidden("manage resource types"));
             return self.load(db, scope).await;
         }
         let company = s::company(scope);

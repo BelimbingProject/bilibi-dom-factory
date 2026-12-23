@@ -65,9 +65,9 @@ impl Floor {
                 let mut actions = s::button("Orders", "back_to_orders", "", false)?;
                 actions.push(&s::render(bilibi_ui::ActionLink {
                     id: "print-work-order",
-                    title: "Print work order traveller",
+                    title: "Print order sheet",
                     href: &format!("/factory/orders/{}/traveller.pdf", order.id),
-                    body: Html::text("Print traveller"),
+                    body: Html::text("Print order sheet"),
                     ..bilibi_ui::ActionLink::default()
                 })?);
                 body.push(&s::render(s::Picker {
@@ -122,10 +122,7 @@ impl Floor {
                 if self.allowed.contains(caps::WASTAGE_RECORD) {
                     body.push(&self.waste_editor()?);
                 } else {
-                    body.push(&s::render(EmptyState::missing(
-                        "Record wastage unavailable",
-                        "You do not have permission to record wastage.",
-                    ))?);
+                    body.push(&s::render(EmptyState::forbidden("record wastage"))?);
                 }
                 body.push(&self.waste_table()?);
                 if self.correction.is_some() {
@@ -134,10 +131,7 @@ impl Floor {
                 if self.allowed.contains(caps::MEASUREMENT_RECORD) {
                     body.push(&self.measure_editor()?);
                 } else {
-                    body.push(&s::render(EmptyState::missing(
-                        "Measure output unavailable",
-                        "You do not have permission to record measurements.",
-                    ))?);
+                    body.push(&s::render(EmptyState::forbidden("record measurements"))?);
                 }
                 body.push(&self.measure_table()?);
                 if self.measure_correction.is_some() {
@@ -297,7 +291,7 @@ impl Floor {
             "Reason",
             "pick_reason",
             s::get(d, "reason_id"),
-            "No active wastage reasons. An administrator defines them under Wastage reasons.",
+            "No active wastage reasons. Ask your administrator to add them under Wastage reasons.",
         )?;
         let form = s::render(s::FormView {
             id: "wastage-form",
@@ -435,7 +429,7 @@ impl Floor {
             "What was measured",
             "pick_measurement_type",
             s::get(d, "measurement_type_id"),
-            "No active measurement types yet, so ask an administrator to add them in Measurement types.",
+            "No active measurement types. Ask your administrator to add them under Measurement types.",
         )?;
         let form = s::render(s::FormView {
             id: "measurement-form",

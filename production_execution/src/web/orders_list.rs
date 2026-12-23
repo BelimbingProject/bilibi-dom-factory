@@ -381,7 +381,7 @@ impl OrdersList {
         if !s::can(db, scope, caps::MANAGE).await? {
             self.clear_create_state();
             self.load(db, scope).await?;
-            self.error = Some("You do not have permission to create production orders.".into());
+            self.error = Some(bilibi_ui::forbidden("create production orders"));
             return Ok(());
         }
         let companies = s::companies(db, scope, caps::MANAGE).await?;

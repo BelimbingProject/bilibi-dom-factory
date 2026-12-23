@@ -578,7 +578,7 @@ impl OrderDetail {
         actions.push(&s::render(Button {
             id: "order-action-traveller",
             href: &format!("/factory/orders/{}/traveller.pdf", order.id),
-            body: Html::text("Print traveller"),
+            body: Html::text("Print order sheet"),
             ..Button::default()
         })?);
         for panel in &self.panels {

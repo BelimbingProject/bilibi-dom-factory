@@ -36,7 +36,7 @@ pub enum Error {
     HoldOverrideDenied,
     #[error("Override refused under impersonation")]
     OverrideRefusedUnderImpersonation,
-    #[error("Request id conflict")]
+    #[error("This was already sent with different details. Reload and try again.")]
     RequestIdConflict,
     #[error("{field} {message}")]
     Invalid {

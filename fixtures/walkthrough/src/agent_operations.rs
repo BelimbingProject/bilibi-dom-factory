@@ -444,7 +444,7 @@ async fn main() -> Result<(), Error> {
     let review = preview(db, &plans, &manager, &conflict).await?;
     verify(
         "the request id with other content is refused",
-        review["valid"] == false && review.to_string().contains("Request id conflict"),
+        review["valid"] == false && review.to_string().contains("already sent with different"),
     )?;
     let weighed = [op(
         "factory.inventory.receipt.record",

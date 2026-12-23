@@ -180,7 +180,7 @@ pub(crate) async fn derive(
             .collect::<Vec<_>>()
             .join("; ");
         return Err(Error::VarianceRequired(format!(
-            "{detail}. Record the formula's quantities, or give variance.shared or variance.units (unit_id, evidence, reconciliation_basis) for each differing native unit"
+            "{detail}. Record the formula's quantities, or add the variance evidence and basis for each unit."
         )));
     }
     Ok(Some(Variance::Units(

@@ -307,7 +307,7 @@ async fn main() -> Result<(), Error> {
         "wastage conflicting retry",
         pe.record_wastage(db, &manager, 1, run, &waste("xp2-waste", "3"))
             .await,
-        "Request id conflict",
+        "This was already sent with different details. Reload and try again.",
     )?;
     pe.update_wastage_reason(db, &manager, 1, id(&reason), &json!({"active":false}))
         .await?;
@@ -462,7 +462,7 @@ async fn main() -> Result<(), Error> {
         (Ok(v), Err(e)) | (Err(e), Ok(v)) => {
             verify(
                 "conflicting race loser",
-                e.to_string().contains("Request id conflict"),
+                e.to_string().contains("already sent with different"),
             )?;
             v
         }
@@ -746,7 +746,7 @@ async fn main() -> Result<(), Error> {
             &measure("xp2-high", "3", Some(identity)),
         )
         .await,
-        "Request id conflict",
+        "This was already sent with different details. Reload and try again.",
     )?;
 
     println!("== labour ownership intervals and clocks");
@@ -1008,7 +1008,7 @@ async fn main() -> Result<(), Error> {
             ),
         )
         .await,
-        "Request id conflict",
+        "This was already sent with different details. Reload and try again.",
     )?;
     let race = manual(
         "xp2-labour-race",
@@ -1100,10 +1100,10 @@ async fn main() -> Result<(), Error> {
         "Capture not authorized",
     )?;
     refusal(
-        "wrong recorder company",
+        "wrong company isolates run",
         pe.record_wastage(db, &manager, 2, run, &waste("xp2-wrong-company", "1"))
             .await,
-        "Capture not authorized",
+        "Execution not found",
     )?;
     refusal(
         "other tenant cannot list captures",

@@ -259,7 +259,7 @@ impl TransferExceptions {
                         let errs = ModalErrors::from_contract_error(
                             error,
                             RESOLVE_TRANSFER_FIELDS,
-                            "You do not have permission to retry warehouse transfer exceptions.",
+                            "retry warehouse transfer exceptions",
                         )?;
                         let first_field_msg = errs.fields.values().flatten().next().cloned();
                         if let Some(msg) = errs.banner.or(first_field_msg) {
@@ -397,7 +397,7 @@ impl TransferExceptions {
                         modal.errors = ModalErrors::from_contract_error(
                             error,
                             RESOLVE_TRANSFER_FIELDS,
-                            "You do not have permission to resolve warehouse transfer exceptions.",
+                            "resolve warehouse transfer exceptions",
                         )?;
                         self.resolve_modal = Some(modal);
                         Ok(false)
@@ -455,7 +455,7 @@ impl TransferExceptions {
                         modal.errors = ModalErrors::from_contract_error(
                             error,
                             ACKNOWLEDGE_TRANSFER_FIELDS,
-                            "You do not have permission to dismiss warehouse transfer exceptions.",
+                            "dismiss warehouse transfer exceptions",
                         )?;
                         self.acknowledge_modal = Some(modal);
                         Ok(false)

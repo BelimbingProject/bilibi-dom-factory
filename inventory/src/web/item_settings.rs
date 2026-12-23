@@ -34,8 +34,7 @@ impl ItemSettings {
         self.settings = None;
         self.form = Form::default();
         if !ctx.can_view(db).await? {
-            self.notice
-                .say("You do not have permission to view item settings.");
+            self.notice.denied("view material settings");
             return Ok(());
         }
         let loaded = ctx
@@ -64,7 +63,7 @@ impl ItemSettings {
             "clear-flash" => self.notice.flash = None,
             "save_settings" => {
                 if !ctx.can_manage(db).await? {
-                    self.notice.denied("manage item settings");
+                    self.notice.denied("manage material settings");
                     return Ok(());
                 }
                 self.save(db, ctx, credential, value).await?;
@@ -119,7 +118,7 @@ impl ItemSettings {
         {
             Ok(_) => {
                 self.load(db, ctx).await?;
-                self.notice.saved("Item settings saved.");
+                self.notice.saved("Material settings saved.");
             }
             Err(message) => {
                 self.form = form;
@@ -141,7 +140,7 @@ impl ItemSettings {
                 id: "item-settings-facts",
                 items: vec![
                     Fact {
-                        title: "Effective item statuses",
+                        title: "Effective material statuses",
                         value: text(&settings.statuses.clone().unwrap_or_default().join(", ")),
                         ..Fact::default()
                     },
@@ -169,7 +168,7 @@ impl ItemSettings {
             "item-settings-index",
             PageVariant::Form,
             Header {
-                title: text("Item settings"),
+                title: text("Material settings"),
                 subtitle: "",
                 ..Header::default()
             },
@@ -195,7 +194,7 @@ fn render_form(form: &Form) -> Result<Html> {
         statuses: render(
             Field::in_form("settings", "statuses")
                 .kind(InputKind::Textarea)
-                .label("Item statuses")
+                .label("Material statuses")
                 .hint("One per line, first is default, or leave empty to use the tenant setting.")
                 .value(&form.statuses),
         )?,

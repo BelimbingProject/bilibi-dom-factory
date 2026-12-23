@@ -15,7 +15,6 @@ use bilibi_ui::{
 };
 use serde_json::{json, Value};
 
-const DENIED: &str = "You do not have permission to manage definitions.";
 const PRODUCT: &str = "product";
 /// The root element the Core product page gives this embed: `product-panel-` and
 /// the contribution ID (`factory/product_definition.product`) with `.` and `/` as `-`.
@@ -192,7 +191,7 @@ impl ProductPanel {
         }
         if !s::can(db, scope, MANAGE).await? {
             self.load(db, scope).await?;
-            self.notice.fail(DENIED);
+            self.notice.fail(bilibi_ui::forbidden("manage definitions"));
             return Ok(());
         }
         match kind {

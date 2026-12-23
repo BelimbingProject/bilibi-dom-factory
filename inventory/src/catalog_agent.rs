@@ -109,7 +109,7 @@ fn item_settings(input: &Value) -> Result<ItemSettings> {
             rows.iter()
                 .map(|row| {
                     row.as_str().map(str::to_owned).ok_or_else(|| {
-                        bilibi_agent_api::invalid("statuses", "Invalid item statuses")
+                        bilibi_agent_api::invalid("statuses", "Invalid material statuses")
                     })
                 })
                 .collect::<Result<Vec<_>>>()?,
@@ -117,7 +117,7 @@ fn item_settings(input: &Value) -> Result<ItemSettings> {
         _ => {
             return Err(bilibi_agent_api::invalid(
                 "statuses",
-                "Invalid item statuses",
+                "Invalid material statuses",
             ))
         }
     };

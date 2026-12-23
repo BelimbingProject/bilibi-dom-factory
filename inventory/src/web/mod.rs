@@ -147,7 +147,12 @@ async fn submit(
         Ok(value) => Ok(Ok(value)),
         Err(bilibi_agent_api::Error::Backend(Error::Unauthorized)) => Err(Error::Unauthorized),
         Err(bilibi_agent_api::Error::Backend(error @ Error::StepUpRequired { .. })) => Err(error),
-        Err(bilibi_agent_api::Error::Forbidden) => Ok(Err("Access denied".into())),
+        Err(
+            bilibi_agent_api::Error::Forbidden | bilibi_agent_api::Error::Backend(Error::Forbidden),
+        ) => Ok(Err(bilibi_ui::forbidden("do that"))),
+        Err(bilibi_agent_api::Error::Backend(Error::Conflict)) => {
+            Ok(Err(bilibi_ui::stale_record().into()))
+        }
         Err(bilibi_agent_api::Error::InvalidInput(fields)) => {
             let message = fields
                 .into_values()
@@ -183,16 +188,18 @@ impl Notice {
     }
 
     fn denied(&mut self, what: &str) {
-        self.say(&format!("You do not have permission to {what}."));
+        self.say(&bilibi_ui::forbidden(what));
     }
 
     /// A refused facade call becomes the alert line; only a lapsed session
     /// ends the page.
     fn refused(&mut self, error: &InventoryError) -> Result<()> {
-        if matches!(error, InventoryError::Access(Error::Unauthorized)) {
-            return Err(Error::Unauthorized);
+        match error {
+            InventoryError::Access(Error::Unauthorized) => return Err(Error::Unauthorized),
+            InventoryError::Access(Error::Forbidden) => self.denied("do that"),
+            InventoryError::Access(Error::Conflict) => self.say(bilibi_ui::stale_record()),
+            _ => self.error = Some(error.to_string()),
         }
-        self.error = Some(error.to_string());
         Ok(())
     }
 
@@ -631,7 +638,7 @@ impl Page<Scope, Error> for Pages {
             "material_types" => "Material types",
             "materials" => "Materials",
             "conversions" => "Conversions",
-            "item_settings" => "Item settings",
+            "item_settings" => "Material settings",
             "valuation" => "Inventory valuation",
             "closings" => "Period closings",
             "stock" => "Stock",

@@ -211,7 +211,7 @@ impl LandedCostExceptions {
                         let errs = ModalErrors::from_contract_error(
                             error,
                             ACKNOWLEDGE_LANDED_COST_FIELDS,
-                            "You do not have permission to retry landed cost exceptions.",
+                            "retry landed cost exceptions",
                         )?;
                         let first_field_msg = errs.fields.values().flatten().next().cloned();
                         if let Some(msg) = errs.banner.or(first_field_msg) {
@@ -275,7 +275,7 @@ impl LandedCostExceptions {
                         modal.errors = ModalErrors::from_contract_error(
                             error,
                             ACKNOWLEDGE_LANDED_COST_FIELDS,
-                            "You do not have permission to dismiss landed cost exceptions.",
+                            "dismiss landed cost exceptions",
                         )?;
                         self.acknowledge_modal = Some(modal);
                         Ok(false)

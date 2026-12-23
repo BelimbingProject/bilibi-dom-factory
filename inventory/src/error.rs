@@ -45,7 +45,7 @@ pub enum Error {
     MaterialHasStock,
     #[error("Transaction not found")]
     TransactionNotFound,
-    #[error("Request id conflict")]
+    #[error("This was already sent with different details. Reload and try again.")]
     RequestIdConflict,
     #[error("Insufficient stock")]
     InsufficientStock,
@@ -73,7 +73,7 @@ pub enum Error {
     TransformOutputCostRequired,
     #[error("Enter a unit cost or total cost for each correction line")]
     CorrectionCostRequired,
-    #[error("Invalid item statuses")]
+    #[error("Invalid material statuses")]
     InvalidItemStatuses,
     #[error("Invalid default currency")]
     InvalidDefaultCurrency,

@@ -137,7 +137,7 @@ fn line_builtin_columns() -> Vec<BuiltinColumn> {
         decimal_col("opening", "Opening value"),
         decimal_col("inflows", "Receipts and outputs"),
         decimal_col("issues", "Issues"),
-        decimal_col("adjustment", "WACD adjustment"),
+        decimal_col("adjustment", "Average cost adjustment"),
         decimal_col("closing_qty", "Closing on hand"),
         decimal_col("closing_unit_cost", "Closing unit cost"),
         decimal_col("closing_value", "Closing value"),
@@ -305,8 +305,7 @@ impl Closings {
         self.inspected = None;
 
         if !ctx.can_view(db).await? {
-            self.notice
-                .say("You do not have permission to view period closings.");
+            self.notice.denied("view period closings");
             return Ok(());
         }
 
@@ -584,7 +583,7 @@ impl Closings {
                 draft.errors = ModalErrors::from_contract_error(
                     error,
                     CLOSING_FIELDS,
-                    "You do not have permission to record period closings.",
+                    "record period closings",
                 )?;
                 self.modal = Some(draft);
             }

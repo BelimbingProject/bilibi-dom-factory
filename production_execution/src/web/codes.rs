@@ -193,10 +193,10 @@ impl Codes {
             return Ok(());
         }
         if !s::can(db, scope, caps::MANAGE).await? {
-            self.error = Some(format!(
-                "You do not have permission to manage {}.",
+            self.error = Some(bilibi_ui::forbidden(&format!(
+                "manage {}",
                 self.kind.plural()
-            ));
+            )));
             return self.load(db, scope).await;
         }
         self.error = None;
@@ -482,13 +482,10 @@ impl Codes {
             Html::EMPTY
         };
         let withheld = if !self.manage {
-            s::render(EmptyState::missing(
-                "Management unavailable",
-                format!(
-                    "You do not have permission to manage {}.",
-                    self.kind.plural()
-                ),
-            ))?
+            s::render(EmptyState::forbidden(format!(
+                "manage {}",
+                self.kind.plural()
+            )))?
         } else {
             Html::EMPTY
         };
