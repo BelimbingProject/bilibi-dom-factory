@@ -288,6 +288,24 @@ async fn main() -> Result<(), Error> {
         stock.show(db, currency, item, places, amounts).await?;
     }
 
+    println!("== Three lines of one consumption each draw at the pool left before them");
+    let lines = stock.material(db, "LINES", "MYR").await?;
+    stock
+        .receive(db, "lines", last_month(1), lines, "3", Some("10.00"), None)
+        .await?;
+    let use_all = stock.request(
+        "lines-use",
+        last_month(2),
+        (0..3).map(|_| stock.line(lines, "1")).collect(),
+    );
+    stock
+        .inventory
+        .record_consumption(db, &stock.scope, 1, &use_all)
+        .await?;
+    stock
+        .show(db, "lines", lines, 2, "10 -3.33 -3.34 -3.33")
+        .await?;
+
     println!("== Two receipt lines of 3 x 1.1250 are each worth what a bill line is");
     let bill = stock.material(db, "BILL", "MYR").await?;
     for n in 1..=2 {

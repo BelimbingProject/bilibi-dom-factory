@@ -250,8 +250,13 @@ async fn draw_from_pool(
                SELECT
                  $1::text::numeric AS cur_q,
                  $2::text::numeric AS cur_v,
-                 $3::text::numeric AS uc,
+                 $3::text::numeric AS carried_uc,
                  $4::text::numeric AS q
+             ), rated AS (
+               SELECT
+                 cur_q, cur_v, q,
+                 CASE WHEN cur_q > 0 THEN round(cur_v / cur_q, 12) ELSE carried_uc END AS uc
+               FROM d
              ), calc AS (
                SELECT
                  cur_q, cur_v, uc, q,
@@ -259,7 +264,7 @@ async fn draw_from_pool(
                    WHEN cur_q + q <= 0 THEN -cur_v
                    ELSE GREATEST(-cur_v, LEAST(0::numeric, round(q * uc, $5::int)))
                  END AS ext
-               FROM d
+               FROM rated
              )
              SELECT
                uc::numeric(36,12)::text,
