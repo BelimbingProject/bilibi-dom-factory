@@ -97,11 +97,7 @@ impl OrderDetail {
                 items.push(Fact {
                     title: "Target quantity",
                     id: "order-fact-target",
-                    value: Html::text(&format!(
-                        "{} {unit} planned, {} produced",
-                        s::quantity(qty),
-                        self.produced
-                    )),
+                    value: Html::text(&format!("{} {unit}", s::quantity(qty))),
                 });
             }
             if let Some(due) = &traveller.due_on {
@@ -149,7 +145,7 @@ impl OrderDetail {
             title: "Progress",
             href: "",
             items: vec![
-                StatItem::number("Stage", order.status.label()),
+                StatItem::number("Stage", os::order_status_label(order)),
                 StatItem::number("Routing steps", step_count.to_string()),
                 StatItem::number("Recorded executions", self.executions.len().to_string()),
             ],
@@ -270,9 +266,9 @@ impl OrderDetail {
         })
     }
 
-    fn history_card(&self) -> Result<Html> {
+    fn history_card(&self, order: &Order) -> Result<Html> {
         let status_label = |raw: &str| match OrderStatus::parse(raw) {
-            Some(status) => status.label().to_owned(),
+            Some(status) => os::status_label(status, order.origin).to_owned(),
             None => raw.to_owned(),
         };
         let mut events = Vec::with_capacity(self.history.len());
@@ -684,7 +680,7 @@ impl OrderDetail {
             })?);
         }
         parts.push(self.summary_card(order)?);
-        parts.push(self.history_card()?);
+        parts.push(self.history_card(order)?);
         parts.push(self.executions_card(order)?);
         parts.push(self.routing_card()?);
         parts.push(self.formula_card()?);

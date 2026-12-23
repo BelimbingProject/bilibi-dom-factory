@@ -1,8 +1,8 @@
 //! `factory.inventory.identity.list`, the read the Lots page and agents share.
 use crate::{
     agent_operations::{
-        company_schema, id_schema, identity_json, integer, limit, limit_schema, object,
-        offset, optional, refuse,
+        company_schema, id_schema, identity_json, integer, limit, limit_schema, object, offset,
+        optional, refuse,
     },
     contributions::CONFIGURATION_VIEW,
     ListedIdentity,
@@ -48,10 +48,10 @@ impl ReadHandler for Read {
             let search = bilibi_agent_api::optional_text_field(input, "search").unwrap_or_default();
             let off = offset(input)?;
             let lim = limit(input)?.unwrap_or(100);
-            let (rows, _) = crate::list_pages::identities_in(
+            let (rows, _) = crate::list_pages::identities(
                 connection,
                 scope,
-                &[company],
+                company,
                 optional(input, "item_id")?,
                 bilibi_agent_api::optional_text_field(input, "kind").as_deref(),
                 bilibi_agent_api::optional_text_field(input, "status").as_deref(),
@@ -74,7 +74,7 @@ fn schema() -> Value {
             "item_id": id_schema(),
             "kind": {"type":"string","enum":["lot","unit"]},
             "status": {"type":"string","enum":["available","depleted"],"description":"Available means the lot or unit still has stock. Depleted means its positions sum to zero. Status changes only when a receipt, transfer, consumption or correction moves it."},
-            "search": {"type":"string","maxLength":200,"description":"Matches the code, SKU or name."},
+            "search": {"type":"string","maxLength":200,"description":"Matches the code, SKU, name or location."},
             "limit": limit_schema(),
             "offset": {"type":"integer","minimum":0,"description":"Rows to skip. 0 when omitted."},
         }),

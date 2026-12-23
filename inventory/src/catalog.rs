@@ -425,6 +425,19 @@ impl Inventory {
         materials::list_in(client, scope, companies, limit).await
     }
 
+    pub(crate) async fn list_materials_page(
+        &self,
+        db: &Db,
+        scope: &Scope,
+        company_id: i64,
+        search: &str,
+        limit: i64,
+        offset: i64,
+    ) -> Result<(Vec<materials::ListedMaterial>, i64)> {
+        connection!(db, client);
+        materials::list_page(client, scope, company_id, search, limit, offset).await
+    }
+
     /// One page of materials across companies. `search` matches SKU or title.
     /// The total counts every match, not only this page.
     pub async fn list_materials_page_in(
@@ -451,6 +464,17 @@ impl Inventory {
         materials::by_item_ids(client, scope, company_id, ids).await
     }
 
+    pub(crate) async fn list_materials_by_ids_in(
+        &self,
+        db: &Db,
+        scope: &Scope,
+        companies: &[i64],
+        ids: &[i64],
+    ) -> Result<Vec<materials::ListedMaterial>> {
+        connection!(db, client);
+        materials::by_item_ids_in(client, scope, companies, ids).await
+    }
+
     pub(crate) async fn search_material_choices(
         &self,
         db: &Db,
@@ -458,11 +482,10 @@ impl Inventory {
         company_id: i64,
         search: &str,
         selected: Option<i64>,
-        extra: &[i64],
         limit: i64,
     ) -> Result<Vec<materials::ListedMaterial>> {
         connection!(db, client);
-        materials::search_choices(client, scope, company_id, search, selected, extra, limit).await
+        materials::search_choices(client, scope, company_id, search, selected, limit).await
     }
 
     /// Updates an item's editable details and the material's typed values,

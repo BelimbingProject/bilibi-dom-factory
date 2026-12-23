@@ -35,7 +35,6 @@ pub(super) struct OrderDetail {
     pub(super) order_id: i64,
     pub(super) order: Option<Order>,
     pub(super) traveller: Option<Traveller>,
-    pub(super) produced: String,
     pub(super) selected: Option<SelectedRevisions>,
     pub(super) executions: Vec<Execution>,
     pub(super) history: Vec<HistoryFact>,
@@ -77,7 +76,6 @@ impl OrderDetail {
             order_id,
             order: None,
             traveller: None,
-            produced: "—".into(),
             selected: None,
             executions: Vec::new(),
             history: Vec::new(),
@@ -146,7 +144,6 @@ impl OrderDetail {
         self.error = None;
         self.order = None;
         self.traveller = None;
-        self.produced = "—".into();
         self.selected = None;
         self.executions.clear();
         self.history.clear();
@@ -384,15 +381,6 @@ impl OrderDetail {
                 },
             })
             .collect();
-        self.produced = {
-            let client = db.get().await?;
-            crate::orders::order_amounts(&**client, scope, std::slice::from_ref(&order))
-                .await
-                .map_err(|_| Error::Internal)?
-                .remove(&order.id)
-                .map(|row| row.produced)
-                .unwrap_or_else(|| "—".into())
-        };
         self.order = Some(order);
         self.traveller = Some(traveller);
         self.exec_columns

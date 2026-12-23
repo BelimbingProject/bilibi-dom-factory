@@ -221,7 +221,20 @@ impl Stock {
                 let mut catalog = Catalog::load_shell(db, ctx, company_id, &mut self.notice)
                     .await?
                     .unwrap_or_else(Catalog::empty);
-                if let Some(form) = &self.posting {
+                if self.is_exceptions_tab()
+                    || self.is_transfer_exceptions_tab()
+                    || self.is_return_exceptions_tab()
+                {
+                    catalog
+                        .fill_exceptions(
+                            db,
+                            ctx,
+                            company_id,
+                            self.is_transfer_exceptions_tab(),
+                            &mut self.notice,
+                        )
+                        .await?;
+                } else if let Some(form) = &self.posting {
                     catalog
                         .fill_posting(db, ctx, company_id, form, &mut self.notice)
                         .await?;
@@ -377,8 +390,8 @@ impl Stock {
             None => allowed,
         };
         let limit = self.list.page_size as i64;
-        let offset = ((self.list.page.saturating_sub(1)) * self.list.page_size) as i64;
-        let Some((rows, total)) = self.notice.take(
+        let offset = self.list.offset() as i64;
+        let Some((mut rows, total)) = self.notice.take(
             ctx.inventory()
                 .list_transactions_page_in(
                     db,
@@ -398,21 +411,44 @@ impl Stock {
             return Ok(());
         };
         self.total = total.max(0) as u64;
-        self.list
-            .clamp_to_last_page(self.total.div_ceil(self.list.page_size.max(1)), true);
+        let pages = self.total.div_ceil(self.list.page_size.max(1));
+        if self.list.clamp_to_last_page(pages, true)
+            && self.total > 0
+            && self.list.offset() as i64 != offset
+        {
+            let clamped = self.list.offset() as i64;
+            let Some((clamped_rows, _)) = self.notice.take(
+                ctx.inventory()
+                    .list_transactions_page_in(
+                        db,
+                        ctx.scope,
+                        &listed,
+                        None,
+                        kind,
+                        &self.list.search,
+                        limit,
+                        clamped,
+                    )
+                    .await,
+            )?
+            else {
+                self.rows.clear();
+                self.total = 0;
+                return Ok(());
+            };
+            rows = clamped_rows;
+        }
         self.rows = rows;
-        let mut by_company: HashMap<i64, Vec<i64>> = HashMap::new();
-        for row in &self.rows {
-            by_company
-                .entry(row.company_id)
-                .or_default()
-                .extend(row.entries.iter().filter_map(|entry| entry.item_id));
-        }
-        for (company_id, item_ids) in by_company {
-            self.catalog
-                .include_items(db, ctx, company_id, &item_ids, &mut self.notice)
-                .await?;
-        }
+        let mut item_ids: Vec<i64> = self
+            .rows
+            .iter()
+            .flat_map(|row| row.entries.iter().filter_map(|entry| entry.item_id))
+            .collect();
+        item_ids.sort_unstable();
+        item_ids.dedup();
+        self.catalog
+            .include_materials(db, ctx, &listed, &item_ids, &mut self.notice)
+            .await?;
         Ok(())
     }
 
@@ -516,7 +552,7 @@ impl Stock {
                 if let Some(message) = posting::open_refused(
                     name,
                     ctx.company(),
-                    self.catalog.materials.len(),
+                    usize::from(self.catalog.has_materials),
                     self.catalog.locations.len(),
                 ) {
                     self.notice.say(message);

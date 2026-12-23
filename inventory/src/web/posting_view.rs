@@ -267,16 +267,18 @@ fn count_fields(form: &PostForm, catalog: &Catalog, item_id: Option<i64>) -> Res
                     .field_errors("counted_quantity", "Counted quantity"),
             ),
     )?);
-    body.push(&super::render(combo(
+    body.push(&search_combo(
         "corrects_transaction_id",
+        "movement_query",
         "Movement to correct",
         &form.corrects_transaction_id,
+        &form.movement_query,
         "Adjusts an earlier movement without replacing the ledger.",
         catalog.transaction_choices(item_id),
         &form
             .errors
             .field_errors("corrects_transaction_id", "Movement to correct"),
-    ))?);
+    )?);
     body.push(&super::render(
         Field::in_form("posting", "reason")
             .label("Reason")

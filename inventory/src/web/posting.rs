@@ -126,6 +126,7 @@ pub(super) struct PostForm {
     pub(super) reason: String,
     pub(super) counted_quantity: String,
     pub(super) corrects_transaction_id: String,
+    pub(super) movement_query: String,
     pub(super) book_quantity: String,
     pub(super) book_unit: String,
     pub(super) errors: ModalErrors,
@@ -164,6 +165,7 @@ impl PostForm {
                 .corrects_transaction_id
                 .map(|id| id.to_string())
                 .unwrap_or_default(),
+            movement_query: String::new(),
             book_quantity: String::new(),
             book_unit: String::new(),
             errors: ModalErrors::default(),
@@ -202,6 +204,7 @@ fn take_form(form: &mut PostForm, value: &Value) -> Result<()> {
     set(&mut form.reason, "reason");
     set(&mut form.counted_quantity, "counted_quantity");
     set(&mut form.corrects_transaction_id, "corrects_transaction_id");
+    set(&mut form.movement_query, "movement_query");
     Ok(())
 }
 
@@ -621,7 +624,9 @@ pub(super) fn open_refused(
     if name == "open_location" {
         return None;
     }
-    let _ = materials;
+    if materials == 0 {
+        return Some("Choose a material.");
+    }
     let needed = if name == "open_transfer" { 2 } else { 1 };
     if locations < needed {
         return Some("Choose a location.");
@@ -764,7 +769,10 @@ mod tests {
             Some("Company not found")
         );
         assert_eq!(open_refused("open_location", 1, 0, 0), None);
-        assert_eq!(open_refused("open_receipt", 1, 0, 1), None);
+        assert_eq!(
+            open_refused("open_receipt", 1, 0, 1),
+            Some("Choose a material.")
+        );
         assert_eq!(
             open_refused("open_issue", 1, 1, 0),
             Some("Choose a location.")

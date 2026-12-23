@@ -236,79 +236,6 @@ pub(crate) async fn list_orders_filtered(
     Ok(OrderPage { orders, total })
 }
 
-/// Planned quantity from the frozen work plan, and produced quantity summed
-/// from output lines. Missing figures are "—".
-#[derive(Clone, Debug)]
-pub(crate) struct OrderAmounts {
-    pub planned: String,
-    pub produced: String,
-}
-
-fn trim_qty(raw: &str) -> String {
-    let text = raw.trim();
-    if !text.contains('.') {
-        return text.to_owned();
-    }
-    let trimmed = text.trim_end_matches('0').trim_end_matches('.');
-    if trimmed.is_empty() {
-        "0".into()
-    } else {
-        trimmed.to_owned()
-    }
-}
-
-pub(crate) async fn order_amounts(
-    client: &(impl GenericClient + Sync),
-    scope: &Scope,
-    orders: &[Order],
-) -> Result<std::collections::HashMap<i64, OrderAmounts>> {
-    let mut amounts = std::collections::HashMap::new();
-    if orders.is_empty() {
-        return Ok(amounts);
-    }
-    let companies: Vec<i64> = orders.iter().map(|order| order.company_id).collect();
-    let ids: Vec<i64> = orders.iter().map(|order| order.id).collect();
-    let rows = client
-        .query(
-            "SELECT o.id,
-                    NULLIF(btrim(o.traveller->>'quantity'), '') AS planned_quantity,
-                    NULLIF(btrim(o.traveller->>'unit'), '') AS planned_unit,
-                    (
-                      SELECT sum((line->>'quantity')::numeric)::text
-                        FROM factory_operation_executions AS runs,
-                             jsonb_array_elements(runs.outputs) AS line
-                       WHERE runs.tenant_id = o.tenant_id
-                         AND runs.company_id = o.company_id
-                         AND runs.order_id = o.id
-                         AND (line->>'quantity') ~ '^[0-9]+(\\.[0-9]+)?$'
-                    ) AS produced_quantity
-               FROM factory_production_orders AS o
-              WHERE o.tenant_id = $1
-                AND o.company_id = ANY($2)
-                AND o.id = ANY($3)",
-            &[&scope.tenant(), &companies, &ids],
-        )
-        .await?;
-    for row in rows {
-        let id: i64 = row.get("id");
-        let planned_quantity: Option<String> = row.get("planned_quantity");
-        let planned_unit: Option<String> = row.get("planned_unit");
-        let produced_quantity: Option<String> = row.get("produced_quantity");
-        let planned = match (planned_quantity, planned_unit) {
-            (Some(quantity), Some(unit)) if !quantity.is_empty() && !unit.is_empty() => {
-                format!("{} {unit}", trim_qty(&quantity))
-            }
-            _ => "—".into(),
-        };
-        let produced = produced_quantity
-            .filter(|quantity| !quantity.is_empty())
-            .map(|quantity| trim_qty(&quantity))
-            .unwrap_or_else(|| "—".into());
-        amounts.insert(id, OrderAmounts { planned, produced });
-    }
-    Ok(amounts)
-}
-
 fn map_company_write_error(error: bilibi_company::WriteError) -> bilibi_database::Error {
     match error {
         bilibi_company::WriteError::NotFound => bilibi_database::Error::NotFound,
@@ -425,7 +352,7 @@ impl SubjectAdapter for OrderSubject {
     ) -> OwnerFuture<'a, Vec<Change>> {
         Box::pin(async move {
             let lock_sql = format!(
-                "SELECT status, version, {ORDER_AUDIT_PROJECTION} AS old_row
+                "SELECT status, version, origin, {ORDER_AUDIT_PROJECTION} AS old_row
                  FROM factory_production_orders
                  WHERE tenant_id=$1 AND id=$2
                  FOR UPDATE"
@@ -436,8 +363,12 @@ impl SubjectAdapter for OrderSubject {
                 .ok_or(bilibi_database::Error::NotFound)?;
             let current: String = row.get("status");
             let version: i32 = row.get("version");
+            let origin: String = row.get("origin");
             if current != subject.status || i64::from(version) != subject.version {
                 return Err(bilibi_database::Error::Conflict);
+            }
+            if to == "released" && origin == "import" {
+                return Err(bilibi_database::Error::Invalid);
             }
             let timestamp_col = match to {
                 "released" => "released_at = clock_timestamp()",

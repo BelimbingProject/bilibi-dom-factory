@@ -111,8 +111,8 @@ impl Lots {
             None => allowed,
         };
         let limit = self.list.page_size as i64;
-        let offset = ((self.list.page.saturating_sub(1)) * self.list.page_size) as i64;
-        let Some((rows, total)) = self.notice.take(
+        let offset = self.list.offset() as i64;
+        let Some((mut rows, total)) = self.notice.take(
             ctx.inventory()
                 .list_identities_page_in(
                     db,
@@ -133,8 +133,34 @@ impl Lots {
             return Ok(());
         };
         self.total = total.max(0) as u64;
-        self.list
-            .clamp_to_last_page(self.total.div_ceil(self.list.page_size.max(1)), true);
+        let pages = self.total.div_ceil(self.list.page_size.max(1));
+        if self.list.clamp_to_last_page(pages, true)
+            && self.total > 0
+            && self.list.offset() as i64 != offset
+        {
+            let clamped = self.list.offset() as i64;
+            let Some((clamped_rows, _)) = self.notice.take(
+                ctx.inventory()
+                    .list_identities_page_in(
+                        db,
+                        ctx.scope,
+                        &listed,
+                        None,
+                        self.filter("kind"),
+                        self.filter("status"),
+                        &self.list.search,
+                        limit,
+                        clamped,
+                    )
+                    .await,
+            )?
+            else {
+                self.rows.clear();
+                self.total = 0;
+                return Ok(());
+            };
+            rows = clamped_rows;
+        }
         self.rows = rows;
         Ok(())
     }

@@ -170,7 +170,7 @@ impl Materials {
         } else {
             let inventory = ctx.inventory();
             let limit = self.list.page_size as i64;
-            let offset = ((self.list.page.saturating_sub(1)) * self.list.page_size) as i64;
+            let offset = self.list.offset() as i64;
             let loaded = async {
                 Ok::<_, crate::Error>((
                     inventory
@@ -189,10 +189,31 @@ impl Materials {
                 ))
             }
             .await;
-            if let Some(((rows, total), types)) = self.notice.take(loaded)? {
+            if let Some(((mut rows, total), types)) = self.notice.take(loaded)? {
                 self.total = total.max(0) as u64;
-                self.list
-                    .clamp_to_last_page(self.total.div_ceil(self.list.page_size.max(1)), true);
+                let pages = self.total.div_ceil(self.list.page_size.max(1));
+                if self.list.clamp_to_last_page(pages, true)
+                    && self.total > 0
+                    && self.list.offset() as i64 != offset
+                {
+                    let clamped = self.list.offset() as i64;
+                    if let Some((clamped_rows, _)) = self.notice.take(
+                        inventory
+                            .list_materials_page_in(
+                                db,
+                                ctx.scope,
+                                &listed,
+                                &self.list.search,
+                                limit,
+                                clamped,
+                            )
+                            .await,
+                    )? {
+                        rows = clamped_rows;
+                    } else {
+                        rows.clear();
+                    }
+                }
                 self.titles = rows
                     .iter()
                     .map(|row| {

@@ -595,7 +595,7 @@ impl ReadHandler for Read {
                     let search = text(input, "search");
                     let limit = crate::agent_operations::limit(input)?.unwrap_or(500).clamp(1, 500);
                     let off = crate::agent_operations::offset(input)?;
-                    let (rows, _) = materials::list_page_in(conn, scope, &[company], &search, limit, off)
+                    let (rows, _) = materials::list_page(conn, scope, company, &search, limit, off)
                         .await
                         .map_err(refuse)?;
                     Value::Array(rows.iter().map(|row| json!({

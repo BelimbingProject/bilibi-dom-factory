@@ -3,6 +3,7 @@ use super::{valuation_shared::quantity_with_unit, Ctx, Notice};
 use crate::{ledger_request::Observation, IdentityKind, Location, MaterialTransaction, Unit};
 use bilibi_database::{Db, Result};
 use bilibi_ui::Choice;
+use std::collections::HashMap;
 
 #[derive(Clone, Debug)]
 pub(super) struct MaterialChoice {
@@ -15,7 +16,10 @@ pub(super) struct MaterialChoice {
 
 #[derive(Clone, Debug)]
 pub(super) struct Catalog {
+    pub(super) has_materials: bool,
     pub(super) materials: Vec<MaterialChoice>,
+    pub(super) material_labels: HashMap<i64, MaterialChoice>,
+    pub(super) identity_labels: HashMap<i64, String>,
     pub(super) locations: Vec<Location>,
     pub(super) units: Vec<Unit>,
     pub(super) identities: Vec<crate::ListedIdentity>,
@@ -25,7 +29,10 @@ pub(super) struct Catalog {
 impl Catalog {
     pub(super) fn empty() -> Self {
         Self {
+            has_materials: false,
             materials: Vec::new(),
+            material_labels: HashMap::new(),
+            identity_labels: HashMap::new(),
             locations: Vec::new(),
             units: Vec::new(),
             identities: Vec::new(),
@@ -62,8 +69,19 @@ impl Catalog {
         else {
             return Ok(None);
         };
+        let Some(any_material) = notice.take(
+            inventory
+                .list_materials(db, ctx.scope, company_id, Some(1))
+                .await,
+        )?
+        else {
+            return Ok(None);
+        };
         Ok(Some(Self {
+            has_materials: !any_material.is_empty(),
             materials: Vec::new(),
+            material_labels: HashMap::new(),
+            identity_labels: HashMap::new(),
             locations,
             units,
             identities: Vec::new(),
@@ -71,7 +89,79 @@ impl Catalog {
         }))
     }
 
-    pub(super) async fn include_items(
+    pub(super) async fn fill_exceptions(
+        &mut self,
+        db: &Db,
+        ctx: &Ctx<'_>,
+        company_id: i64,
+        include_identities: bool,
+        notice: &mut Notice,
+    ) -> Result<()> {
+        let inventory = ctx.inventory();
+        if let Some((materials, total)) = notice.take(
+            inventory
+                .list_materials_page(db, ctx.scope, company_id, "", 500, 0)
+                .await,
+        )? {
+            self.has_materials = total > 0;
+            self.materials = materials
+                .into_iter()
+                .map(|row| MaterialChoice {
+                    item_id: row.material.item_id,
+                    sku: row.material.sku,
+                    title: row.title,
+                    unit_code: row.material.native_unit.code,
+                    lot_tracked: row.material.lot_tracked,
+                })
+                .collect();
+        }
+        if include_identities {
+            if let Some(identities) = notice.take(
+                inventory
+                    .list_identities(db, ctx.scope, company_id, None, None, None, Some(500))
+                    .await,
+            )? {
+                self.identities = identities;
+            }
+        }
+        Ok(())
+    }
+
+    pub(super) async fn include_materials(
+        &mut self,
+        db: &Db,
+        ctx: &Ctx<'_>,
+        companies: &[i64],
+        ids: &[i64],
+        notice: &mut Notice,
+    ) -> Result<()> {
+        if companies.is_empty() || ids.is_empty() {
+            return Ok(());
+        }
+        let Some(materials) = notice.take(
+            ctx.inventory()
+                .list_materials_by_ids_in(db, ctx.scope, companies, ids)
+                .await,
+        )?
+        else {
+            return Ok(());
+        };
+        for row in materials {
+            self.material_labels.insert(
+                row.material.item_id,
+                MaterialChoice {
+                    item_id: row.material.item_id,
+                    sku: row.material.sku,
+                    title: row.title,
+                    unit_code: row.material.native_unit.code,
+                    lot_tracked: row.material.lot_tracked,
+                },
+            );
+        }
+        Ok(())
+    }
+
+    pub(super) async fn include_identities(
         &mut self,
         db: &Db,
         ctx: &Ctx<'_>,
@@ -82,55 +172,16 @@ impl Catalog {
         if ids.is_empty() || company_id < 1 {
             return Ok(());
         }
-        let inventory = ctx.inventory();
-        let Some(items) = notice.take(
-            inventory
-                .list_items_by_ids(db, ctx.scope, company_id, ids)
+        let Some(identities) = notice.take(
+            ctx.inventory()
+                .list_identities_by_ids(db, ctx.scope, company_id, ids)
                 .await,
         )?
         else {
             return Ok(());
         };
-        let Some(materials) = notice.take(
-            inventory
-                .list_materials_by_ids(db, ctx.scope, company_id, ids)
-                .await,
-        )?
-        else {
-            return Ok(());
-        };
-        for material in materials {
-            if self
-                .materials
-                .iter()
-                .any(|row| row.item_id == material.item_id)
-            {
-                continue;
-            }
-            let title = items
-                .iter()
-                .find(|item| item.id == material.item_id)
-                .map(|item| item.title.clone())
-                .unwrap_or_else(|| material.sku.clone());
-            self.materials.push(MaterialChoice {
-                item_id: material.item_id,
-                sku: material.sku,
-                title,
-                unit_code: material.native_unit.code,
-                lot_tracked: material.lot_tracked,
-            });
-        }
-        for item in items {
-            if self.materials.iter().any(|row| row.item_id == item.id) {
-                continue;
-            }
-            self.materials.push(MaterialChoice {
-                item_id: item.id,
-                sku: item.sku,
-                title: item.title,
-                unit_code: String::new(),
-                lot_tracked: false,
-            });
+        for identity in identities {
+            self.identity_labels.insert(identity.id, identity.code);
         }
         Ok(())
     }
@@ -153,15 +204,7 @@ impl Catalog {
             .filter(|id| *id > 0);
         let Some(materials) = notice.take(
             inventory
-                .search_material_choices(
-                    db,
-                    ctx.scope,
-                    company_id,
-                    &form.item_query,
-                    item_id,
-                    &[],
-                    50,
-                )
+                .search_material_choices(db, ctx.scope, company_id, &form.item_query, item_id, 50)
                 .await,
         )?
         else {
@@ -200,7 +243,7 @@ impl Catalog {
                         ctx.scope,
                         company_id,
                         item_id,
-                        &form.item_query,
+                        &form.movement_query,
                         movement_id,
                         50,
                     )
@@ -213,19 +256,40 @@ impl Catalog {
     }
 
     pub(super) fn sku(&self, item_id: i64) -> String {
-        self.materials
-            .iter()
-            .find(|material| material.item_id == item_id)
+        self.material_labels
+            .get(&item_id)
+            .or_else(|| {
+                self.materials
+                    .iter()
+                    .find(|material| material.item_id == item_id)
+            })
             .map(|material| material.sku.clone())
             .unwrap_or_else(|| format!("Item {item_id}"))
     }
 
     pub(super) fn unit_code(&self, item_id: i64) -> String {
-        self.materials
-            .iter()
-            .find(|material| material.item_id == item_id)
+        self.material_labels
+            .get(&item_id)
+            .or_else(|| {
+                self.materials
+                    .iter()
+                    .find(|material| material.item_id == item_id)
+            })
             .map(|material| material.unit_code.clone())
             .unwrap_or_default()
+    }
+
+    pub(super) fn identity_code(&self, id: i64) -> String {
+        self.identity_labels
+            .get(&id)
+            .cloned()
+            .or_else(|| {
+                self.identities
+                    .iter()
+                    .find(|row| row.identity.id == id)
+                    .map(|row| row.identity.code.clone())
+            })
+            .unwrap_or_else(|| format!("#{id}"))
     }
 
     pub(super) fn location_label(&self, id: i64) -> String {

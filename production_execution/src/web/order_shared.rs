@@ -95,26 +95,20 @@ pub(super) fn created_execution_hint(origin: Source) -> &'static str {
     }
 }
 
+pub(super) fn order_status_label(order: &Order) -> &'static str {
+    status_label(order.status, order.origin)
+}
+
+pub(super) fn status_label(status: OrderStatus, origin: Source) -> &'static str {
+    if origin == Source::Import && status == OrderStatus::Created {
+        "Imported"
+    } else {
+        status.label()
+    }
+}
+
 pub(super) fn order_status_badge(order: &Order) -> Result<Html> {
-    if order.origin == Source::Import && order.status == OrderStatus::Created {
-        return s::render(Badge {
-            kind: BadgeKind::Neutral,
-            body: Html::text("Imported"),
-            ..Badge::default()
-        });
-    }
-    status_badge(order.status)
-}
-
-pub(super) fn source_label(source: Source) -> &'static str {
-    match source {
-        Source::Import => "Imported",
-        Source::Live => "Recorded",
-    }
-}
-
-pub(super) fn status_badge(status: OrderStatus) -> Result<Html> {
-    let kind = match status {
+    let kind = match order.status {
         OrderStatus::Created => BadgeKind::Neutral,
         OrderStatus::Released => BadgeKind::Plain,
         OrderStatus::Started => BadgeKind::Warning,
@@ -122,9 +116,16 @@ pub(super) fn status_badge(status: OrderStatus) -> Result<Html> {
     };
     s::render(Badge {
         kind,
-        body: Html::text(status.label()),
+        body: Html::text(order_status_label(order)),
         ..Badge::default()
     })
+}
+
+pub(super) fn source_label(source: Source) -> &'static str {
+    match source {
+        Source::Import => "Imported",
+        Source::Live => "Recorded",
+    }
 }
 
 pub(super) fn render_instant(display: &DisplayContext, id: &str, at: SystemTime) -> Result<Html> {

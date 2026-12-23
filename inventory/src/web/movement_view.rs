@@ -87,15 +87,7 @@ pub(super) async fn render(page: &Movement, db: &Db, ctx: &Ctx<'_>) -> Result<St
                     record_id: &id.to_string(),
                     href: &format!("/factory/lots/{id}"),
                     class: "font-medium text-link hover:underline",
-                    body: text(
-                        &page
-                            .catalog
-                            .identities
-                            .iter()
-                            .find(|row| row.identity.id == id)
-                            .map(|row| row.identity.code.clone())
-                            .unwrap_or_else(|| format!("#{id}")),
-                    ),
+                    body: text(&page.catalog.identity_code(id)),
                 })?,
                 None => text("—"),
             };

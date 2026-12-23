@@ -317,8 +317,19 @@ impl Inventory {
         genealogy::list_identities_in(client, scope, companies, item_id, kind, status, limit).await
     }
 
-    /// One page of lots and units. Search matches code, SKU or title. The
-    /// total counts every match.
+    pub(crate) async fn list_identities_by_ids(
+        &self,
+        db: &Db,
+        scope: &Scope,
+        company_id: i64,
+        ids: &[i64],
+    ) -> Result<Vec<Identity>> {
+        connection!(db, client);
+        genealogy::by_ids(client, scope, company_id, ids).await
+    }
+
+    /// One page of lots and units. Search matches code, SKU, title or location.
+    /// The total counts every match.
     pub async fn list_identities_page_in(
         &self,
         db: &Db,

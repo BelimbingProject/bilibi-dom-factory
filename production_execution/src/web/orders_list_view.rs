@@ -53,24 +53,6 @@ impl OrdersList {
                 .cell(
                     "demand_ref",
                     Cell::text(order.demand_ref.as_deref().unwrap_or("—")),
-                )
-                .cell(
-                    "planned",
-                    Cell::text(
-                        self.amounts
-                            .get(&order.id)
-                            .map(|row| row.planned.as_str())
-                            .unwrap_or("—"),
-                    ),
-                )
-                .cell(
-                    "produced",
-                    Cell::text(
-                        self.amounts
-                            .get(&order.id)
-                            .map(|row| row.produced.as_str())
-                            .unwrap_or("—"),
-                    ),
                 );
             row.dom_id = Some(format!("order-row-{id}"));
             rows.push(row);

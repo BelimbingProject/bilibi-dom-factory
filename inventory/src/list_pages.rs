@@ -10,13 +10,6 @@ use tokio_postgres::GenericClient;
 
 type Result<T> = std::result::Result<T, crate::Error>;
 
-fn page_offset(total: i64, limit: i64, offset: i64) -> i64 {
-    if total <= 0 {
-        return 0;
-    }
-    offset.max(0).min((total - 1) / limit * limit)
-}
-
 fn listed_identity(row: &tokio_postgres::Row) -> Result<ListedIdentity> {
     let company: i64 = row.get("company_id");
     if company < 1 {
@@ -51,16 +44,17 @@ const IDENTITY_INNER: &str = "SELECT i.company_id, i.id, m.item_id, i.kind, i.co
 
 const IDENTITY_OUTER: &str = "SELECT listed.company_id, listed.id, listed.item_id, listed.kind, listed.code, listed.source_transaction_id, listed.dimensions, listed.sku, listed.title, listed.on_hand, listed.unit_code, listed.status, COALESCE((SELECT string_agg(label, ', ' ORDER BY label) FROM (SELECT DISTINCT COALESCE(NULLIF(btrim(l.name), ''), l.code) AS label FROM factory_inventory_transaction_entries pe JOIN factory_inventory_locations l ON l.tenant_id=pe.tenant_id AND l.company_id=pe.company_id AND l.id=pe.location_id WHERE pe.tenant_id=$1 AND pe.company_id=listed.company_id AND pe.identity_id=listed.id AND pe.role='stock' GROUP BY pe.location_id, l.name, l.code HAVING sum(pe.native_quantity) > 0) locs), '') AS location FROM ({inner}) listed";
 
+const IDENTITY_LOCATION_SEARCH: &str = "EXISTS (SELECT 1 FROM factory_inventory_transaction_entries pe JOIN factory_inventory_locations l ON l.tenant_id=pe.tenant_id AND l.company_id=pe.company_id AND l.id=pe.location_id WHERE pe.tenant_id=$1 AND pe.company_id=listed.company_id AND pe.identity_id=listed.id AND pe.role='stock' GROUP BY pe.location_id, l.name, l.code HAVING sum(pe.native_quantity) > 0 AND (strpos(lower(l.name), $6) > 0 OR strpos(lower(l.code), $6) > 0))";
+
 fn identity_where(choice_id: bool) -> String {
     let choice = if choice_id { " OR listed.id = $7" } else { "" };
     format!(
-        "WHERE ($5::text IS NULL OR listed.status=$5) AND ($6 = '' OR strpos(lower(listed.code), $6) > 0 OR strpos(lower(listed.sku), $6) > 0 OR strpos(lower(listed.title), $6) > 0{choice})"
+        "WHERE ($5::text IS NULL OR listed.status=$5) AND ($6 = '' OR strpos(lower(listed.code), $6) > 0 OR strpos(lower(listed.sku), $6) > 0 OR strpos(lower(listed.title), $6) > 0 OR {IDENTITY_LOCATION_SEARCH}{choice})"
     )
 }
 
-/// Lots and units across companies, one page at a time. Search matches the
-/// code, the SKU or the item title. The total counts every match.
-pub(crate) async fn identities_in(
+#[allow(clippy::too_many_arguments)]
+async fn identities_query(
     client: &(impl GenericClient + Sync),
     scope: &Scope,
     companies: &[i64],
@@ -71,7 +65,6 @@ pub(crate) async fn identities_in(
     limit: i64,
     offset: i64,
 ) -> Result<(Vec<ListedIdentity>, i64)> {
-    access::require_listed_companies(client, scope, companies).await?;
     if companies.is_empty() {
         return Ok((Vec::new(), 0));
     }
@@ -96,6 +89,7 @@ pub(crate) async fn identities_in(
         }
     };
     let limit = limit.clamp(1, MAXIMUM_LIMIT);
+    let offset = offset.max(0);
     let search = needle(search);
     let from = format!(
         "{outer} {filter}",
@@ -110,7 +104,6 @@ pub(crate) async fn identities_in(
         )
         .await?
         .get(0);
-    let offset = page_offset(total, limit, offset);
     let rows = client
         .query(
             &format!("{from} ORDER BY listed.code, listed.id LIMIT $7 OFFSET $8"),
@@ -124,6 +117,55 @@ pub(crate) async fn identities_in(
         .map(listed_identity)
         .collect::<Result<Vec<_>>>()?;
     Ok((listed, total))
+}
+
+/// Lots and units in one company, one page at a time. Requires a desk.
+#[allow(clippy::too_many_arguments)]
+pub(crate) async fn identities(
+    client: &(impl GenericClient + Sync),
+    scope: &Scope,
+    company_id: i64,
+    item: Option<i64>,
+    kind: Option<&str>,
+    status: Option<&str>,
+    search: &str,
+    limit: i64,
+    offset: i64,
+) -> Result<(Vec<ListedIdentity>, i64)> {
+    access::readable(client, scope, company_id).await?;
+    identities_query(
+        client,
+        scope,
+        &[company_id],
+        item,
+        kind,
+        status,
+        search,
+        limit,
+        offset,
+    )
+    .await
+}
+
+/// Lots and units across companies, one page at a time. Search matches the
+/// code, SKU, item title or active stock location. The total counts every match.
+#[allow(clippy::too_many_arguments)]
+pub(crate) async fn identities_in(
+    client: &(impl GenericClient + Sync),
+    scope: &Scope,
+    companies: &[i64],
+    item: Option<i64>,
+    kind: Option<&str>,
+    status: Option<&str>,
+    search: &str,
+    limit: i64,
+    offset: i64,
+) -> Result<(Vec<ListedIdentity>, i64)> {
+    access::require_listed_companies(client, scope, companies).await?;
+    identities_query(
+        client, scope, companies, item, kind, status, search, limit, offset,
+    )
+    .await
 }
 
 /// Chooser page: matches for one item, always keeping `selected` on the page.
@@ -188,9 +230,8 @@ async fn read_hits(
     Ok(result)
 }
 
-/// Stock movements across companies, newest first, one page at a time.
-/// Search matches the movement id, its evidence, or an item SKU or title.
-pub(crate) async fn transactions_in(
+#[allow(clippy::too_many_arguments)]
+async fn transactions_query(
     client: &(impl GenericClient + Sync),
     scope: &Scope,
     companies: &[i64],
@@ -200,12 +241,12 @@ pub(crate) async fn transactions_in(
     limit: i64,
     offset: i64,
 ) -> Result<(Vec<MaterialTransaction>, i64)> {
-    access::require_listed_companies(client, scope, companies).await?;
     if companies.is_empty() {
         return Ok((Vec::new(), 0));
     }
     let kind = ledger_math::movement_kind(kind)?;
     let limit = limit.clamp(1, MAXIMUM_LIMIT);
+    let offset = offset.max(0);
     let search = needle(search);
     let where_sql = format!(
         "WHERE t.tenant_id=$1 AND t.company_id = ANY($2) AND t.company_id > 0 AND {TX_ITEM} AND {TX_KIND} AND {TX_SEARCH}"
@@ -218,7 +259,6 @@ pub(crate) async fn transactions_in(
         )
         .await?
         .get(0);
-    let offset = page_offset(total, limit, offset);
     let rows = client
         .query(
             &format!(
@@ -228,6 +268,49 @@ pub(crate) async fn transactions_in(
         )
         .await?;
     Ok((read_hits(client, scope, rows).await?, total))
+}
+
+/// Stock movements in one company, newest first, one page at a time. Requires a desk.
+#[allow(clippy::too_many_arguments)]
+pub(crate) async fn transactions(
+    client: &(impl GenericClient + Sync),
+    scope: &Scope,
+    company_id: i64,
+    item: Option<i64>,
+    kind: Option<&str>,
+    search: &str,
+    limit: i64,
+    offset: i64,
+) -> Result<(Vec<MaterialTransaction>, i64)> {
+    access::readable(client, scope, company_id).await?;
+    transactions_query(
+        client,
+        scope,
+        &[company_id],
+        item,
+        kind,
+        search,
+        limit,
+        offset,
+    )
+    .await
+}
+
+/// Stock movements across companies, newest first, one page at a time.
+/// Search matches the movement id, its evidence, or an item SKU or title.
+#[allow(clippy::too_many_arguments)]
+pub(crate) async fn transactions_in(
+    client: &(impl GenericClient + Sync),
+    scope: &Scope,
+    companies: &[i64],
+    item: Option<i64>,
+    kind: Option<&str>,
+    search: &str,
+    limit: i64,
+    offset: i64,
+) -> Result<(Vec<MaterialTransaction>, i64)> {
+    access::require_listed_companies(client, scope, companies).await?;
+    transactions_query(client, scope, companies, item, kind, search, limit, offset).await
 }
 
 /// Movements for the count chooser, keeping `selected` even off the first page.

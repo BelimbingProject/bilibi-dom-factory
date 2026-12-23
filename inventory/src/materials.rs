@@ -160,11 +160,51 @@ fn listed(row: &Row) -> Result<ListedMaterial, Error> {
     })
 }
 
-fn page_offset(total: i64, limit: i64, offset: i64) -> i64 {
-    if total <= 0 {
-        return 0;
+async fn list_page_query(
+    client: &(impl GenericClient + Sync),
+    scope: &Scope,
+    companies: &[i64],
+    search: &str,
+    limit: i64,
+    offset: i64,
+) -> Result<(Vec<ListedMaterial>, i64), Error> {
+    if companies.is_empty() {
+        return Ok((Vec::new(), 0));
     }
-    offset.max(0).min((total - 1) / limit * limit)
+    let limit = limit.clamp(1, crate::MAXIMUM_LIMIT);
+    let offset = offset.max(0);
+    let search = crate::needle(search);
+    let predicate = format!(
+        "FROM {FROM} WHERE m.tenant_id=$1 AND m.company_id = ANY($2) AND m.company_id > 0 AND ($3 = '' OR strpos(lower(i.sku), $3) > 0 OR strpos(lower(i.title), $3) > 0)"
+    );
+    let total: i64 = client
+        .query_one(
+            &format!("SELECT count(*) {predicate}"),
+            &[&scope.tenant(), &companies, &search],
+        )
+        .await?
+        .get(0);
+    let rows = client
+        .query(
+            &format!("SELECT {COLUMNS}, i.title {predicate} ORDER BY i.sku, m.company_id LIMIT $4 OFFSET $5"),
+            &[&scope.tenant(), &companies, &search, &limit, &offset],
+        )
+        .await?;
+    let listed = rows.iter().map(listed).collect::<Result<Vec<_>, _>>()?;
+    Ok((listed, total))
+}
+
+/// Materials in one company, by SKU, one page at a time. Requires a desk.
+pub(crate) async fn list_page(
+    client: &(impl GenericClient + Sync),
+    scope: &Scope,
+    company_id: i64,
+    search: &str,
+    limit: i64,
+    offset: i64,
+) -> Result<(Vec<ListedMaterial>, i64), Error> {
+    readable(client, scope, company_id).await?;
+    list_page_query(client, scope, &[company_id], search, limit, offset).await
 }
 
 /// Materials in every positive `companies` id, by SKU, one page at a time.
@@ -178,41 +218,17 @@ pub(crate) async fn list_page_in(
     offset: i64,
 ) -> Result<(Vec<ListedMaterial>, i64), Error> {
     crate::access::require_listed_companies(client, scope, companies).await?;
-    if companies.is_empty() {
-        return Ok((Vec::new(), 0));
-    }
-    let limit = limit.clamp(1, crate::MAXIMUM_LIMIT);
-    let search = crate::needle(search);
-    let predicate = format!(
-        "FROM {FROM} WHERE m.tenant_id=$1 AND m.company_id = ANY($2) AND m.company_id > 0 AND ($3 = '' OR strpos(lower(i.sku), $3) > 0 OR strpos(lower(i.title), $3) > 0)"
-    );
-    let total: i64 = client
-        .query_one(
-            &format!("SELECT count(*) {predicate}"),
-            &[&scope.tenant(), &companies, &search],
-        )
-        .await?
-        .get(0);
-    let offset = page_offset(total, limit, offset);
-    let rows = client
-        .query(
-            &format!("SELECT {COLUMNS}, i.title {predicate} ORDER BY i.sku, m.company_id LIMIT $4 OFFSET $5"),
-            &[&scope.tenant(), &companies, &search, &limit, &offset],
-        )
-        .await?;
-    let listed = rows.iter().map(listed).collect::<Result<Vec<_>, _>>()?;
-    Ok((listed, total))
+    list_page_query(client, scope, companies, search, limit, offset).await
 }
 
-/// Materials for a chooser: the first `limit` matches, plus `selected` and
-/// `extra` item ids even when they fall outside that page.
+/// Materials for a chooser: the first `limit` matches, plus `selected`
+/// even when it falls outside that page.
 pub(crate) async fn search_choices(
     client: &(impl GenericClient + Sync),
     scope: &Scope,
     company_id: i64,
     search: &str,
     selected: Option<i64>,
-    extra: &[i64],
     limit: i64,
 ) -> Result<Vec<ListedMaterial>, Error> {
     readable(client, scope, company_id).await?;
@@ -225,21 +241,35 @@ pub(crate) async fn search_choices(
                 "SELECT {COLUMNS}, i.title FROM {FROM}
                  WHERE m.tenant_id=$1 AND m.company_id=$2
                    AND (($3 = '' OR strpos(lower(i.sku), $3) > 0 OR strpos(lower(i.title), $3) > 0)
-                        OR m.item_id = $4 OR m.item_id = ANY($5))
-                 ORDER BY (m.item_id = $4) DESC, (m.item_id = ANY($5)) DESC, i.sku
-                 LIMIT $6"
+                        OR m.item_id = $4)
+                 ORDER BY (m.item_id = $4) DESC, i.sku
+                 LIMIT $5"
             ),
-            &[
-                &scope.tenant(),
-                &company_id,
-                &search,
-                &selected,
-                &extra,
-                &limit,
-            ],
+            &[&scope.tenant(), &company_id, &search, &selected, &limit],
         )
         .await?;
     rows.iter().map(listed).collect()
+}
+
+pub(crate) async fn by_item_ids_in(
+    client: &(impl GenericClient + Sync),
+    scope: &Scope,
+    companies: &[i64],
+    ids: &[i64],
+) -> Result<Vec<ListedMaterial>, Error> {
+    crate::access::require_listed_companies(client, scope, companies).await?;
+    if companies.is_empty() || ids.is_empty() {
+        return Ok(Vec::new());
+    }
+    let sql = format!(
+        "SELECT {COLUMNS}, i.title FROM {FROM} WHERE m.tenant_id=$1 AND m.company_id = ANY($2) AND m.company_id > 0 AND m.item_id = ANY($3) ORDER BY i.sku, m.company_id"
+    );
+    client
+        .query(&sql, &[&scope.tenant(), &companies, &ids])
+        .await?
+        .iter()
+        .map(listed)
+        .collect()
 }
 
 pub(crate) async fn by_item_ids(

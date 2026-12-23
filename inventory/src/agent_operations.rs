@@ -237,11 +237,18 @@ impl ReadHandler for Read {
                     let lim = limit(input)?.unwrap_or(100);
                     let kind = bilibi_agent_api::optional_text_field(input, "kind");
                     let item = optional(input, "item_id")?;
-                    let rows = if search.trim().is_empty() && off == 0 {
-                        inventory.list_transactions_on(connection, scope, company, item, kind.as_deref(), Some(lim)).await.map_err(refuse)?
-                    } else {
-                        crate::list_pages::transactions_in(connection, scope, &[company], item, kind.as_deref(), &search, lim, off).await.map_err(refuse)?.0
-                    };
+                    let (rows, _) = crate::list_pages::transactions(
+                        connection,
+                        scope,
+                        company,
+                        item,
+                        kind.as_deref(),
+                        &search,
+                        lim,
+                        off,
+                    )
+                    .await
+                    .map_err(refuse)?;
                     transactions(rows)
                 },
                 Self::TransactionGet => transaction_json(

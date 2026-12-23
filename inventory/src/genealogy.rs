@@ -66,6 +66,19 @@ pub(crate) async fn get(
     get_authorized(client, scope, company, id).await
 }
 
+pub(crate) async fn by_ids(
+    client: &(impl GenericClient + Sync),
+    scope: &Scope,
+    company: i64,
+    ids: &[i64],
+) -> Result<Vec<Identity>, Error> {
+    access::readable(client, scope, company).await?;
+    if ids.is_empty() {
+        return Ok(Vec::new());
+    }
+    fetch(client, scope.tenant(), company, ids).await
+}
+
 pub(crate) async fn get_authorized(
     client: &(impl GenericClient + Sync),
     scope: &Scope,

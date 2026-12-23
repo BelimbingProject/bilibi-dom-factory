@@ -4,9 +4,7 @@ use super::{
     order_shared::{self as os, push_error},
     shared as s, Pages,
 };
-use crate::{
-    contributions as caps, orders::OrderAmounts, Order, OrderKind, OrderListFilter, OrderStatus,
-};
+use crate::{contributions as caps, Order, OrderKind, OrderListFilter, OrderStatus};
 use bilibi_database::{Db, Error, Result};
 use bilibi_factory_inventory::Unit;
 use bilibi_factory_product_definition::{Definition, FormulaRevision, RoutingRevision};
@@ -82,7 +80,6 @@ pub(super) struct OrdersList {
     pub(super) list: ListState,
     pub(super) columns: ListColumns,
     pub(super) orders: Vec<Order>,
-    pub(super) amounts: HashMap<i64, OrderAmounts>,
     pub(super) total: u64,
     pub(super) product_names: HashMap<i64, (String, String)>,
     pub(super) definitions: Vec<Definition>,
@@ -111,8 +108,6 @@ impl OrdersList {
                 BuiltinColumn::new("product", "Product"),
                 BuiltinColumn::new("revisions", "Revisions"),
                 BuiltinColumn::new("demand_ref", "Demand ref"),
-                BuiltinColumn::new("planned", "Planned"),
-                BuiltinColumn::new("produced", "Produced"),
             ],
         )
         .map_err(|_| Error::Internal)?;
@@ -122,7 +117,6 @@ impl OrdersList {
             list: ListState::parse(query, SPEC.clone()).map_err(|_| Error::Invalid)?,
             columns,
             orders: Vec::new(),
-            amounts: HashMap::new(),
             total: 0,
             product_names: HashMap::new(),
             definitions: Vec::new(),
@@ -166,7 +160,6 @@ impl OrdersList {
     pub(super) async fn load(&mut self, db: &Db, scope: &Scope) -> Result<()> {
         self.error = None;
         self.orders.clear();
-        self.amounts.clear();
         self.total = 0;
         self.product_names.clear();
         self.can_manage = s::can(db, scope, caps::MANAGE).await?;
@@ -221,10 +214,6 @@ impl OrdersList {
             Ok(page) => {
                 self.orders = page.orders;
                 self.total = page.total.max(0) as u64;
-                let client = db.get().await?;
-                self.amounts = crate::orders::order_amounts(&**client, scope, &self.orders)
-                    .await
-                    .map_err(|_| Error::Internal)?;
                 self.columns.load(&self.orders, |o| o.id.to_string());
                 let ids: Vec<i64> = self.orders.iter().map(|o| o.product_id).collect();
                 self.product_names =
@@ -232,7 +221,6 @@ impl OrdersList {
             }
             Err(message) => {
                 self.orders.clear();
-                self.amounts.clear();
                 self.total = 0;
                 self.product_names.clear();
                 self.clear_create_state();
