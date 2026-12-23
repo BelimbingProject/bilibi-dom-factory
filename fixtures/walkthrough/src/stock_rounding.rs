@@ -109,7 +109,8 @@ impl Stock<'_> {
         quantity: &str,
         total: Option<&str>,
         unit_cost: Option<&str>,
-    ) -> Result<bilibi_factory_inventory::MaterialTransaction, bilibi_factory_inventory::Error> {
+    ) -> Result<bilibi_factory_inventory::MaterialTransaction, bilibi_factory_inventory::Error>
+    {
         let mut line = self.line(item, quantity);
         line.extended_cost = total.map(dec);
         line.unit_cost = unit_cost.map(dec);
@@ -334,7 +335,9 @@ async fn main() -> Result<(), Error> {
         .inventory
         .record_transfer(db, &stock.scope, 1, &transfer)
         .await?;
-    stock.show(db, "transfer", split, 2, "10 -3.33 3.33").await?;
+    stock
+        .show(db, "transfer", split, 2, "10 -3.33 3.33")
+        .await?;
 
     println!("== A settled total replaces the first one, and closing adjusts nothing");
     let basis = stock.material(db, "BASIS", "MYR").await?;
@@ -357,15 +360,21 @@ async fn main() -> Result<(), Error> {
             },
         )
         .await?;
-    stock.issue(db, "basis-use", last_month(2), basis, "1").await?;
-    stock.show(db, "basis", basis, 2, "3.38 -0.03 -1.12").await?;
+    stock
+        .issue(db, "basis-use", last_month(2), basis, "1")
+        .await?;
+    stock
+        .show(db, "basis", basis, 2, "3.38 -0.03 -1.12")
+        .await?;
 
     println!("== A back-dated receipt revalues later use in whole cents");
     let back = stock.material(db, "BACK", "MYR").await?;
     stock
         .receive(db, "back-1", last_month(10), back, "3", Some("10.00"), None)
         .await?;
-    stock.issue(db, "back-use", last_month(20), back, "1").await?;
+    stock
+        .issue(db, "back-use", last_month(20), back, "1")
+        .await?;
     stock
         .receive(db, "back-2", last_month(5), back, "3", Some("11.00"), None)
         .await?;

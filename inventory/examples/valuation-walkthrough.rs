@@ -1667,11 +1667,7 @@ async fn main() -> Result<(), BoxError> {
             &json!({"company_id": c2, "item_id": m_rem.item_id}),
         )
         .await?;
-    let expected_shares = [
-        (loc1.id, "3.34"),
-        (loc2.id, "3.33"),
-        (loc3.id, "3.33"),
-    ];
+    let expected_shares = [(loc1.id, "3.34"), (loc2.id, "3.33"), (loc3.id, "3.33")];
     check(
         "agent valuation.get includes the quantity and rounded share at each stocked location",
         agent_locations["result"]["locations"]

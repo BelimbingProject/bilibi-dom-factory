@@ -125,6 +125,7 @@ fn format_amount(
 ) -> String {
     let formatted = match (Decimal::from_str_exact(raw.trim()), money.places(currency)) {
         (Ok(amount), Some(places)) => shown(amount, places.get()),
+        // money-rounding: a code the currency list does not hold has no decimals, so every digit held is shown.
         (Ok(amount), None) => bilibi_locale::money_in_full(amount, 0),
         (Err(_), _) => format_quantity(raw),
     };
