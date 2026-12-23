@@ -21,6 +21,7 @@ fn listed_json(row: &ListedIdentity) -> Value {
         map.insert("sku".into(), json!(row.sku));
         map.insert("on_hand".into(), json!(row.on_hand));
         map.insert("unit_code".into(), json!(row.unit_code));
+        map.insert("location".into(), json!(row.location));
         map.insert("status".into(), json!(row.status));
     }
     value
@@ -72,7 +73,7 @@ fn schema() -> Value {
     )
 }
 fn output() -> Value {
-    json!({"type":"array","description":"Identities with sku, on_hand, unit_code and status available or depleted."})
+    json!({"type":"array","description":"Identities with sku, on_hand, unit_code, location and status available or depleted."})
 }
 
 macro_rules! read {

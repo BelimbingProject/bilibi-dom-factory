@@ -343,13 +343,13 @@ pub(super) async fn render(page: &mut Stock, db: &Db, ctx: &Ctx<'_>) -> Result<S
         )?;
         empty
     };
-    let mut table = FlexTable::new("stock-table", page.columns.flex_columns(), rows).pagination(
-        Pagination::new(
+    let mut table = FlexTable::new("stock-table", page.columns.flex_columns(), rows)
+        .phone_columns(&["movement", "summary", "when", "kind", "evidence"])
+        .pagination(Pagination::new(
             "stock-pagination",
             PageCounts::new(page.list.page, page.list.page_size, page.total),
             page_sizes(),
-        ),
-    );
+        ));
     table.event = "grid";
     table.zoom = page.columns.zoom;
     table.suggestions = page.columns.flex_suggestions();

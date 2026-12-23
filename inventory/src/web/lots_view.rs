@@ -50,6 +50,14 @@ pub(super) async fn render(page: &mut Lots, db: &Db, _ctx: &Ctx<'_>) -> Result<S
                         &row.unit_code,
                     )),
                 )
+                .cell(
+                    "location",
+                    Cell::text(if row.location.is_empty() {
+                        "—"
+                    } else {
+                        row.location.as_str()
+                    }),
+                )
                 .slot(
                     "status",
                     status_badge(status_tone(&row.status), status_label(&row.status)),
@@ -85,7 +93,7 @@ pub(super) async fn render(page: &mut Lots, db: &Db, _ctx: &Ctx<'_>) -> Result<S
                     "search",
                     "Search lots",
                     &form["search"],
-                    "Search by code or material",
+                    "Search by code, material or location",
                 ),
                 ToolbarControl::select(
                     "lots-kind",
@@ -132,13 +140,13 @@ pub(super) async fn render(page: &mut Lots, db: &Db, _ctx: &Ctx<'_>) -> Result<S
         empty.action = link("Open stock", "/factory/stock")?;
         empty
     };
-    let mut table = FlexTable::new("lots-table", page.columns.flex_columns(), rows).pagination(
-        Pagination::new(
+    let mut table = FlexTable::new("lots-table", page.columns.flex_columns(), rows)
+        .phone_columns(&["code", "status", "material", "on_hand", "location"])
+        .pagination(Pagination::new(
             "lots-pagination",
             PageCounts::new(page.list.page, page.list.page_size, page.total),
             page_sizes(),
-        ),
-    );
+        ));
     table.event = "grid";
     table.zoom = page.columns.zoom;
     table.suggestions = page.columns.flex_suggestions();

@@ -326,6 +326,7 @@ impl OrdersList {
         let none = rows.is_empty();
         let counts = PageCounts::new(self.list.page, self.list.page_size, self.total);
         let mut table = FlexTable::new("orders-table", self.columns.flex_columns(), rows)
+            .phone_columns(&["code", "status", "product", "kind", "demand_ref"])
             .pagination(Pagination::new("orders-pagination", counts, &PAGE_SIZES));
         table.zoom = self.columns.zoom;
         table.suggestions = self.columns.flex_suggestions();

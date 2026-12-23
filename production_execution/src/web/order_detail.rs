@@ -313,14 +313,28 @@ impl OrderDetail {
                 .map_err(crate::Error::from),
         )?
         .unwrap_or_default();
-        self.resources = os::refusal(
-            self.pages
-                .product_definition
-                .list_resources(db, scope, company, Some(500))
-                .await
-                .map_err(crate::Error::from),
-        )?
-        .unwrap_or_default();
+        let mut resource_ids: Vec<i64> =
+            self.executions.iter().map(|run| run.resource_id).collect();
+        if let Some(sel) = &self.selected {
+            resource_ids.extend(
+                sel.routing
+                    .operations
+                    .iter()
+                    .flat_map(|op| op.allowed_resource_ids.iter().copied()),
+            );
+        }
+        self.resources = if resource_ids.is_empty() {
+            Vec::new()
+        } else {
+            os::refusal(
+                self.pages
+                    .product_definition
+                    .list_resources_by_ids(db, scope, company, &resource_ids)
+                    .await
+                    .map_err(crate::Error::from),
+            )?
+            .unwrap_or_default()
+        };
 
         let viewer = Viewer {
             capabilities: &held,
@@ -597,7 +611,9 @@ impl OrderDetail {
                 self.success = Some("Operation execution recorded.".into());
             }
             Err(message) => {
-                self.execution_draft.summary.push("exec-evidence", &message);
+                let message = self
+                    .execution_draft
+                    .apply_submit_error(&message, self.can_override);
                 self.error = Some(message);
             }
         }

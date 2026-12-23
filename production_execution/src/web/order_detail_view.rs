@@ -137,7 +137,9 @@ impl OrderDetail {
         let step_count = self
             .selected
             .as_ref()
-            .map_or(0, |sel| sel.routing.operations.len());
+            .map(|sel| sel.routing.operations.len())
+            .or_else(|| self.traveller.as_ref().map(|t| t.operations.len()))
+            .unwrap_or(0);
         let stats = s::render(StatStrip {
             id: "order-lifecycle-stats",
             title: "Progress",
@@ -201,7 +203,8 @@ impl OrderDetail {
             "order-executions-table",
             self.exec_columns.flex_columns(),
             rows,
-        );
+        )
+        .phone_columns(&["operation", "resource", "completed", "outputs", "inputs"]);
         table.zoom = self.exec_columns.zoom;
         table.suggestions = self.exec_columns.flex_suggestions();
         table.framed = false;
@@ -217,7 +220,7 @@ impl OrderDetail {
                     }
                     OrderStatus::Released => "Start this order to record operation executions.",
                     OrderStatus::Started => {
-                        "Record an operation execution to post actual inputs and outputs."
+                        "Record a run to update stock with the actual inputs and outputs."
                     }
                     OrderStatus::Ended => "This order was closed with no recorded executions.",
                 },
@@ -410,7 +413,8 @@ impl OrderDetail {
             "order-routing-table",
             self.routing_columns.flex_columns(),
             rows,
-        );
+        )
+        .phone_columns(&["code", "sequence", "resources", "runs"]);
         table.zoom = self.routing_columns.zoom;
         table.suggestions = self.routing_columns.flex_suggestions();
         table.framed = false;
@@ -470,7 +474,8 @@ impl OrderDetail {
             "order-formula-table",
             self.formula_columns.flex_columns(),
             rows,
-        );
+        )
+        .phone_columns(&["item", "role", "quantity", "unit"]);
         table.zoom = self.formula_columns.zoom;
         table.suggestions = self.formula_columns.flex_suggestions();
         table.framed = false;
