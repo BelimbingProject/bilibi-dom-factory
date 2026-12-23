@@ -8,8 +8,8 @@ use super::{
     },
     primary, render, text,
     valuation_shared::{
-        date_cell, display_context, format_money, format_unit_cost, instant_cell, instant_view,
-        month_label, period_label, quantity_with_unit,
+        date_cell, display_context, format_money, format_unit_cost, format_value, instant_cell,
+        instant_view, month_label, period_label, quantity_with_unit,
     },
     Ctx,
 };
@@ -617,7 +617,7 @@ impl Closings {
             .cell("title", Cell::text(&l.title))
             .cell(
                 "opening",
-                Cell::text(format_money(money, &l.opening_value, &l.currency_code)),
+                Cell::text(format_value(money, &l.opening_value, &l.currency_code)),
             )
             .cell(
                 "inflows",
@@ -646,7 +646,7 @@ impl Closings {
             )
             .cell(
                 "closing_value",
-                Cell::text(format_money(money, &l.closing_value, &l.currency_code)),
+                Cell::text(format_value(money, &l.closing_value, &l.currency_code)),
             );
         row.dom_id = Some(format!("closing-{prefix}-line-{}", l.item_id));
         row
@@ -757,7 +757,7 @@ fn format_currency_totals(money: &StockMoney, totals: &[CurrencyClosingTotal]) -
     }
     totals
         .iter()
-        .map(|t| format_money(money, &t.closing_value, &t.currency_code))
+        .map(|t| format_value(money, &t.closing_value, &t.currency_code))
         .collect::<Vec<_>>()
         .join(" · ")
 }
