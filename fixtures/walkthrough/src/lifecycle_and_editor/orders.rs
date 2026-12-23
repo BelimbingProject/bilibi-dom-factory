@@ -326,12 +326,9 @@ pub(crate) async fn prove_orders(
                 json!({
                     "company_id": 1,
                     "order_id": order_id,
-                    "source": "live",
                     "request_id": "after-end-1",
                     "operation_code": "FORM",
                     "resource_id": ids.resource_id,
-                    "operator_type": "user",
-                    "operator_id": manager.scope.user(),
                     "started_at": jiff::Timestamp::try_from(now - Duration::from_secs(120))?.to_string(),
                     "completed_at": jiff::Timestamp::try_from(now - Duration::from_secs(60))?.to_string(),
                     "evidence": "Late run",

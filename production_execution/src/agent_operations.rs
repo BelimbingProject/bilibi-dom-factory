@@ -4,8 +4,8 @@
 //! can supply a posting authority.
 use crate::{
     contributions::{FLOOR_VIEW, MANAGE},
-    orders, Approver, Completion, Error, Execution, HoldOverride, HoldOverrideRequest, NewOrder,
-    Order, OrderKind, OrderListFilter, OrderStatus, ProductionExecution, Source,
+    orders, Completion, Error, Execution, HoldOverride, HoldOverrideRequest, NewOrder, Order,
+    OrderKind, OrderListFilter, OrderStatus, ProductionExecution, Source,
 };
 use bilibi_agent_api::{
     Channels, Definitions, Guide, Handler, Operation, OperationClient, OperationFuture,
@@ -97,67 +97,37 @@ fn new_order(input: &Value) -> Result<NewOrder> {
             .unwrap_or_default(),
     })
 }
-fn completion(input: &Value) -> Result<(Source, Completion)> {
-    let source = match input["source"].as_str() {
-        Some("live") => Source::Live,
-        Some("import") => Source::Import,
-        _ => {
-            return Err(bilibi_agent_api::invalid(
-                "source",
-                "must be live or import",
-            ))
-        }
-    };
+fn completion(scope: &Scope, input: &Value) -> Result<Completion> {
     let parse = |field: &str| {
         serde_json::from_value(input[field].clone())
             .map_err(|error| bilibi_agent_api::invalid(field, format!("is not valid: {error}")))
     };
-    let hold_override = input
-        .get("hold_override")
-        .map(|hold| -> Result<_> {
-            Ok(HoldOverrideRequest {
-                reason: bilibi_agent_api::text_field(hold, "reason"),
-                evidence: hold["evidence"].as_str().map(str::to_owned),
-                occurred_at: hold
-                    .get("occurred_at")
-                    .map(|_| time(hold, "occurred_at"))
-                    .transpose()?,
-                approver: hold
-                    .get("approver")
-                    .map(|v| {
-                        serde_json::from_value::<Approver>(v.clone()).map_err(|e| {
-                            bilibi_agent_api::invalid("hold_override.approver", e.to_string())
-                        })
-                    })
-                    .transpose()?,
+    let hold_override = input.get("hold_override").map(|hold| HoldOverrideRequest {
+        reason: bilibi_agent_api::text_field(hold, "reason"),
+        evidence: None,
+        occurred_at: None,
+        approver: None,
+    });
+    Ok(Completion {
+        request_id: bilibi_agent_api::text_field(input, "request_id"),
+        operation_code: bilibi_agent_api::text_field(input, "operation_code"),
+        resource_id: id(input, "resource_id")?,
+        operator_type: "user".into(),
+        operator_id: scope.user(),
+        started_at: time(input, "started_at")?,
+        completed_at: time(input, "completed_at")?,
+        evidence: bilibi_agent_api::text_field(input, "evidence"),
+        inputs: parse("inputs")?,
+        outputs: parse("outputs")?,
+        variance: input
+            .get("variance")
+            .map(|v| {
+                serde_json::from_value(v.clone())
+                    .map_err(|e| bilibi_agent_api::invalid("variance", e.to_string()))
             })
-        })
-        .transpose()?;
-    Ok((
-        source,
-        Completion {
-            request_id: bilibi_agent_api::text_field(input, "request_id"),
-            operation_code: bilibi_agent_api::text_field(input, "operation_code"),
-            resource_id: id(input, "resource_id")?,
-            operator_type: bilibi_agent_api::text_field(input, "operator_type"),
-            operator_id: input["operator_id"]
-                .as_i64()
-                .ok_or_else(|| bilibi_agent_api::invalid("operator_id", "must be an integer"))?,
-            started_at: time(input, "started_at")?,
-            completed_at: time(input, "completed_at")?,
-            evidence: bilibi_agent_api::text_field(input, "evidence"),
-            inputs: parse("inputs")?,
-            outputs: parse("outputs")?,
-            variance: input
-                .get("variance")
-                .map(|v| {
-                    serde_json::from_value(v.clone())
-                        .map_err(|e| bilibi_agent_api::invalid("variance", e.to_string()))
-                })
-                .transpose()?,
-            hold_override,
-        },
-    ))
+            .transpose()?,
+        hold_override,
+    })
 }
 fn order_json(order: &Order) -> Value {
     json!({"id":order.id,"company_id":order.company_id,"code":order.code,"kind":order.kind,
@@ -387,7 +357,7 @@ impl Write {
                 Ok(json!({"summary": summary, "order": value}))
             }
             Self::Complete => {
-                let (source, completion) = completion(input)?;
+                let completion = completion(scope, input)?;
                 // A review cannot authorize an unspecified future conversion.
                 // Native units are immutable; non-native conversions must be pinned.
                 for line in completion
@@ -419,7 +389,7 @@ impl Write {
                         scope,
                         company,
                         id(input, "order_id")?,
-                        source,
+                        Source::Live,
                         &completion,
                     )
                     .await
@@ -465,7 +435,7 @@ impl Write {
                         for key in ["id", "execution_id", "inventory_transaction_id"] {
                             hold.as_object_mut().expect("object").remove(key);
                         }
-                        if source == Source::Live && created {
+                        if created {
                             hold["occurred_at"] = json!("assigned when recorded");
                         }
                     }
@@ -510,7 +480,7 @@ impl WriteHandler for Write {
     ) -> OperationFuture<'a, ()> {
         Box::pin(async move {
             if let Self::Complete = self {
-                let (source, completion) = completion(input)?;
+                let completion = completion(scope, input)?;
                 owner()?
                     .completer
                     .preflight(
@@ -518,7 +488,7 @@ impl WriteHandler for Write {
                         scope,
                         id(input, "company_id")?,
                         id(input, "order_id")?,
-                        source,
+                        Source::Live,
                         &completion,
                     )
                     .await
@@ -653,12 +623,9 @@ fn complete_input() -> Value {
         &[
             "company_id",
             "order_id",
-            "source",
             "request_id",
             "operation_code",
             "resource_id",
-            "operator_type",
-            "operator_id",
             "started_at",
             "completed_at",
             "evidence",
@@ -666,14 +633,12 @@ fn complete_input() -> Value {
             "outputs",
         ],
         json!({
-            "company_id":ident(),"order_id":ident(),"source":{"type":"string","enum":["live","import"]},
+            "company_id":ident(),"order_id":ident(),
             "request_id":{"type":"string","maxLength":240},"operation_code":{"type":"string","maxLength":255},"resource_id":ident(),
-            "operator_type":{"type":"string","maxLength":255,"description":"Work attribution, never the authenticated recorder."},"operator_id":{"type":"integer","minimum":0},
             "started_at":date_time(),"completed_at":date_time(),"evidence":string(),
             "inputs":{"type":"array","items":stock_line(false)},"outputs":{"type":"array","items":stock_line(true)},
             "variance":{"type":"object","description":"Exactly one of shared or units, only with both input and output lines.","properties":{"shared":variance,"units":{"type":"array","items":unit_variance}}},
-            "hold_override":object(&["reason"], json!({"reason":string(),"evidence":string(),"occurred_at":date_time(),
-                "approver":object(&["kind","id"],json!({"kind":{"type":"string","enum":["user","agent"]},"id":ident(),"acting_for_user_id":ident()}))}))
+            "hold_override":object(&["reason"], json!({"reason":string()}))
         }),
     )
 }
@@ -714,8 +679,8 @@ inventory::submit! { Contribution::new(DEFINITIONS,"factory/production_execution
         Operation {key:"factory.production_execution.order.release",title:"Release a production order",summary:"Transition a created production order to released.",keywords:&["production","order","release","lifecycle"],capability:MANAGE,input:order_transition_input,output:record_output,handler:Handler::SafeWrite(&Write::Release),channels:Channels::Every,step_up:&[]},
         Operation {key:"factory.production_execution.order.start",title:"Start a production order",summary:"Transition a released production order to started.",keywords:&["production","order","start","lifecycle"],capability:MANAGE,input:order_transition_input,output:record_output,handler:Handler::SafeWrite(&Write::Start),channels:Channels::Every,step_up:&[]},
         Operation {key:"factory.production_execution.order.end",title:"End a production order",summary:"Close a started production order so no further live operation completions can be recorded.",keywords:&["production","order","end","close","lifecycle"],capability:MANAGE,input:order_transition_input,output:record_output,handler:Handler::SafeWrite(&Write::End),channels:Channels::Every,step_up:&[]},
-        Operation {key:"factory.production_execution.operation.complete",title:"Complete a production operation",summary:"Record live or imported completion, material effects and hold evidence in one audited transaction, idempotently by request_id.",keywords:&["production","operation","complete","import","run","hold","override"],capability:MANAGE,input:complete_input,output:record_output,handler:Handler::SafeWrite(&Write::Complete),channels:Channels::Every,step_up:&[]},
+        Operation {key:"factory.production_execution.operation.complete",title:"Complete a production operation",summary:"Record an operation completion and its material effects once per request_id.",keywords:&["production","operation","complete","run","hold","override"],capability:MANAGE,input:complete_input,output:record_output,handler:Handler::SafeWrite(&Write::Complete),channels:Channels::Every,step_up:&[]},
     ],
-    guides:&[Guide {key:"factory.production_execution",title:"Production operations",summary:"Create, release, start, execute, and end production orders and read hold evidence.",keywords:&["production","order","operation","run","import","hold","release","start","end"],capability:FLOOR_VIEW,
-        body:"Every operation names company_id. Find orders with order.list (optional status, kind, search) and order.get; find completed runs with execution.list and execution.get (all under factory.production_execution). execution.list_in_range reads a company across orders using the half-open completed_at instant range [from, to); pass next_cursor unchanged with the same bounds and company until null. Supply UTC bounds for local calendar dates. Order lifecycle transitions are reviewed safe writes: order.create (starts as created) -> order.release (released) -> order.start (started) -> operation.complete -> order.end (ended, refusing new live completions). Transitions accept an optional version for optimistic concurrency. Direct writes are refused. Creating an order requires exact published product_id/formula_version/routing_version; its code is company-unique, not an idempotency key. Commit it before completing or transitioning its generated order_id.\n\nCompletion source is live or import; both use the same validations. Import additionally requires factory.production-execution.import, including on retries. Live writes require configuration.manage and the Product Definition and Inventory view/manage grants used by the facade. Reviewed imports retain this operation's configuration.manage gate and require import, which covers their sibling reads and postings; reads require floor.view. operator_type/operator_id attribute the work, never authorize it. started_at and completed_at have offsets; completion cannot be in the future. Inputs and outputs name allowed operation items and a resource allowed by its routing. At least one side is nonempty. Quantities are exact decimal strings. Omitted unit_id means the immutable native unit; every non-native unit requires an explicit conversion_version so a later conversion cannot change the review. A transform's variance is either {shared:{evidence,reconciliation_basis}} or {units:[{unit_id,evidence,reconciliation_basis}]}.\n\nOutput lines may create a lot/unit identity with kind, code and dimensions, or, for an import only, add stock to an existing identity by citing identity_id without identity (a live completion refuses it as Invalid identity). This is an additional quantity, never an absolute replacement; the identity and earlier executions stay immutable. Import corrections use a new request_id for each adjustment and the same facts for retries. Previews use symbolic created identities, never predicted IDs. Commit returns resolved identity IDs in entries; inventory_transaction_id also leads to factory.inventory.transaction.get.\n\nHeld inputs must name an identity with valid source evidence. An early draw requires material-hold.override. A live hold_override carries only reason: recorder and approver come from Scope and its time is assigned at recording. Import also requires historical occurred_at (not after completion) and evidence, and may name an historical approver (kind user with id, or agent with id and acting_for_user_id). Historical approver is evidence only. No caller may name the recorder; impersonated overrides are refused. hold_override.list returns the immutable evidence.\n\nCompletion request_id is company-unique (240 bytes). Identical retries return the original without reposting; different content conflicts. Import authorization is always rechecked, while recorded retries do not reauthorize historical holds. Plans commit all operations or none, but preview each against committed data; commit newly generated IDs in an earlier plan. Multiple individually feasible draws can fail collectively, rolling back the whole plan. Reviews execute the real owner path then roll back business and audit writes; PostgreSQL sequence allocations may leave gaps. Shop-floor wastage, labour, measurements and their configuration lists are separate operations; see the Shop-floor capture guide."}],
+    guides:&[Guide {key:"factory.production_execution",title:"Production operations",summary:"Create, release, start, execute, and end production orders and read hold evidence.",keywords:&["production","order","operation","run","hold","release","start","end"],capability:FLOOR_VIEW,
+        body:"Every operation names company_id. Find orders with order.list (optional status, kind, search) and order.get; find completed runs with execution.list and execution.get (all under factory.production_execution). execution.list_in_range reads a company across orders using the half-open completed_at instant range [from, to); pass next_cursor unchanged with the same bounds and company until null. Supply UTC bounds for local calendar dates. Order lifecycle transitions are reviewed safe writes: order.create (starts as created) -> order.release (released) -> order.start (started) -> operation.complete -> order.end (ended, refusing new live completions). Transitions accept an optional version for optimistic concurrency. Direct writes are refused. Creating an order requires exact published product_id/formula_version/routing_version; its code is company-unique, not an idempotency key. Commit it before completing or transitioning its generated order_id.\n\nCompletions follow the Production Orders screen. Bilibi records the completion as live and attributes the work to the signed-in user. Writes require configuration.manage and the Product Definition and Inventory view/manage grants used by the facade. Reads require floor.view. started_at and completed_at have offsets; completion cannot be in the future. Inputs and outputs name allowed operation items and a resource allowed by its routing. At least one side is nonempty. Quantities are exact decimal strings. Omitted unit_id means the immutable native unit; every non-native unit requires an explicit conversion_version so a later conversion cannot change the review. A transform's variance is either {shared:{evidence,reconciliation_basis}} or {units:[{unit_id,evidence,reconciliation_basis}]}.\n\nOutput lines may create a lot/unit identity with kind, code and dimensions. Previews use symbolic created identities, never predicted IDs. Commit returns resolved identity IDs in entries; inventory_transaction_id also leads to factory.inventory.transaction.get.\n\nHeld inputs must name an identity with valid source evidence. An early draw requires material-hold.override. Enter the reason for the early draw in hold_override.reason. Bilibi records who approved it and when. Impersonated overrides are refused. hold_override.list returns the immutable evidence.\n\nCompletion request_id is company-unique (240 bytes). Identical retries return the original without reposting; different content conflicts. Recorded retries do not reauthorize historical holds. Plans commit all operations or none, but preview each against committed data; commit newly generated IDs in an earlier plan. Multiple individually feasible draws can fail collectively, rolling back the whole plan. Reviews execute the real owner path then roll back business and audit writes; PostgreSQL sequence allocations may leave gaps. Shop-floor wastage, labour, measurements and their configuration lists are separate operations; see the Shop-floor capture guide."}],
 }) }

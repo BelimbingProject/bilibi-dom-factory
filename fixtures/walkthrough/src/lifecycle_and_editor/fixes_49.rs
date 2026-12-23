@@ -74,12 +74,9 @@ pub(crate) async fn prove_fixes_49(
         json!({
             "company_id": 1,
             "order_id": gated_order.id,
-            "source": "live",
             "request_id": req,
             "operation_code": "FORM",
             "resource_id": ids.resource_id,
-            "operator_type": "user",
-            "operator_id": manager.scope.user(),
             "started_at": jiff::Timestamp::try_from(now - Duration::from_secs(120)).unwrap().to_string(),
             "completed_at": jiff::Timestamp::try_from(now - Duration::from_secs(60)).unwrap().to_string(),
             "evidence": "F1 gate check",
