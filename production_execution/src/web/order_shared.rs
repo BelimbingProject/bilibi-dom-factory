@@ -1,7 +1,7 @@
 //! Shared helpers for the Production Orders list and detail pages:
 //! contract calls, status badges, Product lookups, and Platform UI shells.
 use super::shared as s;
-use crate::OrderStatus;
+use crate::{Order, OrderStatus, Source};
 use askama::Template;
 use bilibi_agent_api::{
     page::{Call, PageContracts},
@@ -84,6 +84,32 @@ pub(super) async fn submit_contract(
             }))
         }
         Err(error) => Ok(Err(error.to_string())),
+    }
+}
+
+pub(super) fn created_execution_hint(origin: Source) -> &'static str {
+    if origin == Source::Import {
+        "This order was imported and is not released here."
+    } else {
+        "Release and start this order to record operation executions."
+    }
+}
+
+pub(super) fn order_status_badge(order: &Order) -> Result<Html> {
+    if order.origin == Source::Import && order.status == OrderStatus::Created {
+        return s::render(Badge {
+            kind: BadgeKind::Neutral,
+            body: Html::text("Imported"),
+            ..Badge::default()
+        });
+    }
+    status_badge(order.status)
+}
+
+pub(super) fn source_label(source: Source) -> &'static str {
+    match source {
+        Source::Import => "Imported",
+        Source::Live => "Recorded",
     }
 }
 

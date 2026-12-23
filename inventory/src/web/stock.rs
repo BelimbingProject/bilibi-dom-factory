@@ -217,9 +217,17 @@ impl Stock {
             ctx.desk
         };
         self.catalog = match catalog_company {
-            Some(company_id) => Catalog::load_for(db, ctx, company_id, &mut self.notice)
-                .await?
-                .unwrap_or_else(Catalog::empty),
+            Some(company_id) => {
+                let mut catalog = Catalog::load_shell(db, ctx, company_id, &mut self.notice)
+                    .await?
+                    .unwrap_or_else(Catalog::empty);
+                if let Some(form) = &self.posting {
+                    catalog
+                        .fill_posting(db, ctx, company_id, form, &mut self.notice)
+                        .await?;
+                }
+                catalog
+            }
             None => Catalog::empty(),
         };
         if self.is_exceptions_tab() {
@@ -368,9 +376,20 @@ impl Stock {
             Some(id) => vec![id],
             None => allowed,
         };
-        let Some(mut rows) = self.notice.take(
+        let limit = self.list.page_size as i64;
+        let offset = ((self.list.page.saturating_sub(1)) * self.list.page_size) as i64;
+        let Some((rows, total)) = self.notice.take(
             ctx.inventory()
-                .list_transactions_in(db, ctx.scope, &listed, None, kind, Some(500))
+                .list_transactions_page_in(
+                    db,
+                    ctx.scope,
+                    &listed,
+                    None,
+                    kind,
+                    &self.list.search,
+                    limit,
+                    offset,
+                )
                 .await,
         )?
         else {
@@ -378,25 +397,22 @@ impl Stock {
             self.total = 0;
             return Ok(());
         };
-        let search = self.list.search.trim().to_lowercase();
-        if !search.is_empty() {
-            rows.retain(|row| {
-                row.evidence.to_lowercase().contains(&search)
-                    || row.id.to_string() == search
-                    || posting::movement_summary(row, &self.catalog)
-                        .to_lowercase()
-                        .contains(&search)
-            });
-        }
-        self.total = rows.len() as u64;
+        self.total = total.max(0) as u64;
         self.list
             .clamp_to_last_page(self.total.div_ceil(self.list.page_size.max(1)), true);
-        let start = ((self.list.page.saturating_sub(1)) * self.list.page_size) as usize;
-        self.rows = rows
-            .into_iter()
-            .skip(start)
-            .take(self.list.page_size as usize)
-            .collect();
+        self.rows = rows;
+        let mut by_company: HashMap<i64, Vec<i64>> = HashMap::new();
+        for row in &self.rows {
+            by_company
+                .entry(row.company_id)
+                .or_default()
+                .extend(row.entries.iter().filter_map(|entry| entry.item_id));
+        }
+        for (company_id, item_ids) in by_company {
+            self.catalog
+                .include_items(db, ctx, company_id, &item_ids, &mut self.notice)
+                .await?;
+        }
         Ok(())
     }
 

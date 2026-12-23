@@ -77,6 +77,9 @@ pub struct Order {
     pub formula_version: i32,
     pub routing_version: i32,
     pub demand_ref: Option<String>,
+    /// `live` for an order created here, `import` for one brought in from
+    /// another system. An imported order is not released here.
+    pub origin: Source,
     pub released_at: Option<SystemTime>,
     pub started_at: Option<SystemTime>,
     pub ended_at: Option<SystemTime>,

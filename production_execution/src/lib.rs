@@ -209,18 +209,19 @@ impl ProductionExecution {
         let snapshot = serde_json::to_value(&traveller)?;
         let tenant = scope.tenant();
         let new = new.clone();
+        let origin_name = source.name();
         let id = tx
                 .mutate(|sql| {
                     Box::pin(async move {
                         let row = sql
                             .query_one(
-                                "INSERT INTO factory_production_orders(tenant_id,company_id,code,kind,product_id,formula_version,routing_version,demand_ref,traveller) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9) RETURNING id,
+                                "INSERT INTO factory_production_orders(tenant_id,company_id,code,kind,product_id,formula_version,routing_version,demand_ref,traveller,origin) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10) RETURNING id,
                                     (to_jsonb(factory_production_orders) - 'traveller') ||
                                     jsonb_build_object('traveller', jsonb_build_object(
                                         'line_count', jsonb_array_length(traveller->'operations'),
                                         'fingerprint', encode(sha256(convert_to(traveller::text,'UTF8')),'hex')
                                     )) AS saved",
-                                &[&tenant, &company, &new.code, &new.kind.name(), &new.product_id, &new.formula_version, &new.routing_version, &new.demand_ref, &snapshot],
+                                &[&tenant, &company, &new.code, &new.kind.name(), &new.product_id, &new.formula_version, &new.routing_version, &new.demand_ref, &snapshot, &origin_name],
                             )
                             .await?;
                         let id: i64 = row.get("id");
@@ -521,6 +522,15 @@ impl ProductionExecution {
         if current.status != from {
             return Err(Error::InvalidOrderTransition);
         }
+        if current.origin == Source::Import
+            && from == OrderStatus::Created
+            && to == OrderStatus::Released
+        {
+            return Err(Error::Invalid {
+                field: "Order",
+                message: "was imported and cannot be released here.",
+            });
+        }
         let request = bilibi_workflow::Request {
             expected_version: expected_version.map(i64::from),
             ..bilibi_workflow::Request::default()
@@ -723,7 +733,8 @@ inventory::submit! { Module {
         ("factory-production-execution-002-shop-floor-capture",include_str!("../migrations/002-shop-floor-capture.sql")),
         ("factory-production-execution-003-execution-range-index",include_str!("../migrations/003-execution-range-index.sql")),
         ("factory-production-execution-004-traveller",include_str!("../migrations/003-traveller.sql")),
-        ("factory-production-execution-005-order-lifecycle",include_str!("../migrations/005-order-lifecycle.sql"))],
+        ("factory-production-execution-005-order-lifecycle",include_str!("../migrations/005-order-lifecycle.sql")),
+        ("factory-production-execution-006-order-origin",include_str!("../migrations/006-order-origin.sql"))],
     services: &[Service { id:SERVICE, factory: |services| {
         let mutations: Arc<MutationBoundary> = services.get("base/database.mutations")?;
         let inventory: Arc<Inventory> = services.get(bilibi_factory_inventory::SERVICE)?;

@@ -2,8 +2,29 @@
 //! native unit, a material type and typed values, and edit or retire it.
 use super::*;
 use crate::{InventoryRole, ItemSettings, Map, Material, MaterialType, Unit};
-use bilibi_ui::{choices, BuiltinColumn, Cell, Field, FilterToolbar, InputKind, ToolbarControl};
+use bilibi_ui::{
+    choices, list_state::PageCounts, BuiltinColumn, Cell, EmptyState, Field, FilterToolbar,
+    FlexTable, InputKind, ListSpec, ListState, Pagination, TableEmpty, ToolbarControl,
+};
 use serde_json::json;
+use std::{
+    collections::{BTreeMap, HashMap},
+    sync::{Arc, LazyLock},
+};
+
+const PAGE_SIZES: [u64; 3] = [25, 50, 100];
+static SPEC: LazyLock<Arc<ListSpec>> = LazyLock::new(|| {
+    ListSpec {
+        page_sizes: PAGE_SIZES.to_vec(),
+        default_page_size: 25,
+        filters: BTreeMap::new(),
+        omit_blank: vec!["search".into()],
+        omit_defaults: true,
+        ..ListSpec::default()
+    }
+    .shared()
+    .expect("materials list spec")
+});
 
 #[derive(Clone)]
 struct Form {
@@ -50,6 +71,9 @@ pub(super) struct Materials {
     /// allowed company.
     company_query: Option<String>,
     columns: ListColumns,
+    list: ListState,
+    total: u64,
+    titles: HashMap<(i64, i64), String>,
 }
 
 /// Bilimbi's `decode_properties`: a JSON object, else the facade refuses.
@@ -77,11 +101,15 @@ impl Materials {
             settings: ItemSettings::default(),
             companies: Vec::new(),
             company_query: query.get("company").cloned(),
+            list: ListState::parse(query, SPEC.clone()).map_err(|_| Error::Internal)?,
+            total: 0,
+            titles: HashMap::new(),
             columns: ListColumns::mount(
                 "materials",
                 vec![
                     BuiltinColumn::new("company", "Company"),
                     BuiltinColumn::new("sku", "SKU"),
+                    BuiltinColumn::new("name", "Name"),
                     BuiltinColumn::new("native_unit", "Native unit"),
                     BuiltinColumn::new("type", "Type"),
                     BuiltinColumn::new("inventory_role", "Inventory role"),
@@ -96,7 +124,7 @@ impl Materials {
     }
 
     pub(super) fn query(&self) -> std::collections::HashMap<String, String> {
-        let mut query = std::collections::HashMap::new();
+        let mut query = self.list.to_params();
         if let Some(company) = &self.company_query {
             query.insert("company".into(), company.clone());
         }
@@ -110,12 +138,15 @@ impl Materials {
         query: &std::collections::HashMap<String, String>,
     ) -> Result<()> {
         self.company_query = query.get("company").cloned();
+        self.list = ListState::parse(query, SPEC.clone()).map_err(|_| Error::Internal)?;
         self.notice.error = None;
         self.load(db, ctx).await
     }
 
     pub(super) async fn load(&mut self, db: &bilibi_database::Db, ctx: &Ctx<'_>) -> Result<()> {
         self.materials.clear();
+        self.titles.clear();
+        self.total = 0;
         self.units.clear();
         self.types.clear();
         self.settings = ItemSettings::default();
@@ -138,10 +169,19 @@ impl Materials {
             }
         } else {
             let inventory = ctx.inventory();
+            let limit = self.list.page_size as i64;
+            let offset = ((self.list.page.saturating_sub(1)) * self.list.page_size) as i64;
             let loaded = async {
                 Ok::<_, crate::Error>((
                     inventory
-                        .list_materials_in(db, ctx.scope, &listed, ROWS)
+                        .list_materials_page_in(
+                            db,
+                            ctx.scope,
+                            &listed,
+                            &self.list.search,
+                            limit,
+                            offset,
+                        )
                         .await?,
                     inventory
                         .list_material_types_in(db, ctx.scope, &listed, ROWS)
@@ -149,8 +189,20 @@ impl Materials {
                 ))
             }
             .await;
-            if let Some((materials, types)) = self.notice.take(loaded)? {
-                self.materials = materials;
+            if let Some(((rows, total), types)) = self.notice.take(loaded)? {
+                self.total = total.max(0) as u64;
+                self.list
+                    .clamp_to_last_page(self.total.div_ceil(self.list.page_size.max(1)), true);
+                self.titles = rows
+                    .iter()
+                    .map(|row| {
+                        (
+                            (row.material.company_id, row.material.item_id),
+                            row.title.clone(),
+                        )
+                    })
+                    .collect();
+                self.materials = rows.into_iter().map(|row| row.material).collect();
                 self.types = types;
             }
             if let Some(company) = selected.or(ctx.desk).filter(|id| *id > 0) {
@@ -192,6 +244,21 @@ impl Materials {
                 if let Some(company) = posted.get("company") {
                     self.company_query = Some(company.clone());
                 }
+                self.list.apply_filters(&posted);
+                self.notice.error = None;
+                self.load(db, ctx).await?;
+            }
+            "page" => {
+                self.list
+                    .put_page(value.get("page").and_then(Value::as_str));
+                self.load(db, ctx).await?;
+            }
+            "clear_filters" => {
+                self.company_query = Some(String::new());
+                self.list.apply_filters(&std::collections::HashMap::from([(
+                    "search".into(),
+                    String::new(),
+                )]));
                 self.notice.error = None;
                 self.load(db, ctx).await?;
             }
@@ -553,9 +620,15 @@ impl Materials {
                     .find(|(id, _)| *id == material.company_id)
                     .map(|(_, name)| name.as_str())
                     .unwrap_or("");
+                let name = self
+                    .titles
+                    .get(&(material.company_id, material.item_id))
+                    .map(String::as_str)
+                    .unwrap_or("—");
                 let mut row = FlexRow::new(format!("{}-{}", material.company_id, material.item_id))
                     .cell("company", Cell::text(company))
                     .cell("sku", Cell::text(&material.sku))
+                    .cell("name", Cell::text(name))
                     .cell("native_unit", Cell::text(&material.native_unit.code))
                     .cell("type", Cell::text(kind))
                     .cell("inventory_role", Cell::text(role))
@@ -578,38 +651,77 @@ impl Materials {
                 Ok(row)
             })
             .collect::<Result<Vec<_>>>()?;
+        let searching = !self.list.search.trim().is_empty();
         body.push(&render(FilterToolbar {
             class: "mt-4",
             ..FilterToolbar::new(
                 "materials-filters",
-                vec![ToolbarControl::select(
-                    "materials-company",
-                    "company",
-                    "Company",
-                    self.company_query.as_deref().unwrap_or(""),
-                    {
-                        let mut choices = vec![bilibi_ui::Choice::new("All", "")];
-                        choices.extend(
-                            self.companies
-                                .iter()
-                                .filter(|(id, _)| *id > 0)
-                                .map(|(id, name)| bilibi_ui::Choice::new(name, id.to_string())),
-                        );
-                        choices
-                    },
-                )],
+                vec![
+                    ToolbarControl::search(
+                        "materials-search",
+                        "search",
+                        "Search",
+                        &self.list.search,
+                        "Search SKU or name",
+                    ),
+                    ToolbarControl::select(
+                        "materials-company",
+                        "company",
+                        "Company",
+                        self.company_query.as_deref().unwrap_or(""),
+                        {
+                            let mut choices = vec![bilibi_ui::Choice::new("All", "")];
+                            choices.extend(
+                                self.companies
+                                    .iter()
+                                    .filter(|(id, _)| *id > 0)
+                                    .map(|(id, name)| bilibi_ui::Choice::new(name, id.to_string())),
+                            );
+                            choices
+                        },
+                    ),
+                ],
             )
         })?);
-        body.push(&list(
-            "materials",
-            "materials-table",
-            "Materials",
-            &self.columns,
-            "grid",
-            rows,
-            EmptyState::missing("No materials", "Create a unit and a material to begin."),
-            true,
-        )?);
+        let empty = if searching {
+            let mut empty = EmptyState::missing(
+                "No materials match",
+                "Clear the search to see every material.",
+            );
+            empty.action = action(
+                "materials-clear-filters",
+                "Clear search",
+                "clear_filters",
+                None,
+            )?;
+            empty
+        } else {
+            EmptyState::missing("No materials", "Create a unit and a material to begin.")
+        };
+        let none = rows.is_empty();
+        let mut table = FlexTable::new("materials-table", self.columns.flex_columns(), rows)
+            .phone_columns(&["sku", "name", "state", "native_unit"])
+            .pagination(Pagination::new(
+                "materials-pagination",
+                PageCounts::new(self.list.page, self.list.page_size, self.total),
+                &PAGE_SIZES,
+            ));
+        table.event = "grid";
+        table.zoom = self.columns.zoom;
+        table.suggestions = self.columns.flex_suggestions();
+        table.caption = "Materials";
+        table.framed = false;
+        table.actions = true;
+        if none {
+            table.empty = Some(TableEmpty::State(empty));
+        }
+        body.push(&render(Card {
+            id: "materials",
+            inner_class: "p-0",
+            class: "mt-5",
+            body: render(table)?,
+            ..Card::default()
+        })?);
         if self.confirming.is_some() {
             body.push(&confirm(
                 "material-retire-confirm",

@@ -42,7 +42,14 @@ pub(super) async fn render(page: &mut Lots, db: &Db, _ctx: &Ctx<'_>) -> Result<S
                 .slot("company", text(company))
                 .slot("code", code)
                 .cell("kind", Cell::text(kind_label(row.identity.kind)))
-                .cell("material", Cell::text(&row.sku))
+                .cell(
+                    "material",
+                    Cell::text(if row.title.is_empty() {
+                        row.sku.clone()
+                    } else {
+                        format!("{} — {}", row.sku, row.title)
+                    }),
+                )
                 .cell(
                     "on_hand",
                     Cell::text(super::valuation_shared::quantity_with_unit(

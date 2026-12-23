@@ -591,12 +591,21 @@ impl ReadHandler for Read {
                         .await
                         .map_err(refuse)?,
                 ),
-                Self::Materials => Value::Array(materials::list(conn, scope, company, crate::CATALOG_ROWS)
-                    .await.map_err(refuse)?.iter().map(|row| json!({
-                        "item_id": row.item_id, "sku": row.sku, "native_unit_id": row.native_unit.id,
-                        "native_unit_code": row.native_unit.code, "material_type_id": row.material_type_id,
-                        "lot_tracked": row.lot_tracked, "retired": row.retired,
-                    })).collect()),
+                Self::Materials => {
+                    let search = text(input, "search");
+                    let limit = crate::agent_operations::limit(input)?.unwrap_or(500).clamp(1, 500);
+                    let off = crate::agent_operations::offset(input)?;
+                    let (rows, _) = materials::list_page_in(conn, scope, &[company], &search, limit, off)
+                        .await
+                        .map_err(refuse)?;
+                    Value::Array(rows.iter().map(|row| json!({
+                        "item_id": row.material.item_id, "sku": row.material.sku, "title": row.title,
+                        "native_unit_id": row.material.native_unit.id,
+                        "native_unit_code": row.material.native_unit.code,
+                        "material_type_id": row.material.material_type_id,
+                        "lot_tracked": row.material.lot_tracked, "retired": row.material.retired,
+                    })).collect())
+                }
                 Self::MaterialGet => material_body(
                     &materials::get(conn, scope, company, id(input, "item_id")?)
                         .await
@@ -624,6 +633,12 @@ impl ReadHandler for Read {
 
 fn company_input() -> Value {
     object(&["company_id"], json!({"company_id":ident()}))
+}
+fn materials_list_input() -> Value {
+    object(
+        &["company_id"],
+        json!({"company_id":ident(),"search":{"type":"string","maxLength":200,"description":"Matches SKU or name."},"limit":{"type":"integer","minimum":1,"maximum":500,"description":"Rows to return. 500 when omitted."},"offset":{"type":"integer","minimum":0,"description":"Rows to skip. 0 when omitted."}}),
+    )
 }
 
 fn list_output() -> Value {
@@ -681,7 +696,7 @@ inventory::submit! { Contribution::new(DEFINITIONS, "factory/inventory.catalog",
         read!("factory.inventory.unit.list", "List units", company_input, list_output, Units),
         read!("factory.inventory.material_type.list", "List material types", company_input, list_output, Types),
         read!("factory.inventory.material_type.get", "Read a material type", type_id_input, type_output, TypeGet),
-        read!("factory.inventory.material.list", "List materials", company_input, list_output, Materials),
+        read!("factory.inventory.material.list", "List materials", materials_list_input, list_output, Materials),
         read!("factory.inventory.material.get", "Read a material", item_id_input, material_output, MaterialGet),
         read!("factory.inventory.conversion.list", "List an item's conversions", item_id_input, list_output, Conversions),
         read!("factory.inventory.item_settings.read", "Read item settings", company_input, settings_output, Settings),
@@ -703,6 +718,6 @@ inventory::submit! { Contribution::new(DEFINITIONS, "factory/inventory.catalog",
         summary: "Units, material types, materials, conversions and item settings.",
         keywords: &["unit", "material", "conversion", "item", "settings", "inventory"],
         capability: CONFIGURATION_VIEW,
-        body: "Use unit.list, material_type.list, material.list, and conversion.list to find existing records before a write that takes an ID. Use material_type.get to read a material type's property_definitions, and material.get to read a material's recorded properties before material.update (material.update replaces the whole property map). These writes are the Inventory pages: factory.inventory.unit.create, unit.rename and unit.retire; material_type.create, .update and .retire; material.create, .update and .retire; conversion.define; item_settings.configure. Each names company_id. A review runs the real write and rolls it back, so it refuses what the commit will refuse. Creating a material also needs commerce.inventory.item.create, and updating one needs commerce.inventory.item.update; the facade checks both inside the write. Use item_settings.read to see effective values and company overrides. When changing only the currency, resend the current status override if one exists. Item statuses and the default currency are the company's settings: omit statuses to clear that override, and send null for the currency to clear it. No operation asks for a step-up code. Quantities and conversion factors are exact decimal strings.",
+        body: "material.list accepts search, limit (500 when omitted, at most 500) and offset, and each row includes the item title. Use unit.list, material_type.list, material.list, and conversion.list to find existing records before a write that takes an ID. Use material_type.get to read a material type's property_definitions, and material.get to read a material's recorded properties before material.update (material.update replaces the whole property map). These writes are the Inventory pages: factory.inventory.unit.create, unit.rename and unit.retire; material_type.create, .update and .retire; material.create, .update and .retire; conversion.define; item_settings.configure. Each names company_id. A review runs the real write and rolls it back, so it refuses what the commit will refuse. Creating a material also needs commerce.inventory.item.create, and updating one needs commerce.inventory.item.update; the facade checks both inside the write. Use item_settings.read to see effective values and company overrides. When changing only the currency, resend the current status override if one exists. Item statuses and the default currency are the company's settings: omit statuses to clear that override, and send null for the currency to clear it. No operation asks for a step-up code. Quantities and conversion factors are exact decimal strings.",
     }],
 }) }

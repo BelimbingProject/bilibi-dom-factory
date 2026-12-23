@@ -59,7 +59,7 @@ impl OrderDetail {
             Fact {
                 title: "Status",
                 id: "order-fact-status",
-                value: os::status_badge(order.status)?,
+                value: os::order_status_badge(order)?,
             },
             Fact {
                 title: "Kind",
@@ -97,7 +97,11 @@ impl OrderDetail {
                 items.push(Fact {
                     title: "Target quantity",
                     id: "order-fact-target",
-                    value: Html::text(&format!("{} {unit}", s::quantity(qty))),
+                    value: Html::text(&format!(
+                        "{} {unit} planned, {} produced",
+                        s::quantity(qty),
+                        self.produced
+                    )),
                 });
             }
             if let Some(due) = &traveller.due_on {
@@ -185,7 +189,7 @@ impl OrderDetail {
                     "completed",
                     os::instant_cell(&self.display, run.completed_at)?,
                 )
-                .cell("source", Cell::text(run.source.name()))
+                .cell("source", Cell::text(os::source_label(run.source)))
                 .cell("inputs", Cell::text(summarize_lines(&run.inputs)))
                 .cell("outputs", Cell::text(summarize_lines(&run.outputs)))
                 .cell("evidence", Cell::text(&run.evidence));
@@ -215,9 +219,7 @@ impl OrderDetail {
             let mut empty = EmptyState::missing(
                 "No executions recorded",
                 match order.status {
-                    OrderStatus::Created => {
-                        "Release and start this order to record operation executions."
-                    }
+                    OrderStatus::Created => os::created_execution_hint(order.origin),
                     OrderStatus::Released => "Start this order to record operation executions.",
                     OrderStatus::Started => {
                         "Record a run to update stock with the actual inputs and outputs."
@@ -528,7 +530,7 @@ impl OrderDetail {
         let mut actions = Html::EMPTY;
         if self.can_manage {
             match order.status {
-                OrderStatus::Created => {
+                OrderStatus::Created if order.origin != crate::Source::Import => {
                     actions.push(&s::render(Button {
                         id: "order-action-release",
                         variant: ButtonVariant::Primary,
@@ -538,6 +540,7 @@ impl OrderDetail {
                         ..Button::default()
                     })?);
                 }
+                OrderStatus::Created => {}
                 OrderStatus::Released => {
                     actions.push(&s::render(Button {
                         id: "order-action-start",
@@ -698,7 +701,7 @@ impl OrderDetail {
             order.formula_version,
             order.routing_version
         );
-        let title_actions = os::status_badge(order.status)?;
+        let title_actions = os::order_status_badge(order)?;
         let actions = self.record_actions(order)?;
         Ok(s::render(PageShell {
             flash,

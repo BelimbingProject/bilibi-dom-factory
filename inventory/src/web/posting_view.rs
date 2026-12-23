@@ -1,5 +1,6 @@
 //! Receipt, transfer, issue, count and location dialogs.
 use super::{action, buttons, posting::*, text, Notice};
+use askama::Template;
 use bilibi_database::Result;
 use bilibi_ui::{
     Button, ButtonVariant, Choice, Combobox, Field, Form, Html, InputKind, Modal, ModalWidth,
@@ -50,14 +51,16 @@ pub(super) fn posting_modal(form: &PostForm, catalog: &Catalog) -> Result<Html> 
     let mut fields =
         form.errors
             .render_feedback("posting-error-summary", "posting-error-alert", POST_FIELDS)?;
-    fields.push(&super::render(combo(
+    fields.push(&search_combo(
         "item_id",
+        "item_query",
         "Material",
         &form.item_id,
+        &form.item_query,
         "",
         catalog.material_choices(),
         &form.errors.field_errors("item_id", "Material"),
-    ))?);
+    )?);
     match form.action {
         PostAction::Transfer => {
             fields.push(&location_combo(
@@ -119,14 +122,16 @@ pub(super) fn posting_modal(form: &PostForm, catalog: &Catalog) -> Result<Html> 
                 ),
         )?);
     } else {
-        fields.push(&super::render(combo(
+        fields.push(&search_combo(
             "identity_id",
+            "identity_query",
             "Lot or unit",
             &form.identity_id,
+            &form.identity_query,
             "Leave blank to move unidentified stock.",
             catalog.identity_choices(item_id),
             &form.errors.field_errors("identity_id", "Lot or unit"),
-        ))?);
+        )?);
     }
     if form.action == PostAction::Count {
         fields.push(&count_fields(form, catalog, item_id)?);
@@ -207,13 +212,16 @@ pub(super) fn posting_modal(form: &PostForm, catalog: &Catalog) -> Result<Html> 
         actions.push(Html::raw(show_book));
     }
     actions.push(action("posting-cancel", "Cancel", "cancel_posting", None)?);
-    let body = super::render(Form {
+    let body = Form {
         id: "posting-form",
-        event: form.action.event(),
+        event: "refresh_posting",
+        change: true,
         body: fields,
         actions: buttons(actions)?,
         ..Form::default()
-    })?;
+    }
+    .submit_event(form.action.event())
+    .map_err(|_| bilibi_database::Error::Internal)?;
     super::render(Modal {
         id: "posting-modal",
         title: form.action.title(),
@@ -306,6 +314,42 @@ fn location_combo(
         catalog.location_choices(),
         &errors.field_errors(error_key, error_label),
     ))
+}
+
+#[derive(Template)]
+#[template(
+    source = r#"{% import "forms.html" as forms %}<div data-record-picker-form><input type="hidden" id="{{ combo.id }}-value" name="posting[{{ key }}]" value="{{ value }}" />{% call forms::combobox(combo=combo, server_search=true, query=query, open_on_focus=true) %}{% endcall %}</div>"#,
+    ext = "html"
+)]
+struct SearchCombo<'a> {
+    key: &'a str,
+    value: &'a str,
+    query: &'a str,
+    combo: Combobox,
+}
+
+fn search_combo(
+    key: &str,
+    query_key: &str,
+    label: &str,
+    value: &str,
+    query: &str,
+    hint: &str,
+    options: Vec<Choice>,
+    errors: &[String],
+) -> Result<Html> {
+    super::render(SearchCombo {
+        key,
+        value,
+        query,
+        combo: Combobox::new(format!("posting_{key}"), format!("posting[{query_key}]"))
+            .label(label)
+            .value(value)
+            .hint(hint)
+            .placeholder("Search")
+            .options(options)
+            .errors(errors.to_vec()),
+    })
 }
 
 fn combo(

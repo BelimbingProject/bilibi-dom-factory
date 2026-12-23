@@ -35,6 +35,7 @@ pub(super) struct OrderDetail {
     pub(super) order_id: i64,
     pub(super) order: Option<Order>,
     pub(super) traveller: Option<Traveller>,
+    pub(super) produced: String,
     pub(super) selected: Option<SelectedRevisions>,
     pub(super) executions: Vec<Execution>,
     pub(super) history: Vec<HistoryFact>,
@@ -76,6 +77,7 @@ impl OrderDetail {
             order_id,
             order: None,
             traveller: None,
+            produced: "—".into(),
             selected: None,
             executions: Vec::new(),
             history: Vec::new(),
@@ -144,6 +146,7 @@ impl OrderDetail {
         self.error = None;
         self.order = None;
         self.traveller = None;
+        self.produced = "—".into();
         self.selected = None;
         self.executions.clear();
         self.history.clear();
@@ -281,22 +284,40 @@ impl OrderDetail {
                 self.history_actors.insert(id, ranked.label(id));
             }
         }
-        self.items = os::refusal(
-            self.pages
-                .inventory
-                .list_items(db, scope, company, None, Some(500))
-                .await
-                .map_err(crate::Error::from),
-        )?
-        .unwrap_or_default();
-        self.materials = os::refusal(
-            self.pages
-                .inventory
-                .list_materials(db, scope, company, Some(500))
-                .await
-                .map_err(crate::Error::from),
-        )?
-        .unwrap_or_default();
+        let mut item_ids: Vec<i64> = Vec::new();
+        if let Some(selected) = &self.selected {
+            item_ids.extend(selected.formula.lines.iter().map(|line| line.item_id));
+        }
+        for run in &self.executions {
+            item_ids.extend(run.inputs.iter().map(|line| line.item_id));
+            item_ids.extend(run.outputs.iter().map(|line| line.item_id));
+        }
+        item_ids.sort_unstable();
+        item_ids.dedup();
+        self.items = if item_ids.is_empty() {
+            Vec::new()
+        } else {
+            os::refusal(
+                self.pages
+                    .inventory
+                    .list_items_by_ids(db, scope, company, &item_ids)
+                    .await
+                    .map_err(crate::Error::from),
+            )?
+            .unwrap_or_default()
+        };
+        self.materials = if item_ids.is_empty() {
+            Vec::new()
+        } else {
+            os::refusal(
+                self.pages
+                    .inventory
+                    .list_materials_by_ids(db, scope, company, &item_ids)
+                    .await
+                    .map_err(crate::Error::from),
+            )?
+            .unwrap_or_default()
+        };
         self.units = os::refusal(
             self.pages
                 .inventory
@@ -363,6 +384,15 @@ impl OrderDetail {
                 },
             })
             .collect();
+        self.produced = {
+            let client = db.get().await?;
+            crate::orders::order_amounts(&**client, scope, std::slice::from_ref(&order))
+                .await
+                .map_err(|_| Error::Internal)?
+                .remove(&order.id)
+                .map(|row| row.produced)
+                .unwrap_or_else(|| "—".into())
+        };
         self.order = Some(order);
         self.traveller = Some(traveller);
         self.exec_columns

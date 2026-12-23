@@ -18,7 +18,7 @@ pub(crate) const ORDER_SUBJECT: &str = "factory.production_order";
 pub(crate) const ORDER_FLOW: &str = "factory.production_order";
 
 const ORDER_COLUMNS: &str =
-    "id,company_id,code,kind,status,version,product_id,formula_version,routing_version,demand_ref,released_at,started_at,ended_at";
+    "id,company_id,code,kind,status,version,product_id,formula_version,routing_version,demand_ref,origin,released_at,started_at,ended_at";
 const ORDER_AUDIT_PROJECTION: &str = "(to_jsonb(factory_production_orders) - 'traveller') || jsonb_build_object('traveller', jsonb_build_object('line_count', jsonb_array_length(traveller->'operations'), 'fingerprint', encode(sha256(convert_to(traveller::text,'UTF8')),'hex')))";
 pub(crate) const EXECUTION_COLUMNS: &str = "id,company_id,order_id,request_id,request_fingerprint,source,operation_code,resource_id,operator_type,operator_id,started_at,completed_at,inputs,outputs,variance,evidence,inventory_transaction_id,formula_version,routing_version";
 
@@ -42,6 +42,7 @@ fn order(row: &Row) -> Result<Order> {
         formula_version: row.get("formula_version"),
         routing_version: row.get("routing_version"),
         demand_ref: row.get("demand_ref"),
+        origin: source(row.get("origin"))?,
         released_at: row.get("released_at"),
         started_at: row.get("started_at"),
         ended_at: row.get("ended_at"),
@@ -233,6 +234,79 @@ pub(crate) async fn list_orders_filtered(
         .map(order)
         .collect::<Result<Vec<_>>>()?;
     Ok(OrderPage { orders, total })
+}
+
+/// Planned quantity from the frozen work plan, and produced quantity summed
+/// from output lines. Missing figures are "—".
+#[derive(Clone, Debug)]
+pub(crate) struct OrderAmounts {
+    pub planned: String,
+    pub produced: String,
+}
+
+fn trim_qty(raw: &str) -> String {
+    let text = raw.trim();
+    if !text.contains('.') {
+        return text.to_owned();
+    }
+    let trimmed = text.trim_end_matches('0').trim_end_matches('.');
+    if trimmed.is_empty() {
+        "0".into()
+    } else {
+        trimmed.to_owned()
+    }
+}
+
+pub(crate) async fn order_amounts(
+    client: &(impl GenericClient + Sync),
+    scope: &Scope,
+    orders: &[Order],
+) -> Result<std::collections::HashMap<i64, OrderAmounts>> {
+    let mut amounts = std::collections::HashMap::new();
+    if orders.is_empty() {
+        return Ok(amounts);
+    }
+    let companies: Vec<i64> = orders.iter().map(|order| order.company_id).collect();
+    let ids: Vec<i64> = orders.iter().map(|order| order.id).collect();
+    let rows = client
+        .query(
+            "SELECT o.id,
+                    NULLIF(btrim(o.traveller->>'quantity'), '') AS planned_quantity,
+                    NULLIF(btrim(o.traveller->>'unit'), '') AS planned_unit,
+                    (
+                      SELECT sum((line->>'quantity')::numeric)::text
+                        FROM factory_operation_executions AS runs,
+                             jsonb_array_elements(runs.outputs) AS line
+                       WHERE runs.tenant_id = o.tenant_id
+                         AND runs.company_id = o.company_id
+                         AND runs.order_id = o.id
+                         AND (line->>'quantity') ~ '^[0-9]+(\\.[0-9]+)?$'
+                    ) AS produced_quantity
+               FROM factory_production_orders AS o
+              WHERE o.tenant_id = $1
+                AND o.company_id = ANY($2)
+                AND o.id = ANY($3)",
+            &[&scope.tenant(), &companies, &ids],
+        )
+        .await?;
+    for row in rows {
+        let id: i64 = row.get("id");
+        let planned_quantity: Option<String> = row.get("planned_quantity");
+        let planned_unit: Option<String> = row.get("planned_unit");
+        let produced_quantity: Option<String> = row.get("produced_quantity");
+        let planned = match (planned_quantity, planned_unit) {
+            (Some(quantity), Some(unit)) if !quantity.is_empty() && !unit.is_empty() => {
+                format!("{} {unit}", trim_qty(&quantity))
+            }
+            _ => "—".into(),
+        };
+        let produced = produced_quantity
+            .filter(|quantity| !quantity.is_empty())
+            .map(|quantity| trim_qty(&quantity))
+            .unwrap_or_else(|| "—".into());
+        amounts.insert(id, OrderAmounts { planned, produced });
+    }
+    Ok(amounts)
 }
 
 fn map_company_write_error(error: bilibi_company::WriteError) -> bilibi_database::Error {

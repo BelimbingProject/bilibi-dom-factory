@@ -111,11 +111,13 @@ pub(super) struct Preset {
 pub(super) struct PostForm {
     pub(super) action: PostAction,
     pub(super) item_id: String,
+    pub(super) item_query: String,
     pub(super) quantity: String,
     pub(super) location_id: String,
     pub(super) from_location_id: String,
     pub(super) to_location_id: String,
     pub(super) identity_id: String,
+    pub(super) identity_query: String,
     pub(super) identity_kind: String,
     pub(super) identity_code: String,
     pub(super) observation: String,
@@ -134,6 +136,7 @@ impl PostForm {
         Self {
             action,
             item_id: preset.item_id.map(|id| id.to_string()).unwrap_or_default(),
+            item_query: String::new(),
             quantity: String::new(),
             location_id: preset
                 .location_id
@@ -149,6 +152,7 @@ impl PostForm {
                 .identity_id
                 .map(|id| id.to_string())
                 .unwrap_or_default(),
+            identity_query: String::new(),
             identity_kind: "lot".into(),
             identity_code: String::new(),
             observation: action.observation().into(),
@@ -183,11 +187,13 @@ fn take_form(form: &mut PostForm, value: &Value) -> Result<()> {
         }
     };
     set(&mut form.item_id, "item_id");
+    set(&mut form.item_query, "item_query");
     set(&mut form.quantity, "quantity");
     set(&mut form.location_id, "location_id");
     set(&mut form.from_location_id, "from_location_id");
     set(&mut form.to_location_id, "to_location_id");
     set(&mut form.identity_id, "identity_id");
+    set(&mut form.identity_query, "identity_query");
     set(&mut form.identity_kind, "identity_kind");
     set(&mut form.identity_code, "identity_code");
     set(&mut form.observation, "observation");
@@ -615,9 +621,7 @@ pub(super) fn open_refused(
     if name == "open_location" {
         return None;
     }
-    if materials == 0 {
-        return Some("Choose a material.");
-    }
+    let _ = materials;
     let needed = if name == "open_transfer" { 2 } else { 1 };
     if locations < needed {
         return Some("Choose a location.");
@@ -642,6 +646,7 @@ pub(super) fn is_post_event(name: &str) -> bool {
             | "record_transfer"
             | "record_consumption"
             | "record_count"
+            | "refresh_posting"
             | "refresh_book"
             | "cancel_posting"
             | "open_location"
@@ -669,7 +674,7 @@ pub(super) async fn on_event(
         }
         *location = None;
         *posting = Some(PostForm::open(action, preset));
-        return Ok(false);
+        return Ok(true);
     }
     match name {
         "cancel_posting" => {
@@ -687,6 +692,12 @@ pub(super) async fn on_event(
         "cancel_location" => {
             *location = None;
             Ok(false)
+        }
+        "refresh_posting" => {
+            if let Some(form) = posting.as_mut() {
+                take_form(form, value)?;
+            }
+            Ok(true)
         }
         "refresh_book" => {
             if let Some(form) = posting.as_mut() {
@@ -753,10 +764,7 @@ mod tests {
             Some("Company not found")
         );
         assert_eq!(open_refused("open_location", 1, 0, 0), None);
-        assert_eq!(
-            open_refused("open_receipt", 1, 0, 1),
-            Some("Choose a material.")
-        );
+        assert_eq!(open_refused("open_receipt", 1, 0, 1), None);
         assert_eq!(
             open_refused("open_issue", 1, 1, 0),
             Some("Choose a location.")

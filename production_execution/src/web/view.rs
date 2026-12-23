@@ -1,11 +1,15 @@
 //! Bilimbi FloorLive's order/run picker, yield and capture panels.
-use super::{floor::Floor, shared as s};
+use super::{
+    floor::{Floor, PAGE_SIZES},
+    shared as s,
+};
 use crate::contributions as caps;
 use bilibi_database::{Error, Result};
 use bilibi_datetime::{Format, Precision};
 use bilibi_ui::{
-    Alert, Badge, BadgeKind, Card, Cell, Choice, EmptyState, Field, FlexRow, FlexTable, Html,
-    InputKind, ListColumns, StatItem, StatStrip, StatusKind, TableEmpty, NO_FLASH,
+    Alert, Badge, BadgeKind, Card, Cell, Choice, EmptyState, Field, FilterToolbar, FlexRow,
+    FlexTable, Html, InputKind, ListColumns, PageCounts, Pagination, StatItem, StatStrip,
+    StatusKind, TableEmpty, ToolbarControl, NO_FLASH,
 };
 use serde_json::Value;
 
@@ -24,6 +28,16 @@ impl Floor {
         let mut body = Html::EMPTY;
         match (&self.order, &self.run) {
             (None, _) => {
+                body.push(&s::render(FilterToolbar::new(
+                    "floor-order-filters",
+                    vec![ToolbarControl::search(
+                        "floor-order-search",
+                        "search",
+                        "Search",
+                        &self.list.search,
+                        "Search order code or demand ref",
+                    )],
+                ))?);
                 let mut choices = Html::EMPTY;
                 for order in &self.orders {
                     choices.push(&s::button(
@@ -33,16 +47,26 @@ impl Floor {
                         false,
                     )?);
                 }
+                let mut empty = if self.list.search.trim().is_empty() {
+                    EmptyState::missing("No orders", "Orders appear here once they are created.")
+                } else {
+                    EmptyState::missing("No orders match", "Try a different search.")
+                };
+                if !self.list.search.trim().is_empty() {
+                    empty.action = s::button("Clear search", "clear_filters", "", false)?;
+                }
                 body.push(&s::render(s::Picker {
                     id: "floor-orders",
                     title: "Choose an order",
                     actions: Html::EMPTY,
                     buttons: choices,
-                    empty: s::render(EmptyState::missing(
-                        "No orders",
-                        "Orders appear here once they are created.",
-                    ))?,
+                    empty: s::render(empty)?,
                 })?);
+                body.push(&s::render(Pagination::new(
+                    "floor-orders-pagination",
+                    PageCounts::new(self.list.page, self.list.page_size, self.order_total),
+                    &PAGE_SIZES,
+                ))?);
             }
             (Some(order), None) => {
                 let mut choices = Html::EMPTY;

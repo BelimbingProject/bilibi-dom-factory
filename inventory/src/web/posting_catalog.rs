@@ -1,9 +1,8 @@
 //! Choices and labels shared by the stock and lot pages.
 use super::{valuation_shared::quantity_with_unit, Ctx, Notice};
 use crate::{ledger_request::Observation, IdentityKind, Location, MaterialTransaction, Unit};
-use bilibi_database::{Db, Error, Result};
+use bilibi_database::{Db, Result};
 use bilibi_ui::Choice;
-use std::collections::HashMap;
 
 #[derive(Clone, Debug)]
 pub(super) struct MaterialChoice {
@@ -35,38 +34,18 @@ impl Catalog {
     }
 
     pub(super) async fn load(db: &Db, ctx: &Ctx<'_>, notice: &mut Notice) -> Result<Option<Self>> {
-        Self::load_for(db, ctx, ctx.company(), notice).await
+        Self::load_shell(db, ctx, ctx.company(), notice).await
     }
 
-    pub(super) async fn load_for(
+    /// Locations and units for labels and location choosers. Materials, lots
+    /// and movements are loaded for the rows on the page, or by search.
+    pub(super) async fn load_shell(
         db: &Db,
         ctx: &Ctx<'_>,
         company_id: i64,
         notice: &mut Notice,
     ) -> Result<Option<Self>> {
         let inventory = ctx.inventory();
-        let Some(materials) = notice.take(
-            inventory
-                .list_materials(db, ctx.scope, company_id, Some(500))
-                .await,
-        )?
-        else {
-            return Ok(None);
-        };
-        let titles = match inventory
-            .list_items(db, ctx.scope, company_id, None, Some(500))
-            .await
-        {
-            Ok(rows) => rows
-                .into_iter()
-                .map(|item| (item.id, item.title))
-                .collect::<HashMap<_, _>>(),
-            Err(crate::Error::Access(Error::Forbidden)) => HashMap::new(),
-            Err(error) => {
-                notice.refused(&error)?;
-                return Ok(None);
-            }
-        };
         let Some(locations) = notice.take(
             inventory
                 .list_locations(db, ctx.scope, company_id, Some(500))
@@ -83,41 +62,154 @@ impl Catalog {
         else {
             return Ok(None);
         };
-        let Some(identities) = notice.take(
-            inventory
-                .list_identities(db, ctx.scope, company_id, None, None, None, Some(500))
-                .await,
-        )?
-        else {
-            return Ok(None);
-        };
-        let Some(transactions) = notice.take(
-            inventory
-                .list_transactions(db, ctx.scope, company_id, None, None, Some(100))
-                .await,
-        )?
-        else {
-            return Ok(None);
-        };
         Ok(Some(Self {
-            materials: materials
-                .into_iter()
-                .map(|material| MaterialChoice {
-                    item_id: material.item_id,
-                    sku: material.sku.clone(),
-                    title: titles
-                        .get(&material.item_id)
-                        .cloned()
-                        .unwrap_or(material.sku),
-                    unit_code: material.native_unit.code,
-                    lot_tracked: material.lot_tracked,
-                })
-                .collect(),
+            materials: Vec::new(),
             locations,
             units,
-            identities,
-            transactions,
+            identities: Vec::new(),
+            transactions: Vec::new(),
         }))
+    }
+
+    pub(super) async fn include_items(
+        &mut self,
+        db: &Db,
+        ctx: &Ctx<'_>,
+        company_id: i64,
+        ids: &[i64],
+        notice: &mut Notice,
+    ) -> Result<()> {
+        if ids.is_empty() || company_id < 1 {
+            return Ok(());
+        }
+        let inventory = ctx.inventory();
+        let Some(items) = notice.take(
+            inventory
+                .list_items_by_ids(db, ctx.scope, company_id, ids)
+                .await,
+        )?
+        else {
+            return Ok(());
+        };
+        let Some(materials) = notice.take(
+            inventory
+                .list_materials_by_ids(db, ctx.scope, company_id, ids)
+                .await,
+        )?
+        else {
+            return Ok(());
+        };
+        for material in materials {
+            if self
+                .materials
+                .iter()
+                .any(|row| row.item_id == material.item_id)
+            {
+                continue;
+            }
+            let title = items
+                .iter()
+                .find(|item| item.id == material.item_id)
+                .map(|item| item.title.clone())
+                .unwrap_or_else(|| material.sku.clone());
+            self.materials.push(MaterialChoice {
+                item_id: material.item_id,
+                sku: material.sku,
+                title,
+                unit_code: material.native_unit.code,
+                lot_tracked: material.lot_tracked,
+            });
+        }
+        for item in items {
+            if self.materials.iter().any(|row| row.item_id == item.id) {
+                continue;
+            }
+            self.materials.push(MaterialChoice {
+                item_id: item.id,
+                sku: item.sku,
+                title: item.title,
+                unit_code: String::new(),
+                lot_tracked: false,
+            });
+        }
+        Ok(())
+    }
+
+    pub(super) async fn fill_posting(
+        &mut self,
+        db: &Db,
+        ctx: &Ctx<'_>,
+        company_id: i64,
+        form: &super::posting::PostForm,
+        notice: &mut Notice,
+    ) -> Result<()> {
+        let inventory = ctx.inventory();
+        let item_id = form.item_id.parse::<i64>().ok().filter(|id| *id > 0);
+        let identity_id = form.identity_id.parse::<i64>().ok().filter(|id| *id > 0);
+        let movement_id = form
+            .corrects_transaction_id
+            .parse::<i64>()
+            .ok()
+            .filter(|id| *id > 0);
+        let Some(materials) = notice.take(
+            inventory
+                .search_material_choices(
+                    db,
+                    ctx.scope,
+                    company_id,
+                    &form.item_query,
+                    item_id,
+                    &[],
+                    50,
+                )
+                .await,
+        )?
+        else {
+            return Ok(());
+        };
+        self.materials = materials
+            .into_iter()
+            .map(|row| MaterialChoice {
+                item_id: row.material.item_id,
+                sku: row.material.sku,
+                title: row.title,
+                unit_code: row.material.native_unit.code,
+                lot_tracked: row.material.lot_tracked,
+            })
+            .collect();
+        if let Some(identities) = notice.take(
+            inventory
+                .search_identity_choices(
+                    db,
+                    ctx.scope,
+                    company_id,
+                    item_id,
+                    &form.identity_query,
+                    identity_id,
+                    50,
+                )
+                .await,
+        )? {
+            self.identities = identities;
+        }
+        if form.action == super::posting::PostAction::Count {
+            if let Some(transactions) = notice.take(
+                inventory
+                    .search_transaction_choices(
+                        db,
+                        ctx.scope,
+                        company_id,
+                        item_id,
+                        &form.item_query,
+                        movement_id,
+                        50,
+                    )
+                    .await,
+            )? {
+                self.transactions = transactions;
+            }
+        }
+        Ok(())
     }
 
     pub(super) fn sku(&self, item_id: i64) -> String {

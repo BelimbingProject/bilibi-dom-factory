@@ -72,6 +72,18 @@ impl Movement {
                     .await,
             )?;
         }
+        let mut item_ids = Vec::new();
+        for transaction in self.transaction.iter().chain(self.corrections.iter()) {
+            item_ids.extend(transaction.entries.iter().filter_map(|entry| entry.item_id));
+        }
+        if let Some(form) = &self.posting {
+            self.catalog
+                .fill_posting(db, ctx, ctx.company(), form, &mut self.notice)
+                .await?;
+        }
+        self.catalog
+            .include_items(db, ctx, ctx.company(), &item_ids, &mut self.notice)
+            .await?;
         Ok(())
     }
 

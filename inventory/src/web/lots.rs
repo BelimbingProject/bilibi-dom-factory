@@ -110,16 +110,20 @@ impl Lots {
             Some(id) => vec![id],
             None => allowed,
         };
-        let Some(mut rows) = self.notice.take(
+        let limit = self.list.page_size as i64;
+        let offset = ((self.list.page.saturating_sub(1)) * self.list.page_size) as i64;
+        let Some((rows, total)) = self.notice.take(
             ctx.inventory()
-                .list_identities_in(
+                .list_identities_page_in(
                     db,
                     ctx.scope,
                     &listed,
                     None,
                     self.filter("kind"),
                     self.filter("status"),
-                    Some(500),
+                    &self.list.search,
+                    limit,
+                    offset,
                 )
                 .await,
         )?
@@ -128,23 +132,10 @@ impl Lots {
             self.total = 0;
             return Ok(());
         };
-        let search = self.list.search.trim().to_lowercase();
-        if !search.is_empty() {
-            rows.retain(|row| {
-                row.identity.code.to_lowercase().contains(&search)
-                    || row.sku.to_lowercase().contains(&search)
-                    || row.location.to_lowercase().contains(&search)
-            });
-        }
-        self.total = rows.len() as u64;
+        self.total = total.max(0) as u64;
         self.list
             .clamp_to_last_page(self.total.div_ceil(self.list.page_size.max(1)), true);
-        let start = ((self.list.page.saturating_sub(1)) * self.list.page_size) as usize;
-        self.rows = rows
-            .into_iter()
-            .skip(start)
-            .take(self.list.page_size as usize)
-            .collect();
+        self.rows = rows;
         Ok(())
     }
 
