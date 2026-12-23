@@ -54,6 +54,7 @@ mod ledger_request;
 mod locations;
 mod material_types;
 mod materials;
+mod money;
 mod movements;
 mod posting;
 mod posting_cost;
@@ -234,6 +235,10 @@ inventory::submit! {
             (
                 "factory-inventory-013-movement-order",
                 include_str!("../migrations/013-movement-order.sql"),
+            ),
+            (
+                "factory-inventory-014-stock-money-rounding",
+                include_str!("../migrations/014-stock-money-rounding.sql"),
             ),
         ],
         services: &[Service {

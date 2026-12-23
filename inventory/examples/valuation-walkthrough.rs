@@ -1651,8 +1651,8 @@ async fn main() -> Result<(), BoxError> {
     check(
         "WACD location shares sum to the exact company value",
         rem_val.locations.len() == 3
-            && eq_dec(&rem_val.locations[0].total_value, "3.333333333333")
-            && eq_dec(&rem_val.locations[1].total_value, "3.333333333334")
+            && eq_dec(&rem_val.locations[0].total_value, "3.333333333334")
+            && eq_dec(&rem_val.locations[1].total_value, "3.333333333333")
             && eq_dec(&rem_val.locations[2].total_value, "3.333333333333"),
     )?;
 
@@ -1665,8 +1665,8 @@ async fn main() -> Result<(), BoxError> {
         )
         .await?;
     let expected_shares = [
-        (loc1.id, "3.333333333333"),
-        (loc2.id, "3.333333333334"),
+        (loc1.id, "3.333333333334"),
+        (loc2.id, "3.333333333333"),
         (loc3.id, "3.333333333333"),
     ];
     check(

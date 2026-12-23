@@ -8,8 +8,9 @@ use super::{
     Ctx, Notice,
 };
 use crate::{
-    agent_valuation::CLOSING_RECORD_CONTRACT, ClosingPreview, CurrencyClosingTotal,
-    Error as InventoryError, PeriodClosing, PeriodClosingSummary, PlannedCostAdjustment,
+    agent_valuation::CLOSING_RECORD_CONTRACT, money::StockMoney, ClosingPreview,
+    CurrencyClosingTotal, Error as InventoryError, PeriodClosing, PeriodClosingSummary,
+    PlannedCostAdjustment,
 };
 use bilibi_database::{Db, Error, Result};
 use bilibi_datetime::DisplayContext;
@@ -98,6 +99,7 @@ pub(super) struct Closings {
     pub(super) runs_columns: ListColumns,
     pub(super) run_lines_columns: ListColumns,
     pub(super) run_adj_columns: ListColumns,
+    pub(super) money: StockMoney,
 }
 
 fn parse_list(query: &HashMap<String, String>) -> Result<ListState> {
@@ -253,6 +255,7 @@ impl Closings {
                 ],
             )
             .map_err(|_| Error::Internal)?,
+            money: StockMoney::default(),
         };
         page.load(db, ctx).await?;
         Ok(page)
@@ -380,6 +383,26 @@ impl Closings {
                 Err(_) => self.selected_closing_id = None,
             }
         }
+        let preview = self.preview.iter();
+        let inspected = self.inspected.iter();
+        let codes: Vec<String> = preview
+            .flat_map(|p| {
+                let lines = p.lines.iter().map(|l| &l.currency_code);
+                let planned = p.adjustments.iter().chain(&p.open_revaluations);
+                lines.chain(planned.map(|a| &a.currency_code))
+            })
+            .chain(
+                self.runs
+                    .iter()
+                    .flat_map(|r| r.totals.iter().map(|t| &t.currency_code)),
+            )
+            .chain(inspected.flat_map(|c| {
+                let lines = c.lines.iter().map(|l| &l.line.currency_code);
+                lines.chain(c.adjustments.iter().map(|a| &a.currency_code))
+            }))
+            .cloned()
+            .collect();
+        self.money = ctx.money(db, codes).await?;
         Ok(())
     }
 

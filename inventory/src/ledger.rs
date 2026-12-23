@@ -364,6 +364,7 @@ pub(crate) async fn post(
     tx: &mut MutationTransaction<'_>,
     settings: &bilibi_settings::Settings,
     events: &bilibi_events::Events,
+    currencies: &bilibi_currency::Currencies,
     scope: &Scope,
     company: i64,
     kind: TransactionKind,
@@ -472,6 +473,7 @@ pub(crate) async fn post(
             extended_cost: e.extended_cost,
         })
         .collect();
+    let money = crate::money::StockMoney::load(tx.sql(), currencies, scope, company).await?;
     let planned_costs = crate::posting_cost::plan_posting_costs(
         tx,
         scope,
@@ -483,6 +485,8 @@ pub(crate) async fn post(
             effective_at: effective,
             timezone: &timezone,
             effective_date: &effective_date,
+            money: &money,
+            corrects: request.corrects_transaction_id,
         },
     )
     .await?;
@@ -508,7 +512,7 @@ pub(crate) async fn post(
         }
         let meta = crate::posting_cost::PostingCostWrite {
             tenant, company, transaction_id: id, actor, timezone: &timezone,
-            needs_revaluation, evidence: &request.evidence, reason: request.reason.as_deref(),
+            needs_revaluation, evidence: &request.evidence, reason: request.reason.as_deref(), money: &money,
         };
         let cost_entry_ids = crate::posting_cost::insert_posting_costs(sql, &meta, &entry_ids, &planned_costs, &mut changes).await?;
         for (input, output) in links {

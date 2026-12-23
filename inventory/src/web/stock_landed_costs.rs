@@ -6,6 +6,7 @@ use super::{
 };
 use crate::{
     agent_landed_cost::{LANDED_COST_ACKNOWLEDGE, LANDED_COST_RETRY},
+    money::StockMoney,
     LandedCostEvent, LandedCostEventKind, LandedCostEventStatus,
 };
 use bilibi_database::{Db, Error, Result};
@@ -32,6 +33,7 @@ pub(super) struct LandedCostExceptions {
     pub(super) open_count: usize,
     pub(super) company_id: Option<i64>,
     pub(super) acknowledge_modal: Option<AcknowledgeLandedCostForm>,
+    pub(super) money: StockMoney,
 }
 
 impl LandedCostExceptions {
@@ -56,6 +58,7 @@ impl LandedCostExceptions {
             open_count: 0,
             company_id: None,
             acknowledge_modal: None,
+            money: StockMoney::default(),
         })
     }
 
@@ -142,6 +145,17 @@ impl LandedCostExceptions {
             .take(page_size as usize)
             .collect();
         let _ = self.columns.load(&self.rows, |row| row.id.to_string());
+        let codes: Vec<String> = self
+            .rows
+            .iter()
+            .flat_map(|row| {
+                [Some(&row.currency_code), row.settled_currency_code.as_ref()]
+                    .into_iter()
+                    .flatten()
+            })
+            .cloned()
+            .collect();
+        self.money = ctx.money(db, codes).await?;
         Ok(())
     }
 

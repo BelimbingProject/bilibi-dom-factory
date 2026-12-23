@@ -580,6 +580,7 @@ impl Inventory {
             tx,
             &self.settings,
             &self.events,
+            &self.currencies,
             scope,
             company_id,
             crate::TransactionKind::Consumption,

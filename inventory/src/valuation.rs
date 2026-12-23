@@ -1,10 +1,11 @@
 //! Material and location WACD valuation reads, cost ledger queries, and
 //! their [`Inventory`] facade methods.
 use crate::{
-    access, ledger_request::invalid, materials, settings, CostEntry, CostEntryFilter,
-    CostEntryKind, CostSource, Error, Inventory, Location, LocationValuation, MaterialValuation,
-    MaterialValuationDetail, Unit,
+    access, ledger_request::invalid, materials, money::StockMoney, settings, CostEntry,
+    CostEntryFilter, CostEntryKind, CostSource, Decimal, Error, Inventory, Location,
+    LocationValuation, MaterialValuation, MaterialValuationDetail, Unit,
 };
+use bilibi_currency::Currencies;
 use bilibi_database::Db;
 use bilibi_settings::Settings;
 use bilibi_tenancy::Scope;
@@ -104,21 +105,55 @@ fn read_material_valuation(row: &Row) -> MaterialValuation {
     }
 }
 
+/// Each location's share of the material's value, in the currency's units and
+/// adding up to the value shown for the material.
+fn share_value(
+    money: &StockMoney,
+    summary: &MaterialValuation,
+    locations: &mut [LocationValuation],
+) -> Result<(), Error> {
+    if locations.is_empty() {
+        return Ok(());
+    }
+    let figure = |text: &str| {
+        text.parse::<Decimal>()
+            .map_err(|_| Error::from(bilibi_database::Error::Internal))
+    };
+    let quantities = locations
+        .iter()
+        .map(|location| figure(&location.on_hand_quantity))
+        .collect::<Result<Vec<_>, _>>()?;
+    let code = &summary.currency_code;
+    let shares = money
+        .split(
+            code,
+            money.round(code, figure(&summary.total_value)?),
+            &quantities,
+        )
+        .ok_or(bilibi_database::Error::Internal)?;
+    for (location, share) in locations.iter_mut().zip(shares) {
+        location.total_value = share.to_string();
+    }
+    Ok(())
+}
+
 pub(crate) async fn get_valuation(
     client: &(impl GenericClient + Sync),
     settings: &Settings,
+    currencies: &Currencies,
     scope: &Scope,
     company: i64,
     item_id: i64,
     as_of: Option<&str>,
 ) -> Result<MaterialValuationDetail, Error> {
     access::readable(client, scope, company).await?;
-    get_valuation_authorized(client, settings, scope, company, item_id, as_of).await
+    get_valuation_authorized(client, settings, currencies, scope, company, item_id, as_of).await
 }
 
 pub(crate) async fn get_valuation_authorized(
     client: &(impl GenericClient + Sync),
     settings: &Settings,
+    currencies: &Currencies,
     scope: &Scope,
     company: i64,
     item_id: i64,
@@ -190,33 +225,17 @@ pub(crate) async fn get_valuation_authorized(
                FROM factory_inventory_locations l
                WHERE l.tenant_id=$1 AND l.company_id=$2
              ), stocked AS (
-               SELECT
-                 id, code, name, cost_center, qty,
-                 sum(qty) OVER (ORDER BY code, id) AS cumulative_qty,
-                 sum(qty) OVER () AS tot_qty
-               FROM loc_qty
-               WHERE qty > 0
-             ), shares AS (
-               SELECT
-                 id, code, name, cost_center, qty,
-                 round((SELECT total_value::numeric FROM summary) * cumulative_qty / tot_qty, 12) AS cumulative
-               FROM stocked
-             ), valued AS (
-               SELECT
-                 id, code, name, cost_center, qty,
-                 cumulative - lag(cumulative, 1, 0::numeric) OVER (ORDER BY code, id) AS val
-               FROM shares
+               SELECT id, code, name, cost_center, qty FROM loc_qty WHERE qty > 0
              )
-             SELECT summary.*, valued.id AS location_id, valued.code, valued.name, valued.cost_center,
-                    valued.qty::numeric(36,12)::text AS qty,
-                    valued.val::numeric(48,12)::text AS val
-             FROM summary LEFT JOIN valued ON true
-             ORDER BY valued.code, valued.id",
+             SELECT summary.*, stocked.id AS location_id, stocked.code, stocked.name, stocked.cost_center,
+                    stocked.qty::numeric(36,12)::text AS qty
+             FROM summary LEFT JOIN stocked ON true
+             ORDER BY stocked.code, stocked.id",
             &[&scope.tenant(), &company, &material_id, &as_of, &timezone],
         )
         .await?;
     let summary = read_material_valuation(rows.first().ok_or(bilibi_database::Error::NotFound)?);
-    let locations = rows
+    let mut locations: Vec<LocationValuation> = rows
         .iter()
         .filter_map(|r| {
             Some(LocationValuation {
@@ -228,10 +247,12 @@ pub(crate) async fn get_valuation_authorized(
                     cost_center: r.get("cost_center"),
                 },
                 on_hand_quantity: r.get("qty"),
-                total_value: r.get("val"),
+                total_value: String::new(),
             })
         })
         .collect();
+    let money = StockMoney::load(client, currencies, scope, company).await?;
+    share_value(&money, &summary, &mut locations)?;
     Ok(MaterialValuationDetail {
         summary,
         as_of_date: as_of,
@@ -464,7 +485,16 @@ impl Inventory {
         item_id: i64,
         as_of: Option<&str>,
     ) -> Result<MaterialValuationDetail, Error> {
-        get_valuation(client, &self.settings, scope, company_id, item_id, as_of).await
+        get_valuation(
+            client,
+            &self.settings,
+            &self.currencies,
+            scope,
+            company_id,
+            item_id,
+            as_of,
+        )
+        .await
     }
 
     /// Lists append-only cost ledger entries, newest ID first.

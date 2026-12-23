@@ -9,7 +9,7 @@ use super::{
     valuation_shared::{date_cell, format_money},
     Ctx, Pages,
 };
-use crate::{LandedCostEvent, LandedCostEventKind, LandedCostEventStatus};
+use crate::{money::StockMoney, LandedCostEvent, LandedCostEventKind, LandedCostEventStatus};
 use bilibi_database::{Db, Result};
 use bilibi_ui::{
     choices, list_state::PageCounts, status_badge, BadgeKind, Button, ButtonVariant, Card, Cell,
@@ -83,10 +83,11 @@ pub(super) async fn render_tab(
     })?);
 
     let compact = landed_costs.columns.zoom > 0;
+    let money = &landed_costs.money;
     let rows = landed_costs
         .rows
         .iter()
-        .map(|row| render_row(row, &display, framed, compact, manage))
+        .map(|row| render_row(row, money, &display, framed, compact, manage))
         .collect::<Result<Vec<_>>>()?;
 
     let empty = if landed_costs.company_id.is_none() {
@@ -148,6 +149,7 @@ pub(super) async fn render_tab(
 
 fn render_row(
     row: &LandedCostEvent,
+    money: &StockMoney,
     display: &bilibi_datetime::DisplayContext,
     framed: bool,
     compact: bool,
@@ -177,6 +179,7 @@ fn render_row(
     let receipt_cell = Cell::text(receipt_label);
 
     let amount_cell = Cell::text(format_money(
+        money,
         row.settled_amount
             .as_deref()
             .unwrap_or(&row.allocated_amount),
@@ -211,8 +214,8 @@ fn render_row(
         ) {
             html.push(&text(&format!(
                 " · Average cost {} · Variance {}",
-                format_money(on_hand, ccy),
-                format_money(issued, ccy)
+                format_money(money, on_hand, ccy),
+                format_money(money, issued, ccy)
             )));
         }
         html

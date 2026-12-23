@@ -227,6 +227,7 @@ impl Inventory {
             tx,
             &self.settings,
             &self.events,
+            &self.currencies,
             import.scope(),
             import.company(),
             kind,

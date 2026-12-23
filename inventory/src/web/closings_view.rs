@@ -13,7 +13,7 @@ use super::{
     },
     Ctx,
 };
-use crate::{ClosingPreviewLine, CurrencyClosingTotal, PeriodClosing};
+use crate::{money::StockMoney, ClosingPreviewLine, CurrencyClosingTotal, PeriodClosing};
 use bilibi_database::{Db, Result};
 use bilibi_datetime::DisplayContext;
 use bilibi_ui::{
@@ -57,7 +57,7 @@ impl Closings {
             content.push(&self.render_inspected_closing(&display, closing)?);
         }
         if let Some(draft) = &self.modal {
-            content.push(&Self::render_close_modal(&display, draft)?);
+            content.push(&Self::render_close_modal(&display, &self.money, draft)?);
         }
 
         let mut html = render(FlashGroup {
@@ -232,7 +232,7 @@ impl Closings {
             ..SectionHeading::default()
         })?;
 
-        let closing_totals_text = format_currency_totals(&preview.totals);
+        let closing_totals_text = format_currency_totals(&self.money, &preview.totals);
         out.push(&render(StatStrip {
             id: "closings-preview-stats",
             title: "Preview figures",
@@ -250,7 +250,7 @@ impl Closings {
         let line_rows = preview
             .lines
             .iter()
-            .map(|l| Self::preview_line_row(l, "preview"))
+            .map(|l| Self::preview_line_row(&self.money, l, "preview"))
             .collect::<Vec<_>>();
         let mut line_table = FlexTable::new(
             "closing-preview-lines-table",
@@ -309,18 +309,27 @@ impl Closings {
                         )
                         .cell(
                             "booked",
-                            Cell::text(format_money(&a.booked_extended_cost, &a.currency_code)),
+                            Cell::text(format_money(
+                                &self.money,
+                                &a.booked_extended_cost,
+                                &a.currency_code,
+                            )),
                         )
                         .cell(
                             "recalculated",
                             Cell::text(format_money(
+                                &self.money,
                                 &a.recalculated_extended_cost,
                                 &a.currency_code,
                             )),
                         )
                         .cell(
                             "delta",
-                            Cell::text(format_money(&a.adjustment_extended_cost, &a.currency_code)),
+                            Cell::text(format_money(
+                                &self.money,
+                                &a.adjustment_extended_cost,
+                                &a.currency_code,
+                            )),
                         );
                     row.dom_id = Some(format!("planned-adj-{}", a.transaction_entry_id));
                     row
@@ -371,7 +380,7 @@ impl Closings {
                 } else {
                     status_badge(BadgeKind::Success, "Current")
                 };
-                let totals = format_currency_totals(&r.totals);
+                let totals = format_currency_totals(&self.money, &r.totals);
                 let mut row = FlexRow::new(r.id.to_string())
                     .cell(
                         "period",
@@ -515,7 +524,7 @@ impl Closings {
         let line_rows = closing
             .lines
             .iter()
-            .map(|l| Self::preview_line_row(&l.line, "run"))
+            .map(|l| Self::preview_line_row(&self.money, &l.line, "run"))
             .collect::<Vec<_>>();
         let mut line_table = FlexTable::new(
             "closing-run-lines-table",
@@ -557,6 +566,7 @@ impl Closings {
                     .cell(
                         "unit_cost",
                         Cell::text(format_unit_cost(
+                            &self.money,
                             &a.unit_cost,
                             &a.currency_code,
                             &a.native_unit.code,
@@ -564,7 +574,11 @@ impl Closings {
                     )
                     .cell(
                         "delta",
-                        Cell::text(format_money(&a.extended_cost, &a.currency_code)),
+                        Cell::text(format_money(
+                            &self.money,
+                            &a.extended_cost,
+                            &a.currency_code,
+                        )),
                     );
                 row.dom_id = Some(format!("closing-adj-{}", a.id));
                 row
@@ -597,25 +611,25 @@ impl Closings {
         Ok(out)
     }
 
-    fn preview_line_row(l: &ClosingPreviewLine, prefix: &str) -> FlexRow {
+    fn preview_line_row(money: &StockMoney, l: &ClosingPreviewLine, prefix: &str) -> FlexRow {
         let mut row = FlexRow::new(l.item_id.to_string())
             .cell("sku", Cell::text(&l.sku))
             .cell("title", Cell::text(&l.title))
             .cell(
                 "opening",
-                Cell::text(format_money(&l.opening_value, &l.currency_code)),
+                Cell::text(format_money(money, &l.opening_value, &l.currency_code)),
             )
             .cell(
                 "inflows",
-                Cell::text(format_money(&l.inflow_value, &l.currency_code)),
+                Cell::text(format_money(money, &l.inflow_value, &l.currency_code)),
             )
             .cell(
                 "issues",
-                Cell::text(format_money(&l.issue_value, &l.currency_code)),
+                Cell::text(format_money(money, &l.issue_value, &l.currency_code)),
             )
             .cell(
                 "adjustment",
-                Cell::text(format_money(&l.adjustment_value, &l.currency_code)),
+                Cell::text(format_money(money, &l.adjustment_value, &l.currency_code)),
             )
             .cell(
                 "closing_qty",
@@ -624,6 +638,7 @@ impl Closings {
             .cell(
                 "closing_unit_cost",
                 Cell::text(format_unit_cost(
+                    money,
                     &l.closing_unit_cost,
                     &l.currency_code,
                     &l.native_unit.code,
@@ -631,13 +646,17 @@ impl Closings {
             )
             .cell(
                 "closing_value",
-                Cell::text(format_money(&l.closing_value, &l.currency_code)),
+                Cell::text(format_money(money, &l.closing_value, &l.currency_code)),
             );
         row.dom_id = Some(format!("closing-{prefix}-line-{}", l.item_id));
         row
     }
 
-    fn render_close_modal(display: &DisplayContext, draft: &CloseModalDraft) -> Result<Html> {
+    fn render_close_modal(
+        display: &DisplayContext,
+        money: &StockMoney,
+        draft: &CloseModalDraft,
+    ) -> Result<Html> {
         let is_recalc = draft.next_run_number > 1;
         let label = month_label(display, draft.period_year, draft.period_month);
         let title = if is_recalc {
@@ -645,7 +664,7 @@ impl Closings {
         } else {
             "Close period"
         };
-        let totals_summary = format_currency_totals(&draft.totals);
+        let totals_summary = format_currency_totals(money, &draft.totals);
         let description = format!(
             "{label} · Run #{} ({} timezone) · {} material(s), {} planned adjustment(s), closing value {totals_summary}. Recording locks this month.",
             draft.next_run_number,
@@ -672,7 +691,7 @@ impl Closings {
                                 "{} · {} · Entry #{}",
                                 a.sku, a.effective_date, a.transaction_entry_id
                             ),
-                            format_money(&a.adjustment_extended_cost, &a.currency_code),
+                            format_money(money, &a.adjustment_extended_cost, &a.currency_code),
                         )
                     })
                     .collect(),
@@ -732,13 +751,13 @@ impl Closings {
     }
 }
 
-fn format_currency_totals(totals: &[CurrencyClosingTotal]) -> String {
+fn format_currency_totals(money: &StockMoney, totals: &[CurrencyClosingTotal]) -> String {
     if totals.is_empty() {
-        return "0.00".into();
+        return "0".into();
     }
     totals
         .iter()
-        .map(|t| format_money(&t.closing_value, &t.currency_code))
+        .map(|t| format_money(money, &t.closing_value, &t.currency_code))
         .collect::<Vec<_>>()
         .join(" · ")
 }

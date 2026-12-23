@@ -1,7 +1,7 @@
 //! Shared presentation, date/money formatting and contract-refusal helpers for
 //! the Inventory Valuation and Period Closings pages.
 use super::{render, Pages};
-use crate::{CostEntryKind, CostSource, Decimal};
+use crate::{money::StockMoney, CostEntryKind, CostSource, Decimal};
 use bilibi_agent_api::page::Call;
 use bilibi_database::{Db, Error, Result};
 use bilibi_datetime::{DisplayContext, Format, Precision};
@@ -106,18 +106,27 @@ pub(super) fn quantity_with_unit(raw: &str, unit_code: &str) -> String {
     }
 }
 
-fn decimal_places(raw: &str, min_places: u32, max_places: u32) -> u32 {
-    let significant = raw
-        .trim()
-        .split_once('.')
-        .map_or(0, |(_, frac)| frac.trim_end_matches('0').len() as u32);
-    significant.clamp(min_places, max_places)
+/// A stock value as it stands, in its currency's units.
+pub(super) fn format_value(money: &StockMoney, raw: &str, currency: &str) -> String {
+    format_amount(money, raw, currency, bilibi_locale::money)
 }
 
-pub(super) fn format_money(raw: &str, currency: &str) -> String {
-    let formatted = match Decimal::from_str_exact(raw.trim()) {
-        Ok(dec) => bilibi_locale::money(dec, decimal_places(raw, 2, 12)),
-        Err(_) => format_quantity(raw),
+/// A booked figure, or a change to one: never rounded again, so one booked
+/// before stock values were rounded shows every digit it holds.
+pub(super) fn format_money(money: &StockMoney, raw: &str, currency: &str) -> String {
+    format_amount(money, raw, currency, bilibi_locale::money_in_full)
+}
+
+fn format_amount(
+    money: &StockMoney,
+    raw: &str,
+    currency: &str,
+    shown: fn(Decimal, u32) -> String,
+) -> String {
+    let formatted = match (Decimal::from_str_exact(raw.trim()), money.places(currency)) {
+        (Ok(amount), Some(places)) => shown(amount, places.get()),
+        (Ok(amount), None) => bilibi_locale::money_in_full(amount, 0),
+        (Err(_), _) => format_quantity(raw),
     };
     if currency.is_empty() {
         formatted
@@ -126,8 +135,13 @@ pub(super) fn format_money(raw: &str, currency: &str) -> String {
     }
 }
 
-pub(super) fn format_unit_cost(raw: &str, currency: &str, unit_code: &str) -> String {
-    let formatted = format_money(raw, currency);
+pub(super) fn format_unit_cost(
+    money: &StockMoney,
+    raw: &str,
+    currency: &str,
+    unit_code: &str,
+) -> String {
+    let formatted = format_amount(money, raw, currency, bilibi_locale::unit_price);
     if unit_code.is_empty() {
         formatted
     } else {

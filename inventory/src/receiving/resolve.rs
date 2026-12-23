@@ -8,6 +8,7 @@ use super::{
 use crate::{
     ledger,
     ledger_request::{Observation, PostingRequest, StockLine, TransactionKind},
+    money::StockMoney,
     Decimal, Error, Inventory,
 };
 use bilibi_database::{Change, Error as DbError, MutationTransaction};
@@ -331,8 +332,11 @@ async fn execute_receipt_posting(
         row,
     )
     .await?;
+    let money = StockMoney::load(tx.sql(), &inventory.currencies, scope, company_id)
+        .await
+        .map_err(Blocker::from)?;
     let (unit_cost, extended_cost, saved_unit_cost) =
-        lookup::resolve_cost(tx, row, port, resolution, &item_currency).await?;
+        lookup::resolve_cost(row, port, resolution, &item_currency, &money)?;
     let (identity, resolved_lot_code) = lookup::resolve_lot(
         tx,
         tenant,
@@ -372,6 +376,7 @@ async fn execute_receipt_posting(
         tx,
         &inventory.settings,
         &inventory.events,
+        &inventory.currencies,
         scope,
         company_id,
         TransactionKind::Receipt,

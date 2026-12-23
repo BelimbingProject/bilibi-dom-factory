@@ -7,7 +7,9 @@ use super::{
 use crate::{
     contributions, items,
     ledger_request::{IdentityKind, NewIdentity},
-    materials, settings, Decimal, Error, Inventory, Material,
+    materials,
+    money::StockMoney,
+    settings, Decimal, Error, Inventory, Material,
 };
 use bilibi_database::MutationTransaction;
 use bilibi_tenancy::Scope;
@@ -289,12 +291,12 @@ pub(super) async fn resolve_unit(
     }
 }
 
-pub(super) async fn resolve_cost(
-    tx: &MutationTransaction<'_>,
+pub(super) fn resolve_cost(
     row: &PurchaseReceipt,
     port: &PortFacts,
     resolution: &ResolvePurchaseReceipt,
     item_currency: &str,
+    money: &StockMoney,
 ) -> std::result::Result<(Option<Decimal>, Option<Decimal>, Option<Decimal>), Blocker> {
     if let Some(cost) = resolution.unit_cost {
         let cost = cost.normalize();
@@ -371,17 +373,12 @@ pub(super) async fn resolve_cost(
         }
     }
 
-    let ext_str: String = tx
-        .sql()
-        .query_one(
-            "SELECT round($1::text::numeric * $2::text::numeric, 12)::text",
-            &[&row.received_quantity, &po_unit_price.to_string()],
-        )
-        .await?
-        .get(0);
-    let ext = Decimal::from_str(ext_str.trim())
+    // The receipt line is worth what the bill line will be.
+    let ext = Decimal::from_str(row.received_quantity.trim())
+        .ok()
+        .and_then(|quantity| money.line(item_currency, quantity, po_unit_price))
         .map(|d| d.normalize())
-        .map_err(|_| Blocker::Exception {
+        .ok_or_else(|| Blocker::Exception {
             code: "cost_invalid",
             field: "unit_cost",
             message: "Computed receipt cost is too large for the ledger.".into(),

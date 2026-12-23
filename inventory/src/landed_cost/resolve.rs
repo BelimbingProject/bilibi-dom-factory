@@ -7,6 +7,7 @@ use super::{
     LandedCostEvent, LandedCostEventKind,
 };
 use crate::{
+    money::StockMoney,
     receiving::{self, PurchaseReceiptStatus},
     revaluation, settings, Decimal, Error, Inventory,
 };
@@ -452,7 +453,11 @@ async fn settle_allocation(
             }
         }
     };
-    let settled_dec = settled_dec.round_dp(12).normalize();
+    let money = StockMoney::load(tx.sql(), &inventory.currencies, scope, company_id)
+        .await
+        .map_err(Blocker::from)?;
+    let settled_dec = money.round(&target.item_currency, settled_dec).normalize();
+    let scale = money.scale(&target.item_currency);
     if settled_dec <= Decimal::ZERO {
         return mark_acknowledged(tx, tenant, row, Some(purchase_receipt_id))
             .await
@@ -511,7 +516,7 @@ async fn settle_allocation(
                  CASE
                    WHEN net_rcpt <= 0 OR on_hand_q <= 0 THEN 0::numeric(48,12)
                    WHEN on_hand_q >= net_rcpt THEN settled
-                   ELSE LEAST(settled, round(settled * on_hand_q / net_rcpt, 12)::numeric(48,12))
+                   ELSE LEAST(settled, round(settled * on_hand_q / net_rcpt, $5::int)::numeric(48,12))
                  END AS on_hand_amt
                FROM qty_split
              )
@@ -529,6 +534,7 @@ async fn settle_allocation(
                 &target.net_receipt_qty,
                 &pool_qty,
                 &target.receipt_native_qty,
+                &scale,
             ],
         )
         .await?;
@@ -599,6 +605,7 @@ async fn settle_allocation(
         None,
         need_reval,
         &format!("Open-period WACD revaluation from landed cost #{}", row.id),
+        money,
     )
     .await
 }

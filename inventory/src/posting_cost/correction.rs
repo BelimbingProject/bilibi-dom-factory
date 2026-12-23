@@ -1,11 +1,12 @@
 use super::{
     explicit_inflow_cost, BTreeMap, CostSource, Error, MutationTransaction, PlannedCost,
-    StockEntryPlan,
+    StockEntryPlan, StockMoney,
 };
 
 pub(super) async fn plan_correction_costs(
     tx: &mut MutationTransaction<'_>,
     stock_entries: &[StockEntryPlan<'_>],
+    money: &StockMoney,
     currencies: &BTreeMap<i64, String>,
     pools: &mut BTreeMap<i64, (String, String, String)>,
     planned: &mut Vec<PlannedCost>,
@@ -19,6 +20,7 @@ pub(super) async fn plan_correction_costs(
             entry.native_quantity,
             entry.unit_cost,
             entry.extended_cost,
+            money.scale(&currencies[&entry.material_id]),
         )
         .await?;
         let row = tx
