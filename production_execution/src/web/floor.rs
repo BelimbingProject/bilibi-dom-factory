@@ -418,27 +418,23 @@ impl Floor {
             }
             _ => {}
         }
-        let (cap, denied) = match kind {
-            "pick_reason" | "change_wastage" | "save_wastage" => (
-                caps::WASTAGE_RECORD,
-                "You do not have permission to record wastage.",
-            ),
-            "start_correction" | "save_wastage_correction" => (
-                caps::WASTAGE_CORRECT,
-                "You do not have permission to correct wastage.",
-            ),
-            "pick_measurement_type" | "change_measurement" | "save_measurement" => (
-                caps::MEASUREMENT_RECORD,
-                "You do not have permission to record measurements.",
-            ),
-            "start_measurement_correction" | "save_measurement_correction" => (
-                caps::MEASUREMENT_CORRECT,
-                "You do not have permission to correct measurements.",
-            ),
+        let (cap, action) = match kind {
+            "pick_reason" | "change_wastage" | "save_wastage" => {
+                (caps::WASTAGE_RECORD, "record wastage")
+            }
+            "start_correction" | "save_wastage_correction" => {
+                (caps::WASTAGE_CORRECT, "correct wastage")
+            }
+            "pick_measurement_type" | "change_measurement" | "save_measurement" => {
+                (caps::MEASUREMENT_RECORD, "record measurements")
+            }
+            "start_measurement_correction" | "save_measurement_correction" => {
+                (caps::MEASUREMENT_CORRECT, "correct measurements")
+            }
             _ => return Err(Error::Invalid),
         };
         if !s::can(db, scope, cap).await? {
-            self.error = Some(denied.into());
+            self.error = Some(bilibi_ui::forbidden(action));
             return self.load(db, scope).await;
         }
         self.error = None;

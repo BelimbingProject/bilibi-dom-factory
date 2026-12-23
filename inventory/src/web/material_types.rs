@@ -66,8 +66,7 @@ impl MaterialTypes {
             self.types = self.notice.take(listed)?.unwrap_or_default();
         } else {
             self.types.clear();
-            self.notice
-                .say("You do not have permission to view material types.");
+            self.notice.denied("view material types");
         }
         self.columns.load(&self.types, |kind| kind.id.to_string());
         Ok(())

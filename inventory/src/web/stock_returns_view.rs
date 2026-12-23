@@ -376,7 +376,7 @@ fn render_resolve_modal(form: &ResolveReturnForm, catalog: &Catalog) -> Result<H
             .label("Unit cost per native unit")
             .value(&form.unit_cost)
             .attr("inputmode", "decimal")
-            .hint("Leave blank to use the original delivery cost or current WACD.")
+            .hint("Leave blank to use the original delivery cost or current average cost.")
             .errors(form.errors.field_errors("unit_cost", "Unit cost")),
     )?);
 

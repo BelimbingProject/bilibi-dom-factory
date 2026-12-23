@@ -29,6 +29,20 @@ pub(super) fn refusal<T>(
                 DbError::Unauthorized,
             )),
         ) => Err(DbError::Unauthorized),
+        Err(
+            crate::Error::Access(DbError::Forbidden)
+            | crate::Error::Inventory(bilibi_factory_inventory::Error::Access(DbError::Forbidden))
+            | crate::Error::ProductDefinition(bilibi_factory_product_definition::Error::Access(
+                DbError::Forbidden,
+            )),
+        ) => Ok(Err(bilibi_ui::forbidden("do that"))),
+        Err(
+            crate::Error::Access(DbError::Conflict)
+            | crate::Error::Inventory(bilibi_factory_inventory::Error::Access(DbError::Conflict))
+            | crate::Error::ProductDefinition(bilibi_factory_product_definition::Error::Access(
+                DbError::Conflict,
+            )),
+        ) => Ok(Err(bilibi_ui::stale_record().into())),
         Err(error) => Ok(Err(error.to_string())),
     }
 }
@@ -53,7 +67,10 @@ pub(super) async fn submit_contract(
         Ok(value) => Ok(Ok(value)),
         Err(ContractError::Backend(DbError::Unauthorized)) => Err(DbError::Unauthorized),
         Err(ContractError::Backend(error @ DbError::StepUpRequired { .. })) => Err(error),
-        Err(ContractError::Forbidden) => Ok(Err("Access denied".into())),
+        Err(ContractError::Forbidden | ContractError::Backend(DbError::Forbidden)) => {
+            Ok(Err(bilibi_ui::forbidden("do that")))
+        }
+        Err(ContractError::Backend(DbError::Conflict)) => Ok(Err(bilibi_ui::stale_record().into())),
         Err(ContractError::InvalidInput(fields)) => {
             let message = fields
                 .into_values()

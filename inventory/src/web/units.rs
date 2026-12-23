@@ -51,7 +51,7 @@ impl Units {
             self.units = self.notice.take(listed)?.unwrap_or_default();
         } else {
             self.units.clear();
-            self.notice.say("You do not have permission to view units.");
+            self.notice.denied("view units");
         }
         self.columns.load(&self.units, |unit| unit.id.to_string());
         Ok(())
@@ -194,7 +194,7 @@ impl Units {
 
     pub(super) async fn render(&self, db: &bilibi_database::Db, ctx: &Ctx<'_>) -> Result<String> {
         let manage = ctx.can_manage(db).await?;
-        let mut actions = link("Item settings", "/factory/item-settings")?;
+        let mut actions = link("Material settings", "/factory/item-settings")?;
         if manage {
             actions.push(&primary("new-unit", "New unit", "new")?);
         }

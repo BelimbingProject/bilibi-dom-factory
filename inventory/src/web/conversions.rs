@@ -88,8 +88,7 @@ impl Conversions {
                 self.units = units;
             }
         } else {
-            self.notice
-                .say("You do not have permission to view conversions.");
+            self.notice.denied("view conversions");
         }
         self.material_columns
             .load(&self.materials, |material| material.item_id.to_string());
@@ -159,8 +158,7 @@ impl Conversions {
             "close_publish" => self.publish = None,
             "select" => {
                 if !ctx.can_view(db).await? {
-                    self.notice
-                        .say("You do not have permission to view conversions.");
+                    self.notice.denied("view conversions");
                     return Ok(());
                 }
                 let found = record_id(value).and_then(|id| {
@@ -312,7 +310,7 @@ impl Conversions {
             PageVariant::List,
             Header {
                 title: text("Conversions"),
-                subtitle: "Changes publish a new factor version for later transactions.",
+                subtitle: "The new factor applies from now on.",
                 ..Header::default()
             },
             "conversion-error",
@@ -497,9 +495,5 @@ fn conversion_modal_errors(error: bilibi_agent_api::Error) -> Result<ModalErrors
         }
         other => other,
     };
-    ModalErrors::from_contract_error(
-        normalized,
-        PUBLISH_FIELDS,
-        "You do not have permission to manage conversions.",
-    )
+    ModalErrors::from_contract_error(normalized, PUBLISH_FIELDS, "manage conversions")
 }

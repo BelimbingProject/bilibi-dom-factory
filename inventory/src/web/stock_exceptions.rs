@@ -290,7 +290,7 @@ impl ReceivingExceptions {
                         modal.errors = ModalErrors::from_contract_error(
                             error,
                             RECEIVING_LOCATION_FIELDS,
-                            "You do not have permission to configure the receiving location.",
+                            "configure the receiving location",
                         )?;
                         self.location_modal = Some(modal);
                         Ok(false)
@@ -321,7 +321,7 @@ impl ReceivingExceptions {
                         let errs = ModalErrors::from_contract_error(
                             error,
                             RESOLVE_FIELDS,
-                            "You do not have permission to retry receiving exceptions.",
+                            "retry receiving exceptions",
                         )?;
                         let first_field_msg = errs.fields.values().flatten().next().cloned();
                         if let Some(msg) = errs.banner.or(first_field_msg) {
@@ -455,7 +455,7 @@ impl ReceivingExceptions {
                         modal.errors = ModalErrors::from_contract_error(
                             error,
                             RESOLVE_FIELDS,
-                            "You do not have permission to resolve receiving exceptions.",
+                            "resolve receiving exceptions",
                         )?;
                         self.resolve_modal = Some(modal);
                         Ok(false)
@@ -511,7 +511,7 @@ impl ReceivingExceptions {
                         modal.errors = ModalErrors::from_contract_error(
                             error,
                             ACKNOWLEDGE_FIELDS,
-                            "You do not have permission to dismiss receiving exceptions.",
+                            "dismiss receiving exceptions",
                         )?;
                         self.acknowledge_modal = Some(modal);
                         Ok(false)

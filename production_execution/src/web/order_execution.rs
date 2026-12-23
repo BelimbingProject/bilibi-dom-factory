@@ -494,7 +494,7 @@ impl ExecutionDraft {
                         &mut self.errors,
                         &format!("{dom}-ident-code"),
                         format!(
-                            "Output {}: provide both identity kind (lot/unit) and code, or leave both blank.",
+                            "Output {}: fill in both the lot/unit type and code, or neither.",
                             idx + 1
                         ),
                     );
@@ -554,7 +554,7 @@ impl ExecutionDraft {
                         &mut self.summary,
                         &mut self.errors,
                         "exec-variance-evidence",
-                        "Enter variance evidence, or leave both variance fields blank.",
+                        "Enter variance evidence, or leave both blank.",
                     );
                 }
                 if basis.is_empty() {
@@ -562,7 +562,7 @@ impl ExecutionDraft {
                         &mut self.summary,
                         &mut self.errors,
                         "exec-variance-basis",
-                        "Enter a variance reason, or leave both variance fields blank.",
+                        "Enter a variance reason, or leave both blank.",
                     );
                 }
                 None
@@ -647,9 +647,9 @@ impl ExecutionDraft {
                 "Material hold overrides cannot be recorded while impersonating another user."
                     .to_owned()
             } else if lower.contains("denied") {
-                "You do not have permission to override a material hold.".to_owned()
+                bilibi_ui::forbidden("override a material hold")
             } else if !can_override {
-                "This input lot is on material hold and requires hold override permission to draw early."
+                "This input lot is on material hold. Ask your administrator if you need access to draw it early."
                     .to_owned()
             } else if message.contains("Invalid hold override") {
                 "Enter a valid hold override reason to draw held material early.".to_owned()

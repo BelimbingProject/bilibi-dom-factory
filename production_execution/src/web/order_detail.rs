@@ -428,7 +428,7 @@ impl OrderDetail {
             self.execution_draft.open = false;
             self.execution_draft.clear_errors();
             self.load(db, scope).await?;
-            self.error = Some("You do not have permission to manage production orders.".into());
+            self.error = Some(bilibi_ui::forbidden("manage production orders"));
             return Ok(());
         }
         self.error = None;

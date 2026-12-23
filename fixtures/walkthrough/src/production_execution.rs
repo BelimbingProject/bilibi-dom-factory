@@ -644,7 +644,7 @@ async fn main() -> Result<(), Error> {
             },
         )
         .await,
-        "Request id conflict",
+        "This was already sent with different details. Reload and try again.",
     )?;
     let race = blend("run-race", aged_2);
     let (a, b) = {
@@ -1776,7 +1776,7 @@ async fn main() -> Result<(), Error> {
                 },
             )
             .await,
-        "Request id conflict",
+        "This was already sent with different details. Reload and try again.",
     )?;
     refusal(
         "import does not grant a hold override",
@@ -2273,7 +2273,7 @@ async fn main() -> Result<(), Error> {
                 evidence: "changed correction".into(),
                 ..addition.clone()
             },
-            "Request id conflict",
+            "This was already sent with different details. Reload and try again.",
         ),
         (
             "an output citing another material's identity",

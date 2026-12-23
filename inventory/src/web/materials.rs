@@ -134,8 +134,7 @@ impl Materials {
         };
         if listed.is_empty() {
             if !ctx.can_view(db).await? {
-                self.notice
-                    .say("You do not have permission to view materials.");
+                self.notice.denied("view materials");
             }
         } else {
             let inventory = ctx.inventory();

@@ -200,7 +200,7 @@ pub(super) fn entry_kind_badge(kind: CostEntryKind) -> Html {
     match kind {
         CostEntryKind::Posting => status_badge(BadgeKind::Neutral, "Posting"),
         CostEntryKind::CostBasis => status_badge(BadgeKind::Success, "Cost basis"),
-        CostEntryKind::Revaluation => status_badge(BadgeKind::Warning, "WACD revaluation"),
+        CostEntryKind::Revaluation => status_badge(BadgeKind::Warning, "Average cost revaluation"),
         CostEntryKind::PeriodAdjustment => status_badge(BadgeKind::Warning, "Period adjustment"),
         CostEntryKind::LandedCost => status_badge(BadgeKind::Success, "Landed cost"),
     }
@@ -210,7 +210,7 @@ pub(super) fn cost_source_label(source: CostSource) -> &'static str {
     match source {
         CostSource::Explicit => "Explicit cost",
         CostSource::DerivedTransform => "Derived transform",
-        CostSource::WacdIssue => "WACD issue",
+        CostSource::WacdIssue => "Average cost issue",
         CostSource::Transfer => "Transfer",
         CostSource::PeriodRecalculation => "Period recalculation",
         CostSource::LandedCost => "Landed cost",
@@ -239,7 +239,7 @@ impl ModalErrors {
     pub(super) fn from_contract_error(
         error: bilibi_agent_api::Error,
         known_fields: &[(&str, &str, &str)],
-        forbidden: &str,
+        action: &str,
     ) -> Result<Self> {
         use bilibi_agent_api::Error as E;
         Ok(match error {
@@ -247,13 +247,11 @@ impl ModalErrors {
                 return Err(err);
             }
             E::Forbidden | E::Backend(Error::Forbidden) => Self {
-                banner: Some(forbidden.to_owned()),
+                banner: Some(bilibi_ui::forbidden(action)),
                 fields: BTreeMap::new(),
             },
             E::Backend(Error::Conflict) | E::PlanRejected(_) => Self {
-                banner: Some(
-                    "Records changed since you opened this dialog. Reload and try again.".into(),
-                ),
+                banner: Some(bilibi_ui::stale_record().into()),
                 fields: BTreeMap::new(),
             },
             E::NotFound | E::Backend(Error::NotFound) => Self {

@@ -642,7 +642,7 @@ async fn main() -> Result<(), Error> {
         &manager,
         COMPLETE,
         conflict,
-        "Request id conflict",
+        "This was already sent with different details. Reload and try again.",
     )
     .await?;
     grants
@@ -781,8 +781,10 @@ async fn main() -> Result<(), Error> {
         )
         .await?;
 
-    // Real individually feasible completions that overdraw together must
-    // roll back all their entries, executions, identities, overrides and audit.
+    // Real individually feasible completions that overdraw together:
+    // 1. Multi-step simulated preview catches cumulative overdraw with zero writes.
+    // 2. When stock drops between a valid review and commit, the second operation
+    //    failure rolls back every business and audit row and leaves the plan usable.
     let mut both = Vec::new();
     for suffix in ["a", "b"] {
         let mut input = base.clone();
@@ -793,7 +795,66 @@ async fn main() -> Result<(), Error> {
         input["hold_override"] = json!({"reason":"authorized draw"});
         both.push(op(COMPLETE, input));
     }
+    let before_preview = counts(db).await?;
+    let overdrawn = plans.preview(db, &manager.browser, &both).await?;
+    verify(
+        "simulated preview catches cumulative overdraw without writing rows",
+        overdrawn["valid"] == false
+            && overdrawn["results"][0]["valid"] == true
+            && overdrawn["results"][1]["valid"] == false
+            && overdrawn["results"][1]
+                .to_string()
+                .contains("Insufficient stock")
+            && before_preview == counts(db).await?,
+    )?;
+    // Replenish so the two-step preview passes, then draw stock back down before commit.
+    inventory
+        .record_correction(
+            db,
+            &manager.scope,
+            1,
+            &PostingRequest {
+                request_id: "h6-replenish-for-preview".into(),
+                evidence: "source quantity correction".into(),
+                effective_at: Some(SystemTime::now() - Duration::from_secs(120)),
+                reason: Some("additional quantity for multi-step preview".into()),
+                corrects_transaction_id: Some(receipt.id),
+                lines: vec![StockLine {
+                    item_id: items[0],
+                    location_id: Some(location),
+                    quantity: "30".parse()?,
+                    extended_cost: Some("0".parse()?),
+                    identity_id: Some(identity),
+                    ..Default::default()
+                }],
+                ..Default::default()
+            },
+        )
+        .await?;
     let review = preview(db, &plans, &manager, &both).await?;
+    inventory
+        .record_correction(
+            db,
+            &manager.scope,
+            1,
+            &PostingRequest {
+                request_id: "h6-draw-before-commit".into(),
+                evidence: "source quantity correction".into(),
+                effective_at: Some(SystemTime::now() - Duration::from_secs(120)),
+                reason: Some("reduce stock before commit to trigger second-op failure".into()),
+                corrects_transaction_id: Some(receipt.id),
+                lines: vec![StockLine {
+                    item_id: items[0],
+                    location_id: Some(location),
+                    quantity: "-30".parse()?,
+                    extended_cost: Some("0".parse()?),
+                    identity_id: Some(identity),
+                    ..Default::default()
+                }],
+                ..Default::default()
+            },
+        )
+        .await?;
     let before = counts(db).await?;
     verify(
         "second operation failure rolls back every business and audit row",

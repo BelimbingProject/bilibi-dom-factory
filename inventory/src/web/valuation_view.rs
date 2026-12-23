@@ -252,7 +252,7 @@ impl Valuation {
                     quantity_with_unit(&s.on_hand_quantity, &s.native_unit.code),
                 ),
                 StatItem::number(
-                    "WACD unit cost",
+                    "Average unit cost",
                     format_unit_cost(&s.unit_cost, &s.currency_code, &s.native_unit.code),
                 ),
                 StatItem::number(
@@ -357,7 +357,7 @@ impl Valuation {
             ("Operational postings", "posting"),
             ("Cost-basis settlements", "cost_basis"),
             ("Landed costs", "landed_cost"),
-            ("WACD revaluations", "revaluation"),
+            ("Average cost revaluations", "revaluation"),
             ("Period adjustments", "period_adjustment"),
         ]);
 

@@ -1037,6 +1037,7 @@ async fn main() -> Result<(), Error> {
         .get::<PageService<Scope, bilibi_database::Error>>("base/settings_editor.pages")?;
     let mut query = HashMap::new();
     query.insert("company".into(), "tenant".into());
+    query.insert("area".into(), "Factory".into());
     let settings_html = open_page(db, &settings, &operator, "global", &query).await?;
     check(
         "finished-goods issue location setting is open",

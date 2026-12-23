@@ -393,7 +393,7 @@ fn render_resolve_modal(form: &ResolveForm, catalog: &Catalog) -> Result<Html> {
             .label("Unit cost per native unit")
             .value(&form.unit_cost)
             .attr("inputmode", "decimal")
-            .hint("Required when the purchase order currency differs from the item currency.")
+            .hint("Required when the purchase order currency differs from the material currency.")
             .errors(form.errors.field_errors("unit_cost", "Unit cost")),
     )?);
 

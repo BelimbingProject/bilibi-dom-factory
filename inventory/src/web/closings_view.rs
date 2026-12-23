@@ -409,7 +409,7 @@ impl Closings {
         if self.runs.is_empty() {
             flex.empty = Some(TableEmpty::State(EmptyState::missing(
                 "No closing runs recorded",
-                "Review a completed month above and close the period to record a saved valuation snapshot.",
+                "Close a finished month to save its stock value.",
             )));
         }
 
@@ -583,7 +583,7 @@ impl Closings {
         if closing.adjustments.is_empty() {
             adj_table.empty = Some(TableEmpty::State(EmptyState::missing(
                 "No period adjustments posted",
-                "Booked stock values already matched recalculated WACD values for every entry in this run.",
+                "Booked stock values already matched recalculated average cost values for every entry in this run.",
             )));
         }
         out.push(&render(Card {
@@ -647,7 +647,7 @@ impl Closings {
         };
         let totals_summary = format_currency_totals(&draft.totals);
         let description = format!(
-            "{label} · Run #{} ({} timezone) · {} material(s), {} planned adjustment(s), closing value {totals_summary}. Recording a closing verifies the reviewed preview digest, posts append-only period adjustments, and locks operational postings in this month.",
+            "{label} · Run #{} ({} timezone) · {} material(s), {} planned adjustment(s), closing value {totals_summary}. Recording locks this month.",
             draft.next_run_number,
             draft.timezone,
             draft.line_count,

@@ -43,6 +43,14 @@ pub(super) fn refusal<T>(
             Error::Access(DbError::Unauthorized)
             | Error::Inventory(bilibi_factory_inventory::Error::Access(DbError::Unauthorized)),
         ) => Err(DbError::Unauthorized),
+        Err(
+            Error::Access(DbError::Forbidden)
+            | Error::Inventory(bilibi_factory_inventory::Error::Access(DbError::Forbidden)),
+        ) => Ok(Err(bilibi_ui::forbidden("do that"))),
+        Err(
+            Error::Access(DbError::Conflict)
+            | Error::Inventory(bilibi_factory_inventory::Error::Access(DbError::Conflict)),
+        ) => Ok(Err(bilibi_ui::stale_record().into())),
         Err(error) => Ok(Err(error.to_string())),
     }
 }
@@ -67,7 +75,10 @@ pub(super) async fn submit_contract(
         Ok(value) => Ok(Ok(value)),
         Err(ContractError::Backend(DbError::Unauthorized)) => Err(DbError::Unauthorized),
         Err(ContractError::Backend(error @ DbError::StepUpRequired { .. })) => Err(error),
-        Err(ContractError::Forbidden) => Ok(Err("Access denied".into())),
+        Err(ContractError::Forbidden | ContractError::Backend(DbError::Forbidden)) => {
+            Ok(Err(bilibi_ui::forbidden("do that")))
+        }
+        Err(ContractError::Backend(DbError::Conflict)) => Ok(Err(bilibi_ui::stale_record().into())),
         Err(ContractError::InvalidInput(fields)) => {
             let message = fields
                 .into_values()

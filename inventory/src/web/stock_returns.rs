@@ -284,7 +284,7 @@ impl ReturnExceptions {
                         modal.errors = ModalErrors::from_contract_error(
                             error,
                             RETURN_LOCATION_FIELDS,
-                            "You do not have permission to configure the Sales return location.",
+                            "configure the sales return location",
                         )?;
                         self.location_modal = Some(modal);
                         Ok(false)
@@ -315,7 +315,7 @@ impl ReturnExceptions {
                         let errs = ModalErrors::from_contract_error(
                             error,
                             RESOLVE_FIELDS,
-                            "You do not have permission to retry sales return exceptions.",
+                            "retry sales return exceptions",
                         )?;
                         let first_field_msg = errs.fields.values().flatten().next().cloned();
                         if let Some(msg) = errs.banner.or(first_field_msg) {
@@ -441,7 +441,7 @@ impl ReturnExceptions {
                         modal.errors = ModalErrors::from_contract_error(
                             error,
                             RESOLVE_FIELDS,
-                            "You do not have permission to resolve sales return exceptions.",
+                            "resolve sales return exceptions",
                         )?;
                         self.resolve_modal = Some(modal);
                         Ok(false)
@@ -498,7 +498,7 @@ impl ReturnExceptions {
                         modal.errors = ModalErrors::from_contract_error(
                             error,
                             ACKNOWLEDGE_FIELDS,
-                            "You do not have permission to dismiss sales return exceptions.",
+                            "dismiss sales return exceptions",
                         )?;
                         self.acknowledge_modal = Some(modal);
                         Ok(false)

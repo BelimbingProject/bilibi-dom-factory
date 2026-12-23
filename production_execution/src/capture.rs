@@ -110,7 +110,7 @@ pub(crate) fn request(v: &Value) -> Result<&str> {
     v["request_id"]
         .as_str()
         .filter(|s| !s.trim().is_empty() && s.len() <= 240)
-        .ok_or(Error::Capture("Invalid request id"))
+        .ok_or(Error::Capture("Reload the page and try again."))
 }
 pub(crate) async fn fingerprint(
     c: &(impl GenericClient + Sync),

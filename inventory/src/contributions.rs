@@ -157,12 +157,12 @@ pub(crate) fn currency_valid(value: &Value) -> bool {
 inventory::submit! { Contribution::new(DEFINITIONS, ITEM_STATUSES_KEY, provenance!(), &Setting::Definition(Definition {
     value_type: ValueType::Array, scopes: TENANT_OR_COMPANY, default: || Value::Null, nullable: true, encrypted: false, minimum: None, maximum: None,
     validator: Some(Validator { accepts: statuses_valid, message: "Give distinct, non-blank statuses, or none" }),
-    editor: Some(Editor { group: "Factory", label: "Item statuses", help: "Allowed item statuses in order, defaulting to the first (leave empty to allow any status).", capability: Some(CONFIGURATION_MANAGE), reveal_duration_ms: 5_000 }),
+    editor: Some(Editor { group: "Factory", label: "Material statuses", help: "Allowed material statuses in order, defaulting to the first (leave empty to allow any status).", capability: Some(CONFIGURATION_MANAGE), reveal_duration_ms: 5_000 }),
 })) }
 inventory::submit! { Contribution::new(DEFINITIONS, DEFAULT_CURRENCY_KEY, provenance!(), &Setting::Definition(Definition {
     value_type: ValueType::String, scopes: TENANT_OR_COMPANY, default: || json!(null), nullable: true, encrypted: false, minimum: None, maximum: None,
     validator: Some(Validator { accepts: currency_valid, message: "Give a three-letter currency code, or none" }),
-    editor: Some(Editor { group: "Factory", label: "Default item currency", help: "Default three-letter currency code for new items when none is given.", capability: Some(CONFIGURATION_MANAGE), reveal_duration_ms: 5_000 }),
+    editor: Some(Editor { group: "Factory", label: "Default material currency", help: "Default three-letter currency code for new materials when none is given.", capability: Some(CONFIGURATION_MANAGE), reveal_duration_ms: 5_000 }),
 })) }
 inventory::submit! { Contribution::new(DEFINITIONS, DELIVERY_LOCATION_KEY, provenance!(), &Setting::Definition(Definition {
     value_type: ValueType::String, scopes: TENANT_OR_COMPANY, default: || json!(null), nullable: true, encrypted: false, minimum: None, maximum: None,

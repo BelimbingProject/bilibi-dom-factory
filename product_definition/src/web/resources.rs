@@ -10,7 +10,6 @@ use bilibi_ui::{
 };
 use serde_json::{json, Map, Value};
 
-const DENIED: &str = "You do not have permission to manage resources.";
 const FORM: &str = "resource";
 
 #[derive(Clone, Copy, PartialEq)]
@@ -126,7 +125,7 @@ impl Resources {
         }
         if !s::can(db, scope, MANAGE).await? {
             self.pending_retire = None;
-            self.notice.fail(DENIED);
+            self.notice.fail(bilibi_ui::forbidden("manage resources"));
             return self.load(db, scope).await;
         }
         let company = s::company(scope);

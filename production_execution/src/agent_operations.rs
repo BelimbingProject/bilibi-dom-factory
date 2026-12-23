@@ -41,7 +41,19 @@ pub(crate) fn refuse(error: Error) -> Refusal {
         | Error::ProductDefinition(bilibi_factory_product_definition::Error::Access(error)) => {
             Refusal::Backend(error)
         }
-        Error::RequestIdConflict => bilibi_agent_api::invalid("request_id", error.to_string()),
+        Error::RequestIdConflict
+        | Error::Inventory(bilibi_factory_inventory::Error::RequestIdConflict) => {
+            bilibi_agent_api::invalid("request_id", error.to_string())
+        }
+        Error::VarianceRequired(detail)
+        | Error::Inventory(bilibi_factory_inventory::Error::VarianceRequired(detail)) => {
+            bilibi_agent_api::invalid(
+                "variance",
+                format!(
+                    "Variance required: {detail} Give variance.shared or variance.units (unit_id, evidence, reconciliation_basis) for each differing native unit."
+                ),
+            )
+        }
         Error::ImportNotAuthorized | Error::HoldOverrideDenied => Refusal::Forbidden,
         _ => bilibi_agent_api::invalid("request", error.to_string()),
     }

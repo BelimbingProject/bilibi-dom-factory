@@ -180,14 +180,11 @@ impl Floor {
                 || s::can(db, scope, caps::LABOUR_MANAGE).await?
         };
         if !allowed {
-            self.error = Some(
-                if manage {
-                    "You do not have permission to manage labour."
-                } else {
-                    "You do not have permission to record labour."
-                }
-                .into(),
-            );
+            self.error = Some(bilibi_ui::forbidden(if manage {
+                "manage labour"
+            } else {
+                "record labour"
+            }));
             self.load(db, scope).await?;
             return Ok(true);
         }
@@ -457,7 +454,7 @@ impl Floor {
                 "Role",
                 "pick_role",
                 s::get(&l.clock, "role_id"),
-                "No active labour roles. An administrator defines them under Labour roles.",
+                "No active labour roles. Ask your administrator to add them under Labour roles.",
             )?;
             let form = s::render(s::FormView {
                 id: "labour-form",
@@ -479,10 +476,7 @@ impl Floor {
             };
             body.push(&self.card("floor-clock", &title, form)?);
         } else {
-            body.push(&s::render(EmptyState::missing(
-                "Clock in unavailable",
-                "You do not have permission to record labour.",
-            ))?);
+            body.push(&s::render(EmptyState::forbidden("record labour"))?);
         }
         let mut items = vec![StatItem::number(
             "Order total",

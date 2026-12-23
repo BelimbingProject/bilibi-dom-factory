@@ -224,7 +224,7 @@ impl OrdersList {
         parts.push(s::render(Fold {
             id: "create-order-work-plan",
             title: "Work plan (optional)",
-            summary: "Target quantity, unit, and due date frozen on the order traveller",
+            summary: "Quantity, unit and due date are fixed on the order sheet",
             open: plan_open,
             body: plan_body,
         })?);
