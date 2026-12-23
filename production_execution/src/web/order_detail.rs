@@ -588,9 +588,9 @@ impl OrderDetail {
             self.error = Some("Company not found".into());
             return Ok(());
         };
-        let Some(input) =
-            self.execution_draft
-                .build_input(company, self.order_id, scope.user(), &self.display)
+        let Some(input) = self
+            .execution_draft
+            .build_input(company, self.order_id, &self.display)
         else {
             return Ok(());
         };

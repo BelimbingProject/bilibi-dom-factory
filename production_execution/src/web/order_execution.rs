@@ -296,7 +296,6 @@ impl ExecutionDraft {
         &mut self,
         company_id: i64,
         order_id: i64,
-        user_id: i64,
         display: &DisplayContext,
     ) -> Option<Value> {
         self.clear_errors();
@@ -575,12 +574,9 @@ impl ExecutionDraft {
         let mut payload = json!({
             "company_id": company_id,
             "order_id": order_id,
-            "source": "live",
             "request_id": self.request_id,
             "operation_code": self.operation_code.trim(),
             "resource_id": resource_id.unwrap(),
-            "operator_type": "user",
-            "operator_id": user_id,
             "started_at": started.unwrap().to_string(),
             "completed_at": completed.unwrap().to_string(),
             "evidence": self.evidence.trim(),

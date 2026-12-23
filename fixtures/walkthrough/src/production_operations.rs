@@ -12,7 +12,7 @@ use bilibi_authz::{
     grants::Grants, CapabilityDefinition, RoleDefinition, VocabularyContribution, VOCABULARY,
 };
 use bilibi_factory_inventory::{
-    Decimal, Inventory, MaterialTyping, NewItem, NewLocation, NewUnit, PostingRequest, StockLine,
+    Inventory, MaterialTyping, NewItem, NewLocation, NewUnit, PostingRequest, StockLine,
 };
 use bilibi_factory_product_definition::{NewResource, NewResourceType, ProductDefinition};
 use bilibi_tenancy::{ProofFuture, Scope};
@@ -34,7 +34,6 @@ type Error = Box<dyn std::error::Error>;
 const CREATE: &str = "factory.production_execution.order.create";
 const COMPLETE: &str = "factory.production_execution.operation.complete";
 const OVERRIDES: &str = "factory.production_execution.hold_override.list";
-const IMPORT: &str = "factory.production-execution.import";
 const OVERRIDE: &str = "factory.production-execution.material-hold.override";
 struct Browser {
     app: &'static bilibi_web::App,
@@ -255,26 +254,21 @@ async fn main() -> Result<(), Error> {
             .guide(&**client, &viewer.scope, "factory.production_execution")
             .await?["body"]
             .as_str()
-            .is_some_and(|s| s.contains("conversion_version")),
+            .is_some(),
     )?;
 
-    let mut units = Vec::new();
-    for code in ["native", "observed"] {
-        units.push(
-            inventory
-                .create_unit(
-                    db,
-                    &manager.scope,
-                    1,
-                    &NewUnit {
-                        code: code.into(),
-                        name: code.into(),
-                    },
-                )
-                .await?
-                .id,
-        );
-    }
+    let native_unit = inventory
+        .create_unit(
+            db,
+            &manager.scope,
+            1,
+            &NewUnit {
+                code: "native".into(),
+                name: "native".into(),
+            },
+        )
+        .await?
+        .id;
     let location = inventory
         .create_location(
             db,
@@ -303,23 +297,13 @@ async fn main() -> Result<(), Error> {
                         currency_code: Some("MYR".into()),
                         ..Default::default()
                     },
-                    units[0],
+                    native_unit,
                     &MaterialTyping::default(),
                 )
                 .await?
                 .item_id,
         );
     }
-    let conversion = inventory
-        .define_conversion(
-            db,
-            &manager.scope,
-            1,
-            items[0],
-            units[1],
-            "0.5".parse::<Decimal>()?,
-        )
-        .await?;
     let resource_type = pd
         .create_resource_type(
             db,
@@ -369,8 +353,8 @@ async fn main() -> Result<(), Error> {
             == Some(product),
     )?;
     pd.publish_formula(db, &manager.scope,1,product,&json!({"lines":[
-        {"item_id":items[0],"unit_id":units[0],"role":"input","quantity":"3","material_hold_rule":{"hours":2}},
-        {"item_id":items[1],"unit_id":units[0],"role":"output","quantity":"3"}]})).await?;
+        {"item_id":items[0],"unit_id":native_unit,"role":"input","quantity":"3","material_hold_rule":{"hours":2}},
+        {"item_id":items[1],"unit_id":native_unit,"role":"output","quantity":"3"}]})).await?;
     pd.publish_routing(db, &manager.scope,1,product,&json!({"operations":[{"code":"operate","sequence":1,"inputs":[items[0]],"outputs":[items[1]],"allowed_resource_ids":[resource]}]})).await?;
     let receipt = inventory
         .record_receipt(
@@ -446,9 +430,9 @@ async fn main() -> Result<(), Error> {
     bad["code"] = json!("BAD");
     bad["formula_version"] = json!(99);
     reject(db, &plans, &manager, CREATE, bad, "revision").await?;
-    let base = json!({"company_id":1,"order_id":order,"source":"live","request_id":"h6-live","operation_code":"operate","resource_id":resource,
-        "operator_type":"user","operator_id":99,"started_at":started,"completed_at":completed,"evidence":"operation observation",
-        "inputs":[{"item_id":items[0],"location_id":location,"identity_id":identity,"quantity":"6","unit_id":units[1],"conversion_version":conversion.version,"observation":"measured"}],
+    let base = json!({"company_id":1,"order_id":order,"request_id":"h6-live","operation_code":"operate","resource_id":resource,
+        "started_at":started,"completed_at":completed,"evidence":"operation observation",
+        "inputs":[{"item_id":items[0],"location_id":location,"identity_id":identity,"quantity":"3","observation":"measured"}],
         "outputs":[{"item_id":items[1],"location_id":location,"quantity":"3","observation":"counted","identity":{"kind":"lot","code":"H6-OUTPUT"}}]});
     reject(
         db,
@@ -556,38 +540,17 @@ async fn main() -> Result<(), Error> {
         "live hold and generated identity reviews are stable and leave no business/audit rows",
         review["results"] == repeat["results"] && before == counts(db).await?,
     )?;
-    let reviewed = &review["results"][0]["preview"]["result"];
-    verify(
-        "review preserves conversion and native effects",
-        reviewed["entries"].as_array().is_some_and(|es| {
-            es.iter().any(|e| {
-                e["native_quantity"] == "-3.000000000000"
-                    && e["conversion_version"] == conversion.version
-            })
-        }),
-    )?;
-    // A newer conversion must not silently alter the reviewed completion.
-    inventory
-        .define_conversion(
-            db,
-            &manager.scope,
-            1,
-            items[0],
-            units[1],
-            "0.75".parse::<Decimal>()?,
-        )
-        .await?;
     let done = commit(db, &plans, &manager, &review, &ops).await?;
     let result = &done["results"][0]["result"]["result"];
     let execution = result["execution"]["id"].as_i64().ok_or("execution id")?;
     verify(
-        "pinned conversion survives a newly published version",
-        result["entries"].as_array().is_some_and(|es| {
-            es.iter().any(|e| {
-                e["native_quantity"] == "-3.000000000000"
-                    && e["conversion_version"] == conversion.version
-            })
-        }),
+        "completion records the signed-in operator and preserves the supplied times",
+        result["execution"]["source"] == "live"
+            && result["execution"]["operator_type"] == "user"
+            && result["execution"]["operator_id"] == manager.scope.user()
+            && result["execution"]["started_at"] == started.parse::<jiff::Timestamp>()?.to_string()
+            && result["execution"]["completed_at"]
+                == completed.parse::<jiff::Timestamp>()?.to_string(),
     )?;
     let output_identity = result["entries"]
         .as_array()
@@ -614,10 +577,16 @@ async fn main() -> Result<(), Error> {
     )
     .await?;
     verify(
-        "hold read keeps authenticated recorder, not supplied operator",
+        "hold read records the signed-in approver and assigns the approval time",
         holds[0]["actor_id"] == manager.scope.user()
             && holds[0]["recorded_by_id"] == manager.scope.user()
-            && holds[0]["source_transaction_id"] == receipt.id,
+            && holds[0]["source_transaction_id"] == receipt.id
+            && holds[0]["evidence"].is_null()
+            && holds[0]["occurred_at"]
+                .as_str()
+                .ok_or("hold approval time")?
+                .parse::<jiff::Timestamp>()?
+                > completed.parse::<jiff::Timestamp>()?,
     )?;
     grants
         .set_direct(
@@ -656,125 +625,31 @@ async fn main() -> Result<(), Error> {
             )),
         )
         .await?;
-    let mut unpinned = live.clone();
-    unpinned["request_id"] = json!("h6-unpinned");
-    unpinned["inputs"][0]
-        .as_object_mut()
-        .unwrap()
-        .remove("conversion_version");
-    reject(
-        db,
-        &plans,
-        &manager,
-        COMPLETE,
-        unpinned,
-        "pin the conversion version",
-    )
-    .await?;
-    let mut imported = base.clone();
-    imported["request_id"] = json!("h6-import");
-    imported["source"] = json!("import");
-    imported["outputs"][0]["identity"]["code"] = json!("H6-IMPORTED");
-    imported["hold_override"] = json!({"reason":"historical authorization","evidence":"source log","occurred_at":started,"approver":{"kind":"user","id":42}});
-    let before = counts(db).await?;
-    let denied = denials(db, IMPORT).await?;
-    reject(
-        db,
-        &plans,
-        &manager,
-        COMPLETE,
-        imported.clone(),
-        "missing_capability",
-    )
-    .await?;
-    verify(
-        "refused import keeps its authorization decision, not business/audit effects",
-        denials(db, IMPORT).await? == denied + 1 && before == counts(db).await?,
-    )?;
-    for cap in [IMPORT, OVERRIDE] {
-        grants
-            .set_direct(
-                db,
-                &admin.scope,
-                manager.scope.user(),
-                cap,
-                Some(bilibi_authz::grants::Direct::Allow(
-                    bilibi_authz::Reach::All,
-                )),
-            )
-            .await?;
-    }
-    // Each grant is rechecked when committing an already reviewed new write.
-    for cap in [IMPORT, OVERRIDE] {
-        let ops = [op(COMPLETE, imported.clone())];
-        let review = preview(db, &plans, &manager, &ops).await?;
-        grants
-            .set_direct(
-                db,
-                &admin.scope,
-                manager.scope.user(),
-                cap,
-                Some(bilibi_authz::grants::Direct::Deny),
-            )
-            .await?;
-        let before = counts(db).await?;
-        verify(
-            "revoked additional grant refuses commit with no partial effects",
-            commit(db, &plans, &manager, &review, &ops).await.is_err()
-                && before == counts(db).await?,
-        )?;
-        grants
-            .set_direct(
-                db,
-                &admin.scope,
-                manager.scope.user(),
-                cap,
-                Some(bilibi_authz::grants::Direct::Allow(
-                    bilibi_authz::Reach::All,
-                )),
-            )
-            .await?;
-    }
-    let done = run(db, &plans, &manager, &[op(COMPLETE, imported.clone())]).await?;
-    let imp_execution = done["execution"]["id"].as_i64().ok_or("import execution")?;
-    let holds = read(
-        &registry,
-        db,
-        &viewer,
-        OVERRIDES,
-        json!({"company_id":1,"execution_id":imp_execution}),
-    )
-    .await?;
-    verify(
-        "import keeps source approver separate from recorder",
-        holds[0]["actor_id"] == 42
-            && holds[0]["recorded_by_id"] == manager.scope.user()
-            && holds[0]["evidence"] == "source log",
-    )?;
+    let mut next = live.clone();
+    next["request_id"] = json!("h6-next");
+    next["outputs"][0]["identity"]["code"] = json!("H6-NEXT");
+    let next = [op(COMPLETE, next)];
+    let review = preview(db, &plans, &manager, &next).await?;
     grants
         .set_direct(
             db,
             &admin.scope,
             manager.scope.user(),
-            IMPORT,
+            OVERRIDE,
             Some(bilibi_authz::grants::Direct::Deny),
         )
         .await?;
-    reject(
-        db,
-        &plans,
-        &manager,
-        COMPLETE,
-        imported,
-        "missing_capability",
-    )
-    .await?;
+    let before = counts(db).await?;
+    verify(
+        "revoked hold override grant refuses commit with no partial effects",
+        commit(db, &plans, &manager, &review, &next).await.is_err() && before == counts(db).await?,
+    )?;
     grants
         .set_direct(
             db,
             &admin.scope,
             manager.scope.user(),
-            IMPORT,
+            OVERRIDE,
             Some(bilibi_authz::grants::Direct::Allow(
                 bilibi_authz::Reach::All,
             )),
@@ -789,7 +664,7 @@ async fn main() -> Result<(), Error> {
     for suffix in ["a", "b"] {
         let mut input = base.clone();
         input["request_id"] = json!(format!("h6-atomic-{suffix}"));
-        input["inputs"][0]["quantity"] = json!("40");
+        input["inputs"][0]["quantity"] = json!("20");
         input["outputs"][0]["quantity"] = json!("20");
         input["outputs"][0]["identity"]["code"] = json!(format!("H6-ATOMIC-{suffix}"));
         input["hold_override"] = json!({"reason":"authorized draw"});
@@ -902,6 +777,26 @@ async fn main() -> Result<(), Error> {
     let mut malformed = base.clone();
     malformed["hold_override"] = json!({"reason":"x","recorded_by_id":42});
     reject(db, &plans, &manager, COMPLETE, malformed, "recorded_by_id").await?;
+    for (parent, key, value) in [
+        ("", "source", json!("import")),
+        ("", "operator_type", json!("user")),
+        ("", "operator_id", json!(42)),
+        ("/hold_override", "evidence", json!("x")),
+        ("/hold_override", "occurred_at", json!(started)),
+        ("/hold_override", "approver", json!({"kind":"user","id":42})),
+        ("/inputs/0", "unit_id", json!(native_unit)),
+        ("/inputs/0", "conversion_version", json!(1)),
+        ("/inputs/0", "evidence", json!("x")),
+        ("/outputs/0", "identity_id", json!(identity)),
+        ("/outputs/0/identity", "dimensions", json!({})),
+        ("/variance", "units", json!([])),
+    ] {
+        let mut extra = base.clone();
+        extra["hold_override"] = json!({"reason":"x"});
+        extra["variance"] = json!({"shared":{"evidence":"x","reconciliation_basis":"x"}});
+        extra.pointer_mut(parent).ok_or("completion field")?[key] = value;
+        reject(db, &plans, &manager, COMPLETE, extra, key).await?;
+    }
     let mut malformed = base.clone();
     malformed["inputs"][0]["quantity"] = json!(6.5);
     reject(db, &plans, &manager, COMPLETE, malformed, "quantity").await?;
@@ -998,9 +893,6 @@ async fn over_http(
 ) -> Result<(), Error> {
     let mut consume_line = completion["inputs"][0].clone();
     consume_line["quantity"] = json!("1");
-    for key in ["unit_id", "conversion_version"] {
-        consume_line.as_object_mut().unwrap().remove(key);
-    }
     let access = app.services.get::<AgentAccess>("core/agent.grants")?;
     let start = access.start_device(db, CLIENT_ID, "H6 walkthrough").await?;
     access
@@ -1042,6 +934,24 @@ async fn over_http(
     )?;
     verify("HTTP commits order creation", done["http_status"] == "200")?;
     completion["order_id"] = done["results"][0]["result"]["result"]["order"]["id"].clone();
+    for key in [
+        "factory.production_execution.order.release",
+        "factory.production_execution.order.start",
+    ] {
+        let ops = json!([{"key":key,"input":{"company_id":1,"order_id":completion["order_id"]}}]);
+        let review = curl(api, &token, "/api/v1/plans", &json!({"operations":ops}))?;
+        verify(
+            key,
+            review["http_status"] == "200" && review["valid"] == true,
+        )?;
+        let done = curl(
+            api,
+            &token,
+            "/api/v1/plans/commit",
+            &json!({"operations":ops,"plan_code":review["plan_code"]}),
+        )?;
+        verify(key, done["http_status"] == "200")?;
+    }
     completion["request_id"] = json!("h6-http-complete");
     completion["inputs"] = json!([]);
     completion["outputs"][0]["identity"]["code"] = json!("H6-HTTP-OUTPUT");
@@ -1160,6 +1070,9 @@ async fn over_http(
     verify(
         "MCP commits consumption-only with agent recorder",
         result["posting_kind"] == "consumption"
+            && result["execution"]["source"] == "live"
+            && result["execution"]["operator_type"] == "user"
+            && result["execution"]["operator_id"] == manager.scope.user()
             && result["hold_overrides"][0]["recorded_by_type"] == "agent"
             && result["hold_overrides"][0]["recorded_by_acting_for_user_id"]
                 == manager.scope.user(),
