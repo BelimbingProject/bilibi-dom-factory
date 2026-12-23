@@ -7,10 +7,11 @@ use bilibi_authz::{
 use bilibi_database::Db;
 use bilibi_factory_inventory::{
     ClosePeriodRequest, CostBasisRequest, CostEntry, CostEntryFilter, Decimal, Inventory,
-    MaterialTyping, NewItem, NewLocation, NewUnit, PostingRequest, StockLine,
+    MaterialTyping, NewItem, NewLocation, NewUnit, Observation, PostingAuthority, PostingRequest,
+    StockLine, POSTING_AUTHORITIES,
 };
 use bilibi_tenancy::Scope;
-use bilibi_walkthrough_fixture::registry::{Contribution, Provenance};
+use bilibi_walkthrough_fixture::registry::{Contribution, Layer, Module, Provenance};
 use std::{
     str::FromStr,
     time::{Duration, SystemTime},
@@ -29,6 +30,11 @@ bilibi_walkthrough_fixture::inventory::submit! { Contribution::new(VOCABULARY, "
         ],
     }],
 }) }
+
+const MODULE: &str = "factory/walkthrough";
+bilibi_walkthrough_fixture::inventory::submit! { Module { id: MODULE, layer: Layer::Domains, dependencies: &["factory/inventory"], migrations: &[], services: &[] } }
+static AUTHORITY: PostingAuthority = PostingAuthority::declare(MODULE);
+bilibi_walkthrough_fixture::inventory::submit! { Contribution::new(POSTING_AUTHORITIES, MODULE, Provenance { module: MODULE, source: file!(), line: line!() }, &AUTHORITY) }
 
 type Error = Box<dyn std::error::Error>;
 
@@ -336,7 +342,7 @@ async fn main() -> Result<(), Error> {
         "true",
     );
 
-    println!("== A transfer and a transform split add up");
+    println!("== A transfer adds up");
     let split = stock.material(db, "SPLIT", "MYR").await?;
     stock
         .receive(db, "split", last_month(1), split, "3", Some("10.00"), None)
@@ -384,6 +390,91 @@ async fn main() -> Result<(), Error> {
     stock
         .show(db, "basis", basis, 2, "3.38 -0.03 -1.12")
         .await?;
+
+    println!("== One input split over three transform outputs adds up");
+    let source = stock.material(db, "SOURCE", "MYR").await?;
+    let part = stock.material(db, "PART", "MYR").await?;
+    stock
+        .receive(
+            db,
+            "source",
+            last_month(1),
+            source,
+            "3",
+            Some("10.00"),
+            None,
+        )
+        .await?;
+    let output = || StockLine {
+        observation: Observation::Derived,
+        ..stock.line(part, "1")
+    };
+    let mut transform = stock.request("cut", last_month(2), Vec::new());
+    transform.inputs = vec![stock.line(source, "3")];
+    transform.outputs = vec![output(), output(), output()];
+    stock
+        .inventory
+        .record_transform(db, &stock.scope, 1, &transform, &AUTHORITY)
+        .await?;
+    stock
+        .show(db, "transform input", source, 2, "10 -10")
+        .await?;
+    stock
+        .show(db, "transform outputs", part, 2, "3.33 3.34 3.33")
+        .await?;
+
+    println!("== A settlement of a figure booked before the rule moves whole cents, once");
+    let old = stock.material(db, "OLD", "SGD").await?;
+    // Without its currency in Core's list a movement keeps every place, as one
+    // booked before the rule did.
+    db.get()
+        .await?
+        .batch_execute(
+            "CREATE TABLE held AS SELECT * FROM currencies WHERE code='SGD';
+             DELETE FROM currencies WHERE code='SGD';",
+        )
+        .await?;
+    let receipt = stock
+        .receive(db, "old", last_month(1), old, "3", None, Some("1.1250"))
+        .await?;
+    db.get()
+        .await?
+        .batch_execute("INSERT INTO currencies SELECT * FROM held; DROP TABLE held;")
+        .await?;
+    for (id, total, expected) in [
+        ("old-near", "3.38", "unchanged"),
+        ("old-far", "3.35", "saved"),
+        ("old-again", "3.35", "unchanged"),
+    ] {
+        let outcome = stock
+            .inventory
+            .record_cost_basis(
+                db,
+                &stock.scope,
+                1,
+                &CostBasisRequest {
+                    request_id: id.into(),
+                    transaction_entry_id: receipt.entries[0].id,
+                    unit_cost: None,
+                    extended_cost: Some(dec(total)),
+                    evidence: "supplier bill".into(),
+                    reason: None,
+                },
+            )
+            .await;
+        let found = match outcome {
+            Ok(_) => "saved".to_owned(),
+            Err(error)
+                if format!("{error:?}").contains("matches the entry's current cost basis") =>
+            {
+                "unchanged".to_owned()
+            }
+            Err(error) => format!("{error:?}"),
+        };
+        stock.check(&format!("settle to {total}"), found, expected);
+    }
+    let entries = stock.entries(db, old).await?;
+    stock.check("old: movements", Stock::amounts(&entries), "3.375 -0.03");
 
     println!("== A back-dated receipt revalues later use in whole cents");
     let back = stock.material(db, "BACK", "MYR").await?;

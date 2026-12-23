@@ -251,7 +251,8 @@ pub(crate) async fn get_valuation_authorized(
             })
         })
         .collect();
-    let money = StockMoney::load(client, currencies, scope, company).await?;
+    let currency = [summary.currency_code.clone()];
+    let money = StockMoney::of(client, currencies, scope, currency).await?;
     share_value(&money, &summary, &mut locations)?;
     Ok(MaterialValuationDetail {
         summary,

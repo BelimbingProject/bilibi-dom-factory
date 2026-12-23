@@ -189,8 +189,10 @@ async fn record_cost_basis_on(
                  ELSE round($4::text::numeric * $5::numeric, $7::int)
                END AS ext
              ), change AS (
-               -- Whole currency units, also against a basis booked finer.
-               SELECT round(tgt.ext - cur.basis, $7::int) AS delta FROM cur CROSS JOIN tgt
+               -- The replay's rule: a basis booked finer stays unless the total
+               -- moves by more than half a unit, and then by whole units.
+               SELECT factory_inventory_stock_value(tgt.ext, cur.basis, $7::int) - cur.basis AS delta
+               FROM cur CROSS JOIN tgt
              )
              SELECT
                COALESCE(round($5::numeric, 12), round(tgt.ext / $4::text::numeric, 12))::numeric(36,12)::text AS target_uc,
