@@ -132,3 +132,11 @@ path = "src/sales_returns.rs"
 [[bin]]
 name = "landed-costs"
 path = "src/landed_costs/main.rs"
+
+# Stock movements rounded to their currency: stock value and ledger amounts agree.
+[[bin]]
+name = "stock-rounding"
+path = "src/stock_rounding.rs"
+
+[dependencies.bilibi-locale]
+path = "../../../../base/locale"
