@@ -65,6 +65,7 @@ impl Lots {
                     BuiltinColumn::new("kind", "Kind"),
                     BuiltinColumn::new("material", "Material"),
                     BuiltinColumn::new("on_hand", "On hand").right(),
+                    BuiltinColumn::new("location", "Location"),
                     BuiltinColumn::new("status", "Status"),
                 ],
             )
@@ -132,6 +133,7 @@ impl Lots {
             rows.retain(|row| {
                 row.identity.code.to_lowercase().contains(&search)
                     || row.sku.to_lowercase().contains(&search)
+                    || row.location.to_lowercase().contains(&search)
             });
         }
         self.total = rows.len() as u64;

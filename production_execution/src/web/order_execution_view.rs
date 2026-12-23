@@ -138,7 +138,7 @@ impl ExecutionDraft {
         let mut evidence = grid_field(
             "exec-evidence".into(),
             "exec[evidence]".into(),
-            "Evidence / run log reference",
+            "Run log or reference",
             &self.evidence,
         )
         .required()
@@ -248,7 +248,7 @@ impl ExecutionDraft {
         };
         parts.push(s::render(SubSection {
             title: "Inputs consumed",
-            hint: "Stock consumed from Inventory for this operation run.",
+            hint: "Actual stock consumed by this run.",
             action: add_in,
             body: if in_rows.is_empty() {
                 s::render(EmptyState::missing(
@@ -382,7 +382,7 @@ impl ExecutionDraft {
         })?;
         parts.push(s::render(SubSection {
             title: "Outputs produced",
-            hint: "Stock posted into Inventory by this operation run.",
+            hint: "Actual stock produced by this run.",
             action: add_out,
             body: if out_rows.is_empty() {
                 s::render(EmptyState::missing(
@@ -402,22 +402,24 @@ impl ExecutionDraft {
             &self.variance_evidence,
         );
         var_ev.errors = errors_for(&self.errors, "exec-variance-evidence");
-        let var_basis = grid_field(
+        let mut var_basis = grid_field(
             "exec-variance-basis".into(),
             "extra[variance_basis]".into(),
-            "Reconciliation basis (optional)",
+            "Variance reason (optional)",
             &self.variance_basis,
         );
+        var_basis.errors = errors_for(&self.errors, "exec-variance-basis");
         extra_body.push(&s::render(Grid2 {
             parts: vec![s::render(var_ev)?, s::render(var_basis)?],
         })?);
         if can_override {
-            let override_field = grid_field(
+            let mut override_field = grid_field(
                 "exec-hold-override-reason".into(),
                 "extra[hold_override_reason]".into(),
                 "Material hold override reason (optional)",
                 &self.hold_override_reason,
             );
+            override_field.errors = errors_for(&self.errors, "exec-hold-override-reason");
             extra_body.push(&s::render(override_field)?);
         }
         let extra_form = s::render(Form {
@@ -429,12 +431,14 @@ impl ExecutionDraft {
         })?;
         parts.push(s::render(Fold {
             id: "exec-extra-fold",
-            title: "Variance & hold override (optional)",
-            summary: "Provide variance reconciliation when transform totals differ, or override an active hold",
+            title: "Variance or hold override",
+            summary: "Explain a quantity difference from the formula, or override an active material hold",
             open: !self.variance_evidence.is_empty()
                 || !self.variance_basis.is_empty()
                 || !self.hold_override_reason.is_empty()
-                || self.errors.contains_key("exec-variance-evidence"),
+                || self.errors.contains_key("exec-variance-evidence")
+                || self.errors.contains_key("exec-variance-basis")
+                || self.errors.contains_key("exec-hold-override-reason"),
             body: extra_form,
         })?);
 

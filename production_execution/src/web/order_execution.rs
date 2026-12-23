@@ -342,7 +342,7 @@ impl ExecutionDraft {
                 &mut self.summary,
                 &mut self.errors,
                 "exec-evidence",
-                "Evidence cannot be blank.",
+                "Run log or reference cannot be blank.",
             );
         }
 
@@ -535,13 +535,23 @@ impl ExecutionDraft {
                     "reconciliation_basis": basis,
                 }
             })),
-            _ => {
-                push_error(
-                    &mut self.summary,
-                    &mut self.errors,
-                    "exec-variance-evidence",
-                    "Provide both variance evidence and reconciliation basis, or leave both blank.",
-                );
+            (ev, basis) => {
+                if ev.is_empty() {
+                    push_error(
+                        &mut self.summary,
+                        &mut self.errors,
+                        "exec-variance-evidence",
+                        "Enter variance evidence, or leave both variance fields blank.",
+                    );
+                }
+                if basis.is_empty() {
+                    push_error(
+                        &mut self.summary,
+                        &mut self.errors,
+                        "exec-variance-basis",
+                        "Enter a variance reason, or leave both variance fields blank.",
+                    );
+                }
                 None
             }
         };
@@ -572,5 +582,81 @@ impl ExecutionDraft {
             payload["hold_override"] = json!({"reason": reason});
         }
         Some(payload)
+    }
+
+    pub(super) fn apply_submit_error(&mut self, message: &str, can_override: bool) -> String {
+        let lower = message.to_lowercase();
+        if message.starts_with("No variance") {
+            let human = "Quantities already balance, so no variance is needed. Clear the variance fields and try again.".to_owned();
+            self.summary.push("exec-variance-evidence", &human);
+            self.errors
+                .entry("exec-variance-evidence".into())
+                .or_default()
+                .push("Clear variance evidence when quantities already balance.".into());
+            if !self.variance_basis.trim().is_empty() {
+                self.errors
+                    .entry("exec-variance-basis".into())
+                    .or_default()
+                    .push("Clear the variance reason when quantities already balance.".into());
+            }
+            return human;
+        }
+        if message.contains("Variance required") || lower.contains("variance") {
+            let human = "Quantities differ from the formula. Match the formula quantities, or enter variance evidence and a variance reason below.".to_owned();
+            self.summary.push("exec-variance-evidence", &human);
+            let missing_ev = self.variance_evidence.trim().is_empty();
+            let missing_basis = self.variance_basis.trim().is_empty();
+            if missing_ev {
+                self.errors
+                    .entry("exec-variance-evidence".into())
+                    .or_default()
+                    .push("Enter variance evidence for the quantity difference.".into());
+            }
+            if missing_basis {
+                self.errors
+                    .entry("exec-variance-basis".into())
+                    .or_default()
+                    .push("Enter a variance reason.".into());
+            }
+            if !missing_ev && !missing_basis {
+                self.errors
+                    .entry("exec-variance-evidence".into())
+                    .or_default()
+                    .push(human.clone());
+            }
+            return human;
+        }
+        if message.contains("Material held")
+            || lower.contains("hold override")
+            || lower.contains("override refused")
+        {
+            let human = if lower.contains("impersonation") {
+                "Material hold overrides cannot be recorded while impersonating another user."
+                    .to_owned()
+            } else if lower.contains("denied") {
+                "You do not have permission to override a material hold.".to_owned()
+            } else if !can_override {
+                "This input lot is on material hold and requires hold override permission to draw early."
+                    .to_owned()
+            } else if message.contains("Invalid hold override") {
+                "Enter a valid hold override reason to draw held material early.".to_owned()
+            } else {
+                "This input lot is on material hold. Enter a hold override reason below to draw it early."
+                    .to_owned()
+            };
+            if can_override {
+                push_error(
+                    &mut self.summary,
+                    &mut self.errors,
+                    "exec-hold-override-reason",
+                    human.clone(),
+                );
+            } else {
+                self.summary.push("exec-evidence", &human);
+            }
+            return human;
+        }
+        self.summary.push("exec-evidence", message);
+        message.to_owned()
     }
 }

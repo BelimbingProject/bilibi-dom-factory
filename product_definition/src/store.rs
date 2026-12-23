@@ -128,6 +128,30 @@ pub(crate) async fn list_after<T: DeserializeOwned>(
         .collect()
 }
 
+pub(crate) async fn list_by_ids<T: DeserializeOwned>(
+    client: &(impl GenericClient + Sync),
+    scope: &Scope,
+    company: i64,
+    kind: Kind,
+    ids: &[i64],
+) -> Result<Vec<T>> {
+    if ids.is_empty() {
+        return Ok(Vec::new());
+    }
+    let key = kind.key();
+    let sql = format!(
+        "SELECT {} FROM {} t WHERE tenant_id=$1 AND company_id=$2 AND {key}=ANY($3) ORDER BY {key}",
+        kind.projection(),
+        kind.table()
+    );
+    client
+        .query(&sql, &[&scope.tenant(), &company, &ids])
+        .await?
+        .iter()
+        .map(|row| Ok(serde_json::from_value(row.get(0))?))
+        .collect()
+}
+
 /// Lists the newest `limit` revisions for `product` (`ORDER BY version DESC`)
 /// returned in ascending version order so `.last()` is always the latest.
 pub(crate) async fn list_latest<T: DeserializeOwned>(

@@ -1,7 +1,11 @@
-//! Keyset-paged reads of definitions and resources.
+//! Keyset-paged and ID-targeted reads of definitions and resources.
 
-use super::{store, store::Kind, Definition, ProductDefinition, Resource, Result, Scope};
+use super::{
+    contributions, store, store::Kind, Definition, ProductDefinition, Resource, Result, Scope,
+};
 use serde::de::DeserializeOwned;
+
+const FLOOR_VIEW: &str = "factory.production-execution.floor.view";
 
 impl ProductDefinition {
     async fn list_page<T: DeserializeOwned>(
@@ -55,5 +59,32 @@ impl ProductDefinition {
     ) -> Result<Vec<Resource>> {
         self.list_page(db, scope, company, Kind::Resource, after_id, limit)
             .await
+    }
+    /// Resources matching `ids`, authorized for viewers holding either
+    /// `factory.product-definition.configuration.view` or
+    /// `factory.production-execution.floor.view`. Returns every matching
+    /// resource regardless of total company resource count.
+    pub async fn list_resources_by_ids(
+        &self,
+        db: &bilibi_database::Db,
+        scope: &Scope,
+        company: i64,
+        ids: &[i64],
+    ) -> Result<Vec<Resource>> {
+        let client = db.get().await.map_err(bilibi_database::Error::from)?;
+        match bilibi_company::authorize_work_target(&**client, scope, company, contributions::VIEW)
+            .await
+        {
+            Ok(_) => {}
+            Err(bilibi_database::Error::Forbidden) => {
+                bilibi_company::authorize_work_target(&**client, scope, company, FLOOR_VIEW)
+                    .await?;
+            }
+            Err(error) => return Err(error.into()),
+        }
+        let mut unique: Vec<i64> = ids.iter().copied().filter(|id| *id > 0).collect();
+        unique.sort_unstable();
+        unique.dedup();
+        store::list_by_ids(&**client, scope, company, Kind::Resource, &unique).await
     }
 }

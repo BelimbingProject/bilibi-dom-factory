@@ -245,6 +245,7 @@ pub struct ListedIdentity {
     pub on_hand: String,
     pub unit_code: String,
     pub status: String,
+    pub location: String,
 }
 
 fn filter<'a>(
@@ -277,7 +278,7 @@ pub(crate) async fn list_identities(
     let kind = filter(kind, &["lot", "unit"], "kind")?;
     let status = filter(status, &["available", "depleted"], "status")?;
     let limit = crate::limit(limit)?;
-    let rows = client.query("SELECT id, item_id, kind, code, source_transaction_id, dimensions, sku, on_hand, unit_code, status FROM (SELECT i.id, m.item_id, i.kind, i.code, i.source_transaction_id, i.dimensions, it.sku, COALESCE(sum(e.native_quantity) FILTER (WHERE e.role='stock'), 0)::text AS on_hand, u.code AS unit_code, CASE WHEN COALESCE(sum(e.native_quantity) FILTER (WHERE e.role='stock'), 0) > 0 THEN 'available' ELSE 'depleted' END AS status FROM factory_inventory_identities i JOIN factory_inventory_materials m ON m.company_id=i.company_id AND m.id=i.material_id JOIN commerce_inventory_items it ON it.company_id=m.company_id AND it.id=m.item_id JOIN factory_inventory_units u ON u.company_id=m.company_id AND u.id=m.native_unit_id LEFT JOIN factory_inventory_transaction_entries e ON e.tenant_id=i.tenant_id AND e.company_id=i.company_id AND e.identity_id=i.id WHERE i.tenant_id=$1 AND i.company_id=$2 AND ($3::bigint IS NULL OR m.item_id=$3) AND ($4::text IS NULL OR i.kind=$4) GROUP BY i.id, m.item_id, i.kind, i.code, i.source_transaction_id, i.dimensions, it.sku, u.code) listed WHERE ($5::text IS NULL OR status=$5) ORDER BY code, id LIMIT $6", &[&scope.tenant(), &company, &item, &kind, &status, &limit]).await?;
+    let rows = client.query("SELECT listed.id, listed.item_id, listed.kind, listed.code, listed.source_transaction_id, listed.dimensions, listed.sku, listed.on_hand, listed.unit_code, listed.status, COALESCE((SELECT string_agg(label, ', ' ORDER BY label) FROM (SELECT DISTINCT COALESCE(NULLIF(btrim(l.name), ''), l.code) AS label FROM factory_inventory_transaction_entries pe JOIN factory_inventory_locations l ON l.tenant_id=pe.tenant_id AND l.company_id=pe.company_id AND l.id=pe.location_id WHERE pe.tenant_id=$1 AND pe.company_id=$2 AND pe.identity_id=listed.id AND pe.role='stock' GROUP BY pe.location_id, l.name, l.code HAVING sum(pe.native_quantity) > 0) locs), '') AS location FROM (SELECT i.id, m.item_id, i.kind, i.code, i.source_transaction_id, i.dimensions, it.sku, COALESCE(sum(e.native_quantity) FILTER (WHERE e.role='stock'), 0)::text AS on_hand, u.code AS unit_code, CASE WHEN COALESCE(sum(e.native_quantity) FILTER (WHERE e.role='stock'), 0) > 0 THEN 'available' ELSE 'depleted' END AS status FROM factory_inventory_identities i JOIN factory_inventory_materials m ON m.company_id=i.company_id AND m.id=i.material_id JOIN commerce_inventory_items it ON it.company_id=m.company_id AND it.id=m.item_id JOIN factory_inventory_units u ON u.company_id=m.company_id AND u.id=m.native_unit_id LEFT JOIN factory_inventory_transaction_entries e ON e.tenant_id=i.tenant_id AND e.company_id=i.company_id AND e.identity_id=i.id WHERE i.tenant_id=$1 AND i.company_id=$2 AND ($3::bigint IS NULL OR m.item_id=$3) AND ($4::text IS NULL OR i.kind=$4) GROUP BY i.id, m.item_id, i.kind, i.code, i.source_transaction_id, i.dimensions, it.sku, u.code) listed WHERE ($5::text IS NULL OR listed.status=$5) ORDER BY listed.code, listed.id LIMIT $6", &[&scope.tenant(), &company, &item, &kind, &status, &limit]).await?;
     rows.iter()
         .map(|row| {
             Ok(ListedIdentity {
@@ -299,6 +300,7 @@ pub(crate) async fn list_identities(
                 on_hand: row.get("on_hand"),
                 unit_code: row.get("unit_code"),
                 status: row.get("status"),
+                location: row.get("location"),
             })
         })
         .collect()
@@ -322,7 +324,7 @@ pub(crate) async fn list_identities_in(
     let kind = filter(kind, &["lot", "unit"], "kind")?;
     let status = filter(status, &["available", "depleted"], "status")?;
     let limit = crate::limit(limit)?;
-    let rows = client.query("SELECT id, company_id, item_id, kind, code, source_transaction_id, dimensions, sku, on_hand, unit_code, status FROM (SELECT i.id, i.company_id, m.item_id, i.kind, i.code, i.source_transaction_id, i.dimensions, it.sku, COALESCE(sum(e.native_quantity) FILTER (WHERE e.role='stock'), 0)::text AS on_hand, u.code AS unit_code, CASE WHEN COALESCE(sum(e.native_quantity) FILTER (WHERE e.role='stock'), 0) > 0 THEN 'available' ELSE 'depleted' END AS status FROM factory_inventory_identities i JOIN factory_inventory_materials m ON m.company_id=i.company_id AND m.id=i.material_id JOIN commerce_inventory_items it ON it.company_id=m.company_id AND it.id=m.item_id JOIN factory_inventory_units u ON u.company_id=m.company_id AND u.id=m.native_unit_id LEFT JOIN factory_inventory_transaction_entries e ON e.tenant_id=i.tenant_id AND e.company_id=i.company_id AND e.identity_id=i.id WHERE i.tenant_id=$1 AND i.company_id = ANY($2) AND i.company_id > 0 AND ($3::bigint IS NULL OR m.item_id=$3) AND ($4::text IS NULL OR i.kind=$4) GROUP BY i.id, i.company_id, m.item_id, i.kind, i.code, i.source_transaction_id, i.dimensions, it.sku, u.code) listed WHERE ($5::text IS NULL OR status=$5) ORDER BY code, id LIMIT $6", &[&scope.tenant(), &companies, &item, &kind, &status, &limit]).await?;
+    let rows = client.query("SELECT listed.id, listed.company_id, listed.item_id, listed.kind, listed.code, listed.source_transaction_id, listed.dimensions, listed.sku, listed.on_hand, listed.unit_code, listed.status, COALESCE((SELECT string_agg(label, ', ' ORDER BY label) FROM (SELECT DISTINCT COALESCE(NULLIF(btrim(l.name), ''), l.code) AS label FROM factory_inventory_transaction_entries pe JOIN factory_inventory_locations l ON l.tenant_id=pe.tenant_id AND l.company_id=pe.company_id AND l.id=pe.location_id WHERE pe.tenant_id=$1 AND pe.company_id=listed.company_id AND pe.identity_id=listed.id AND pe.role='stock' GROUP BY pe.location_id, l.name, l.code HAVING sum(pe.native_quantity) > 0) locs), '') AS location FROM (SELECT i.id, i.company_id, m.item_id, i.kind, i.code, i.source_transaction_id, i.dimensions, it.sku, COALESCE(sum(e.native_quantity) FILTER (WHERE e.role='stock'), 0)::text AS on_hand, u.code AS unit_code, CASE WHEN COALESCE(sum(e.native_quantity) FILTER (WHERE e.role='stock'), 0) > 0 THEN 'available' ELSE 'depleted' END AS status FROM factory_inventory_identities i JOIN factory_inventory_materials m ON m.company_id=i.company_id AND m.id=i.material_id JOIN commerce_inventory_items it ON it.company_id=m.company_id AND it.id=m.item_id JOIN factory_inventory_units u ON u.company_id=m.company_id AND u.id=m.native_unit_id LEFT JOIN factory_inventory_transaction_entries e ON e.tenant_id=i.tenant_id AND e.company_id=i.company_id AND e.identity_id=i.id WHERE i.tenant_id=$1 AND i.company_id = ANY($2) AND i.company_id > 0 AND ($3::bigint IS NULL OR m.item_id=$3) AND ($4::text IS NULL OR i.kind=$4) GROUP BY i.id, i.company_id, m.item_id, i.kind, i.code, i.source_transaction_id, i.dimensions, it.sku, u.code) listed WHERE ($5::text IS NULL OR listed.status=$5) ORDER BY listed.code, listed.id LIMIT $6", &[&scope.tenant(), &companies, &item, &kind, &status, &limit]).await?;
     rows.iter()
         .map(|row| {
             let company: i64 = row.get("company_id");
@@ -348,6 +350,7 @@ pub(crate) async fn list_identities_in(
                 on_hand: row.get("on_hand"),
                 unit_code: row.get("unit_code"),
                 status: row.get("status"),
+                location: row.get("location"),
             })
         })
         .collect()
