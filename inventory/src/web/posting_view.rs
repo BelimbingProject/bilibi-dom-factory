@@ -1,9 +1,9 @@
 //! Receipt, transfer, issue, count and location dialogs.
 use super::{action, buttons, posting::*, text, Notice};
-use askama::Template;
 use bilibi_database::Result;
 use bilibi_ui::{
     Button, ButtonVariant, Choice, Combobox, Field, Form, Html, InputKind, Modal, ModalWidth,
+    PickerHit, RecordPicker, RecordState, RelatedRecord,
 };
 use bilibi_ui::{FlashGroup, Header, PageVariant};
 
@@ -318,18 +318,6 @@ fn location_combo(
     ))
 }
 
-#[derive(Template)]
-#[template(
-    source = r#"{% import "forms.html" as forms %}<div data-record-picker-form><input type="hidden" id="{{ combo.id }}-value" name="posting[{{ key }}]" value="{{ value }}" />{% call forms::combobox(combo=combo, server_search=true, query=query, open_on_focus=true) %}{% endcall %}</div>"#,
-    ext = "html"
-)]
-struct SearchCombo<'a> {
-    key: &'a str,
-    value: &'a str,
-    query: &'a str,
-    combo: Combobox,
-}
-
 fn search_combo(
     key: &str,
     query_key: &str,
@@ -340,18 +328,57 @@ fn search_combo(
     options: Vec<Choice>,
     errors: &[String],
 ) -> Result<Html> {
-    super::render(SearchCombo {
+    let id = format!("posting_{key}");
+    let selected = (!value.is_empty()).then(|| {
+        let text = options
+            .iter()
+            .find(|choice| choice.value == value)
+            .map(Choice::text)
+            .unwrap_or_else(|| format!("#{value}"));
+        (
+            value,
+            RelatedRecord::new(
+                format!("{id}-pill"),
+                "",
+                value,
+                RecordState::Named {
+                    label: text,
+                    href: None,
+                },
+            ),
+        )
+    });
+    let hits: Vec<PickerHit> = options
+        .into_iter()
+        .map(|choice| PickerHit {
+            value: choice.value,
+            label: choice.label,
+            kind_label: choice.detail,
+            instant: None,
+        })
+        .collect();
+    let mut picker = RecordPicker::new(
+        &id,
+        "posting",
         key,
-        value,
+        label,
         query,
-        combo: Combobox::new(format!("posting_{key}"), format!("posting[{query_key}]"))
-            .label(label)
-            .value(value)
-            .hint(hint)
-            .placeholder("Search")
-            .options(options)
-            .errors(errors.to_vec()),
-    })
+        &hits,
+        selected,
+        ("", ""),
+        errors.to_vec(),
+    )
+    .search_name(format!("posting[{query_key}]"))
+    .open_on_focus()
+    .form_choice(
+        Field::in_form("posting", key)
+            .id(format!("{id}-value"))
+            .value(value),
+    );
+    if !hint.is_empty() {
+        picker = picker.hint(hint);
+    }
+    super::render(picker)
 }
 
 fn combo(

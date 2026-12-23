@@ -188,6 +188,7 @@ fn take_form(form: &mut PostForm, value: &Value) -> Result<()> {
             *slot = value.clone();
         }
     };
+    let previous_item = form.item_id.clone();
     set(&mut form.item_id, "item_id");
     set(&mut form.item_query, "item_query");
     set(&mut form.quantity, "quantity");
@@ -205,6 +206,13 @@ fn take_form(form: &mut PostForm, value: &Value) -> Result<()> {
     set(&mut form.counted_quantity, "counted_quantity");
     set(&mut form.corrects_transaction_id, "corrects_transaction_id");
     set(&mut form.movement_query, "movement_query");
+    if !previous_item.is_empty() && form.item_id != previous_item {
+        form.identity_id.clear();
+        form.identity_query.clear();
+        form.corrects_transaction_id.clear();
+        form.movement_query.clear();
+        form.book_quantity.clear();
+    }
     Ok(())
 }
 

@@ -383,8 +383,8 @@ impl Stock {
             .list
             .filters
             .get("kind")
-            .map(String::as_str)
-            .filter(|kind| !kind.is_empty());
+            .filter(|kind| !kind.is_empty())
+            .cloned();
         let listed = match selected {
             Some(id) => vec![id],
             None => allowed,
@@ -398,7 +398,7 @@ impl Stock {
                     ctx.scope,
                     &listed,
                     None,
-                    kind,
+                    kind.as_deref(),
                     &self.list.search,
                     limit,
                     offset,
@@ -424,7 +424,7 @@ impl Stock {
                         ctx.scope,
                         &listed,
                         None,
-                        kind,
+                        kind.as_deref(),
                         &self.list.search,
                         limit,
                         clamped,
