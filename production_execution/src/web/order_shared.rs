@@ -247,6 +247,7 @@ pub(super) fn grid_field(id: String, name: String, label: &str, value: &str) -> 
 }
 
 /// A searching chooser. The selected value stays visible outside the current page.
+#[allow(clippy::too_many_arguments)]
 pub(super) fn search_picker(
     id: &str,
     form: &str,
