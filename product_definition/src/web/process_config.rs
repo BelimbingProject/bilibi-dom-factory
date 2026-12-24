@@ -8,10 +8,8 @@ use bilibi_factory_inventory::Item;
 use bilibi_ui::{Button, EmptyState, ErrorSummary, Fold, Form, Html};
 use rust_decimal::Decimal;
 use serde_json::{json, Map, Value};
-use std::{
-    collections::{HashMap, HashSet},
-    str::FromStr,
-};
+use std::collections::{HashMap, HashSet};
+use std::str::FromStr;
 
 /// Original typed JSON value retained when cloning a revision so untouched
 /// non-string values (booleans, numbers, structured tolerances) round-trip

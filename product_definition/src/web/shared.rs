@@ -231,10 +231,19 @@ pub(super) fn grid_field(id: String, name: String, label: &str, value: &str) -> 
     field
 }
 
-#[derive(Clone, Debug, Default)]
+#[derive(Clone, Debug)]
 pub(super) struct PickerChoices<T> {
     pub(super) by_query: HashMap<String, Vec<T>>,
     pub(super) selected: Vec<T>,
+}
+
+impl<T> Default for PickerChoices<T> {
+    fn default() -> Self {
+        Self {
+            by_query: HashMap::new(),
+            selected: Vec::new(),
+        }
+    }
 }
 
 impl<T> PickerChoices<T> {
