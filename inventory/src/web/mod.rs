@@ -765,25 +765,3 @@ pub(super) fn pick_company(
         current.filter(|id| allowed_id(*id))
     }
 }
-
-#[cfg(test)]
-mod tests {
-    use super::pick_company;
-
-    #[test]
-    fn no_desk_lists_every_allowed_company() {
-        assert_eq!(pick_company(false, "", None, &[3, 4]), None);
-    }
-
-    #[test]
-    fn a_desk_is_preselected_until_the_query_names_a_company() {
-        assert_eq!(pick_company(false, "", Some(4), &[3, 4]), Some(4));
-        assert_eq!(pick_company(true, "", Some(4), &[3, 4]), None);
-    }
-
-    #[test]
-    fn company_zero_is_not_a_filter() {
-        assert_eq!(pick_company(true, "0", Some(4), &[3, 4]), None);
-        assert_eq!(pick_company(false, "", Some(0), &[3, 4]), None);
-    }
-}

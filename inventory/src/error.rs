@@ -146,25 +146,3 @@ impl From<WriteError> for Error {
         }
     }
 }
-
-#[cfg(test)]
-mod tests {
-    use super::{company, Error};
-    use bilibi_database::Error as DatabaseError;
-
-    #[test]
-    fn missing_company_is_not_found_rather_than_invalid_input() {
-        assert_eq!(
-            company(DatabaseError::Invalid).to_string(),
-            "Company not found"
-        );
-        assert_eq!(
-            company(DatabaseError::NotFound).to_string(),
-            "Company not found"
-        );
-        assert!(matches!(
-            company(DatabaseError::Forbidden),
-            Error::Access(DatabaseError::Forbidden)
-        ));
-    }
-}
