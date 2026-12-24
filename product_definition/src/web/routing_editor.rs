@@ -42,7 +42,7 @@ impl RoutingEditor {
         &mut self,
         definition: &Definition,
         latest_formula: Option<&FormulaRevision>,
-        resources: &[Resource],
+        default_resource: Option<i64>,
     ) {
         self.based_on = None;
         let inputs = latest_formula
@@ -56,10 +56,8 @@ impl RoutingEditor {
                     .collect::<Vec<_>>()
             })
             .unwrap_or_default();
-        let default_resource = resources
-            .iter()
-            .find(|r| !r.retired)
-            .map(|r| vec![r.id.to_string()])
+        let default_resource = default_resource
+            .map(|id| vec![id.to_string()])
             .unwrap_or_default();
         self.steps = vec![StepDraft {
             sequence: "10".into(),
@@ -109,14 +107,14 @@ impl RoutingEditor {
         payload: &Value,
         definition: &Definition,
         latest_formula: Option<&FormulaRevision>,
-        resources: &[Resource],
+        default_resource: Option<i64>,
         revisions: &[RoutingRevision],
     ) -> Result<bool> {
         match kind {
             "routing_open" => {
                 self.open = true;
                 if self.steps.is_empty() {
-                    self.seed_blank(definition, latest_formula, resources);
+                    self.seed_blank(definition, latest_formula, default_resource);
                 }
                 self.clear_errors();
             }

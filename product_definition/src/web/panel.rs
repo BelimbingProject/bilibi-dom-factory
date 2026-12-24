@@ -225,17 +225,17 @@ impl ProductPanel {
             return Ok(());
         }
         self.capture_queries(kind, payload)?;
-        let want_formula = self.formula_editor.open || kind.starts_with("formula");
-        let want_routing = self.routing_editor.open || kind.starts_with("routing");
-        if matches!(
-            kind,
-            "formula_open" | "routing_open" | "search_definition_item"
-        ) {
-            self.load_choices(db, scope, want_formula, want_routing)
-                .await?;
-        }
         match kind {
-            "search_definition_item" => return Ok(()),
+            "search_definition_item" => {
+                self.load_choices(
+                    db,
+                    scope,
+                    self.formula_editor.open,
+                    self.routing_editor.open,
+                )
+                .await?;
+                return Ok(());
+            }
             "create_definition" => {
                 self.create_definition(db, scope, credential, payload)
                     .await?;
@@ -254,7 +254,15 @@ impl ProductPanel {
         let Some(definition) = self.definition.clone() else {
             return Err(bilibi_database::Error::Invalid);
         };
-        let default_unit = self.default_unit_id();
+        let need_unit = (kind == "formula_open"
+            && self.formula_editor.inputs.is_empty()
+            && self.formula_editor.outputs.is_empty())
+            || matches!(kind, "formula_add_input" | "formula_add_output");
+        let default_unit = match self.default_unit_id() {
+            Some(id) => Some(id),
+            None if need_unit => self.default_active_unit(db, scope).await?,
+            None => None,
+        };
         if self.formula_editor.handle_draft_event(
             kind,
             payload,
@@ -262,35 +270,36 @@ impl ProductPanel {
             default_unit,
             &self.formulas,
         )? {
-            if kind != "formula_open" {
-                self.load_choices(
-                    db,
-                    scope,
-                    self.formula_editor.open,
-                    self.routing_editor.open,
-                )
-                .await?;
-            }
+            self.load_choices(
+                db,
+                scope,
+                self.formula_editor.open,
+                self.routing_editor.open,
+            )
+            .await?;
             return Ok(());
         }
+        let default_resource = if kind == "routing_open" && self.routing_editor.steps.is_empty() {
+            self.default_active_resource(db, scope).await?
+        } else {
+            None
+        };
         let latest_formula = self.formulas.last();
         if self.routing_editor.handle_draft_event(
             kind,
             payload,
             &definition,
             latest_formula,
-            &self.resources,
+            default_resource,
             &self.routings,
         )? {
-            if kind != "routing_open" {
-                self.load_choices(
-                    db,
-                    scope,
-                    self.formula_editor.open,
-                    self.routing_editor.open,
-                )
-                .await?;
-            }
+            self.load_choices(
+                db,
+                scope,
+                self.formula_editor.open,
+                self.routing_editor.open,
+            )
+            .await?;
             return Ok(());
         }
         Err(bilibi_database::Error::Invalid)

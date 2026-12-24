@@ -140,6 +140,41 @@ impl ProductPanel {
         Ok(out)
     }
 
+    pub(super) async fn default_active_unit(&self, db: &Db, scope: &Scope) -> Result<Option<i64>> {
+        let Some(company) = s::company(scope) else {
+            return Ok(None);
+        };
+        let found = self
+            .pages
+            .inventory
+            .search_unit_choices(db, scope, company, "", &[], 1)
+            .await
+            .map_err(crate::Error::from);
+        Ok(s::refusal(found)?
+            .ok()
+            .and_then(|units| units.into_iter().find(|u| !u.retired))
+            .map(|u| u.id))
+    }
+
+    pub(super) async fn default_active_resource(
+        &self,
+        db: &Db,
+        scope: &Scope,
+    ) -> Result<Option<i64>> {
+        let Some(company) = s::company(scope) else {
+            return Ok(None);
+        };
+        let found = self
+            .pages
+            .definitions
+            .search_resources(db, scope, company, "", &[], 1)
+            .await;
+        Ok(s::refusal(found)?
+            .ok()
+            .and_then(|resources| resources.into_iter().find(|r| !r.retired))
+            .map(|r| r.id))
+    }
+
     pub(super) async fn load_choices(
         &mut self,
         db: &Db,

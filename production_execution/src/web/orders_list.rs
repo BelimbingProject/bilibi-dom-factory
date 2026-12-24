@@ -89,6 +89,7 @@ pub(super) struct OrdersList {
     pub(super) total: u64,
     pub(super) product_names: HashMap<i64, (String, String)>,
     pub(super) definitions: Vec<Definition>,
+    pub(super) definition_names: HashMap<i64, (String, String)>,
     pub(super) formulas: Vec<FormulaRevision>,
     pub(super) routings: Vec<RoutingRevision>,
     pub(super) units: Vec<Unit>,
@@ -126,6 +127,7 @@ impl OrdersList {
             total: 0,
             product_names: HashMap::new(),
             definitions: Vec::new(),
+            definition_names: HashMap::new(),
             formulas: Vec::new(),
             routings: Vec::new(),
             units: Vec::new(),
@@ -158,6 +160,7 @@ impl OrdersList {
         self.draft.open = false;
         self.draft.clear_errors();
         self.definitions.clear();
+        self.definition_names.clear();
         self.formulas.clear();
         self.routings.clear();
         self.units.clear();
@@ -247,6 +250,7 @@ impl OrdersList {
     ) -> Result<()> {
         if refresh_products {
             self.definitions.clear();
+            self.definition_names.clear();
         }
         if refresh_units {
             self.units.clear();
@@ -312,7 +316,8 @@ impl OrdersList {
                                         .any(|held| held.product_id == def.product_id)
                                     {
                                         if let Some(pair) = names.get(&def.product_id) {
-                                            self.product_names.insert(def.product_id, pair.clone());
+                                            self.definition_names
+                                                .insert(def.product_id, pair.clone());
                                         }
                                         self.definitions.push(def);
                                         if (self.definitions.len() as i64) >= CHOICE_PAGE {
@@ -371,15 +376,21 @@ impl OrdersList {
                     }
                 }
             }
-            let missing: Vec<i64> = self
-                .definitions
-                .iter()
-                .map(|definition| definition.product_id)
-                .filter(|id| !self.product_names.contains_key(id))
-                .collect();
+            let mut missing = Vec::new();
+            for definition in &self.definitions {
+                let id = definition.product_id;
+                if self.definition_names.contains_key(&id) {
+                    continue;
+                }
+                if let Some(pair) = self.product_names.get(&id) {
+                    self.definition_names.insert(id, pair.clone());
+                } else {
+                    missing.push(id);
+                }
+            }
             let extra =
                 os::load_product_names_for(db, &self.pages.products, scope, &missing).await?;
-            self.product_names.extend(extra);
+            self.definition_names.extend(extra);
         }
         if refresh_units {
             let selected_unit = self
@@ -517,8 +528,7 @@ impl OrdersList {
                 return self.load(db, scope).await;
             }
             "close_create" => {
-                self.draft.open = false;
-                self.draft.clear_errors();
+                self.clear_create_state();
                 return Ok(());
             }
             "open_create" | "change_create" | "create_order" => {}

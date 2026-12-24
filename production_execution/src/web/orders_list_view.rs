@@ -67,12 +67,20 @@ impl OrdersList {
         let product_choices: Vec<Choice> = self
             .definitions
             .iter()
-            .map(|def| match self.product_names.get(&def.product_id) {
-                Some((code, name)) => Choice::new(name, def.product_id.to_string()).detail(code),
-                None => Choice::new(
-                    format!("Product #{}", def.product_id),
-                    def.product_id.to_string(),
-                ),
+            .map(|def| {
+                match self
+                    .product_names
+                    .get(&def.product_id)
+                    .or_else(|| self.definition_names.get(&def.product_id))
+                {
+                    Some((code, name)) => {
+                        Choice::new(name, def.product_id.to_string()).detail(code)
+                    }
+                    None => Choice::new(
+                        format!("Product #{}", def.product_id),
+                        def.product_id.to_string(),
+                    ),
+                }
             })
             .collect();
         let formula_choices: Vec<Choice> = self
