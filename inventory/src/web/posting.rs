@@ -258,9 +258,7 @@ fn say(form: &mut PostForm, key: &str, message: &str) {
 /// The book lookup submits `record_count` with this flag so the combobox
 /// values travel with the form. A button click event would not include them.
 fn count_refresh(value: &Value) -> bool {
-    params::form_values_checked(value, "posting", 10_000)
-        .ok()
-        .is_some_and(|posted| posted.get("refresh").is_some_and(|flag| flag == "1"))
+    value["posting[refresh]"] == "1"
 }
 
 async fn refresh_book(form: &mut PostForm, db: &Db, ctx: &Ctx<'_>) -> Result<()> {

@@ -286,18 +286,17 @@ impl Conversions {
             }
             "refresh_publish" => {
                 if let Some(draft) = self.publish.as_mut() {
-                    if let Ok(posted) =
+                    let posted =
                         params::form_values_checked(value, "conversion", params::FIELD_LIMIT)
-                    {
-                        if let Some(unit_id) = posted.get("unit_id") {
-                            draft.unit_id = unit_id.clone();
-                        }
-                        if let Some(factor) = posted.get("factor") {
-                            draft.factor = factor.clone();
-                        }
-                        if let Some(query) = posted.get("unit_query") {
-                            draft.unit_query = query.clone();
-                        }
+                            .map_err(Error::refused)?;
+                    if let Some(unit_id) = posted.get("unit_id") {
+                        draft.unit_id = unit_id.clone();
+                    }
+                    if let Some(factor) = posted.get("factor") {
+                        draft.factor = factor.clone();
+                    }
+                    if let Some(query) = posted.get("unit_query") {
+                        draft.unit_query = query.clone();
                     }
                 }
                 self.load_units(db, ctx).await?;
