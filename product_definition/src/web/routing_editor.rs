@@ -1,7 +1,7 @@
 //! Guided visual Routing Steps & Resources editor for Factory's product panel.
 //! Replaces raw JSON editing with structured, validated operation step forms
-//! using Platform base/ui components only (`Field`, `MultiSelect`, `Form`,
-//! `ErrorSummary`, `Fold`, `Alert`).
+//! using Platform base/ui components only (`RecordPicker`, `Field`, `MultiSelect`,
+//! `Form`, `ErrorSummary`, `Fold`, `Alert`).
 use super::shared::{
     self as s, errors_for, grid_field, hidden_row, icon_action, push_error, render, ButtonRow,
     Grid2, PickerChoices, ProcessConfigDraft, ProcessEvents, PropertyDraft, Result, RowBox, Stack,

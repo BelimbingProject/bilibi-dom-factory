@@ -88,9 +88,10 @@ alert; on the resource-type and resource pages, a form's JSON that does not
 decode is shown as "Property definitions is invalid" / "Properties is invalid"
 (Bilimbi hands the raw text to a changeset), while formula and routing revisions
 use the guided structured editors above and submit validated payloads through
-their shared operation contracts. Output item, formula item, formula unit and
-routing resource choices search and keep the selected value when it is outside
-the current page. Revision rows label items, units and resources by id.
+their shared operation contracts. Output item, formula item, formula unit,
+routing item and routing resource choices search and keep the selected value
+when it is outside the current page. Revision rows load item, unit and
+resource labels by id.
 An account with no company sees
 "Company not found" (Bilimbi's nil `company_id`).
 
