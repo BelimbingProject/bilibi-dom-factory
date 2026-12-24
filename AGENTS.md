@@ -51,6 +51,11 @@ confirmations verbatim.
   state of Bilimbi's schema, not its incremental history; never edit an applied
   file, add the next number. Every table carries `tenant_id` and `company_id`
   with a composite foreign key to `companies(tenant_id, id)`.
+- A migration runs on tables that hold rows: add a column nullable, backfill it,
+  then `SET NOT NULL`, never `ADD COLUMN ... NOT NULL` without a default, and
+  prove it on a database with rows. An applied file that fails on rows is worked
+  around by new versions declared around it, not edited
+  (`production_execution/migrations/003-traveller-before.sql`).
 - Domain code uses only meta-terms: material, material type, resource, resource
   type, property, operation, output role, process family. A specific industry,
   material, product, line, status or currency name is a company's configuration
