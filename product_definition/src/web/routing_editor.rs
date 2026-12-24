@@ -1,11 +1,11 @@
 //! Guided visual Routing Steps & Resources editor for Factory's product panel.
 //! Replaces raw JSON editing with structured, validated operation step forms
-//! using Platform base/ui components only (`Field`, `MultiSelect`, `Form`,
-//! `ErrorSummary`, `Fold`, `Alert`).
+//! using Platform base/ui components only (`RecordPicker`, `Field`, `MultiSelect`,
+//! `Form`, `ErrorSummary`, `Fold`, `Alert`).
 use super::shared::{
     self as s, errors_for, grid_field, hidden_row, icon_action, push_error, render, ButtonRow,
-    Grid2, ProcessConfigDraft, ProcessEvents, PropertyDraft, Result, RowBox, Stack, SubSection,
-    ToleranceDraft,
+    Grid2, PickerChoices, ProcessConfigDraft, ProcessEvents, PropertyDraft, Result, RowBox, Stack,
+    SubSection, ToleranceDraft,
 };
 use crate::{Definition, FormulaRevision, Resource, RoutingRevision};
 use bilibi_factory_inventory::Item;
@@ -31,6 +31,8 @@ pub(super) struct RoutingEditor {
     pub(super) based_on: Option<i32>,
     pub(super) steps: Vec<StepDraft>,
     pub(super) process: ProcessConfigDraft,
+    pub(super) item_query: String,
+    pub(super) resource_query: String,
     pub(super) errors: HashMap<String, Vec<String>>,
     pub(super) summary: ErrorSummary,
 }
@@ -40,7 +42,7 @@ impl RoutingEditor {
         &mut self,
         definition: &Definition,
         latest_formula: Option<&FormulaRevision>,
-        resources: &[Resource],
+        default_resource: Option<i64>,
     ) {
         self.based_on = None;
         let inputs = latest_formula
@@ -54,10 +56,8 @@ impl RoutingEditor {
                     .collect::<Vec<_>>()
             })
             .unwrap_or_default();
-        let default_resource = resources
-            .iter()
-            .find(|r| !r.retired)
-            .map(|r| vec![r.id.to_string()])
+        let default_resource = default_resource
+            .map(|id| vec![id.to_string()])
             .unwrap_or_default();
         self.steps = vec![StepDraft {
             sequence: "10".into(),
@@ -107,14 +107,14 @@ impl RoutingEditor {
         payload: &Value,
         definition: &Definition,
         latest_formula: Option<&FormulaRevision>,
-        resources: &[Resource],
+        default_resource: Option<i64>,
         revisions: &[RoutingRevision],
     ) -> Result<bool> {
         match kind {
             "routing_open" => {
                 self.open = true;
                 if self.steps.is_empty() {
-                    self.seed_blank(definition, latest_formula, resources);
+                    self.seed_blank(definition, latest_formula, default_resource);
                 }
                 self.clear_errors();
             }
@@ -235,11 +235,15 @@ impl RoutingEditor {
                     }
                 }
             }
+            "routing_search" => {}
             "routing_change_hold" => {
                 let posted = s::form(payload, "hold")?;
                 if let Some(idx) = posted.get("row").and_then(|v| v.parse::<usize>().ok()) {
                     if let Some(row) = self.process.hold_rules.get_mut(idx) {
                         row.item_id = s::pick(&posted, "item_id");
+                        if posted.contains_key("item_query") {
+                            row.item_query = s::pick(&posted, "item_query");
+                        }
                         row.hours = s::pick(&posted, "hours");
                     }
                 }
@@ -423,6 +427,7 @@ impl RoutingEditor {
         &self,
         definition: &Definition,
         items: &[Item],
+        hold_items: &PickerChoices<Item>,
         resources: &[Resource],
         latest_formula: Option<&FormulaRevision>,
     ) -> Result<Html> {
@@ -566,6 +571,31 @@ impl RoutingEditor {
             })?);
         }
 
+        let item_search = grid_field(
+            "routing-item-query".into(),
+            "routing_search[item_query]".into(),
+            "Find items",
+            &self.item_query,
+        )
+        .placeholder("Search items…")
+        .attr("data-debounce", "300");
+        let resource_search = grid_field(
+            "routing-resource-query".into(),
+            "routing_search[resource_query]".into(),
+            "Find resources",
+            &self.resource_query,
+        )
+        .placeholder("Search resources…")
+        .attr("data-debounce", "300");
+        parts.push(render(bilibi_ui::Form {
+            id: "routing-search-form",
+            event: "routing_search",
+            change: true,
+            body: render(Grid2 {
+                parts: vec![render(item_search)?, render(resource_search)?],
+            })?,
+            ..bilibi_ui::Form::default()
+        })?);
         let add_step = render(Button {
             id: "routing-add-step",
             button_type: "button",
@@ -597,7 +627,7 @@ impl RoutingEditor {
 
         parts.push(self.process.render_process_fold(
             "routing",
-            items,
+            hold_items,
             ProcessEvents {
                 change_family: "routing_change_family",
                 add_tolerance: "routing_add_tol",

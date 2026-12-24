@@ -221,7 +221,7 @@ H6 adds headless order creation, lifecycle transitions, live completion and hold
 
 | Operation under `factory.production_execution.` | Access |
 | --- | --- |
-| `order.list` (optional `status`, `kind`, `search`), `order.get` | `floor.view` |
+| `order.list` (optional `status`, `kind`, `search`, `limit`, `offset`), `order.get` | `floor.view` |
 | `execution.list`, `execution.list_in_range`, `execution.get`, `hold_override.list` | `floor.view` |
 | `order.create`, `order.release`, `order.start`, `order.end`, `operation.complete` | Reviewed safe write; `configuration.manage` and the facade's sibling grants |
 
@@ -243,7 +243,7 @@ To exercise HTTP/MCP too, start `bilibi-web run` against that same database and 
 
 ## Production Orders UI
 
-`/factory/orders` (Production → Production orders) and `/factory/orders/{id}` deliver the full Production Order lifecycle UI (`Create`, `Release`, `Start`, `Record execution`, `End/Close`) and `Status history` (`History` timeline via `order_history`) using Platform `base/ui` components only (`PageVariant::List`/`Detail`, `FilterToolbar`, `FlexTable`, `History`, `Pagination`, `Combobox`, `Modal`, `ConfirmDialog`, `Facts`, `StatStrip`, `Fold`, `ErrorSummary`, `BackLink`). An imported order still at Created shows Imported and does not offer Release. Every lifecycle and execution write calls its shared operation contract through `PageContracts`, declared in `PAGE_WRITES`.
+`/factory/orders` (Production → Production orders) and `/factory/orders/{id}` deliver the full Production Order lifecycle UI (`Create`, `Release`, `Start`, `Record execution`, `End/Close`) and `Status history` (`History` timeline via `order_history`) using Platform `base/ui` components only (`PageVariant::List`/`Detail`, `FilterToolbar`, `FlexTable`, `History`, `Pagination`, `RecordPicker`, `Combobox`, `Modal`, `ConfirmDialog`, `Facts`, `StatStrip`, `Fold`, `ErrorSummary`, `BackLink`). Create order searches defined products and units and keeps the selected value when it is outside the current page. Formula and routing revisions of the selected product stay on the latest 500. An imported order still at Created shows Imported and does not offer Release. Every lifecycle and execution write calls the shared operation contract through `PageContracts`, declared in `PAGE_WRITES`.
 
 `/factory/orders/{id}` also mounts any registered `EMBEDS` contribution with `EmbedContext::Record { kind: "factory/production_order" }` admitted for the viewer (`Access`: capabilities, operator, or owner). Contributions with `slot: "record.production_order.actions"` mount inside the page header actions via `LivePanelAnchor`, and all other slots mount in `LivePanelStack` at the bottom of the page. Each embed receives `id`, `order_id`, `company_id`, `panel` (the root DOM element ID), and `kinds` (`"factory_production_orders"`) in `request.path`.
 

@@ -10,8 +10,8 @@ use bilibi_database::Db;
 use bilibi_factory_inventory::{Item, Unit};
 use bilibi_tenancy::Scope;
 use bilibi_ui::{
-    Alert, Button, ButtonVariant, Card, Choice, Combobox, EmptyState, Fact, Facts, Form, Html,
-    ListColumns, SectionHeading, StatusKind,
+    Alert, Button, ButtonVariant, Card, EmptyState, Fact, Facts, Form, Html, ListColumns,
+    SectionHeading, StatusKind,
 };
 use serde_json::{json, Value};
 
@@ -21,20 +21,29 @@ const PRODUCT: &str = "product";
 const PANEL: &str = "product-panel-factory-product_definition-product";
 
 pub(super) struct ProductPanel {
-    pages: Pages,
+    pub(super) pages: Pages,
     product_id: i64,
     formulas_columns: ListColumns,
     routings_columns: ListColumns,
-    definition: Option<Definition>,
+    pub(super) definition: Option<Definition>,
     item: Option<Item>,
-    items: Vec<Item>,
-    units: Vec<Unit>,
-    resources: Vec<Resource>,
-    formulas: Vec<FormulaRevision>,
-    routings: Vec<RoutingRevision>,
-    definition_draft: String,
-    formula_editor: FormulaEditor,
-    routing_editor: RoutingEditor,
+    /// Labels for revision rows. Loaded by id so a search page cannot hide them.
+    pub(super) label_items: Vec<Item>,
+    pub(super) label_units: Vec<Unit>,
+    pub(super) label_resources: Vec<Resource>,
+    /// Chooser pages: search matches plus the values already chosen.
+    pub(super) definition_items: s::PickerChoices<Item>,
+    pub(super) formula_items: s::PickerChoices<Item>,
+    pub(super) formula_units: s::PickerChoices<Unit>,
+    pub(super) routing_items: Vec<Item>,
+    pub(super) routing_hold_items: s::PickerChoices<Item>,
+    pub(super) resources: Vec<Resource>,
+    pub(super) definition_item_query: String,
+    pub(super) formulas: Vec<FormulaRevision>,
+    pub(super) routings: Vec<RoutingRevision>,
+    pub(super) definition_draft: String,
+    pub(super) formula_editor: FormulaEditor,
+    pub(super) routing_editor: RoutingEditor,
     can_manage: bool,
     notice: Notice,
     saved: Option<&'static str>,
@@ -59,9 +68,16 @@ impl ProductPanel {
             routings_columns: revisions("routing-revisions-table", "Operations & resources")?,
             definition: None,
             item: None,
-            items: Vec::new(),
-            units: Vec::new(),
+            label_items: Vec::new(),
+            label_units: Vec::new(),
+            label_resources: Vec::new(),
+            definition_items: s::PickerChoices::default(),
+            formula_items: s::PickerChoices::default(),
+            formula_units: s::PickerChoices::default(),
+            routing_items: Vec::new(),
+            routing_hold_items: s::PickerChoices::default(),
             resources: Vec::new(),
+            definition_item_query: String::new(),
             formulas: Vec::new(),
             routings: Vec::new(),
             definition_draft: String::new(),
@@ -83,8 +99,14 @@ impl ProductPanel {
         }
         self.definition = None;
         self.item = None;
-        self.items = Vec::new();
-        self.units = Vec::new();
+        self.label_items = Vec::new();
+        self.label_units = Vec::new();
+        self.label_resources = Vec::new();
+        self.definition_items.clear();
+        self.formula_items.clear();
+        self.formula_units.clear();
+        self.routing_items = Vec::new();
+        self.routing_hold_items.clear();
         self.resources = Vec::new();
         self.formulas = Vec::new();
         self.routings = Vec::new();
@@ -106,16 +128,8 @@ impl ProductPanel {
                 return Ok(());
             }
         }
-        let items = self
-            .pages
-            .inventory
-            .list_items(db, scope, company, None, Some(500))
-            .await
-            .map_err(crate::Error::from);
-        if let Ok(items) = s::refusal(items)? {
-            self.items = items;
-        }
         let Some(definition) = self.definition.clone() else {
+            self.load_choices(db, scope, false, false).await?;
             return Ok(());
         };
         let item = self
@@ -125,19 +139,6 @@ impl ProductPanel {
             .await
             .map_err(crate::Error::from);
         self.item = s::refusal(item)?.ok();
-        let units = self
-            .pages
-            .inventory
-            .list_units(db, scope, company, Some(500))
-            .await
-            .map_err(crate::Error::from);
-        if let Ok(units) = s::refusal(units)? {
-            self.units = units;
-        }
-        let resources = facade.list_resources(db, scope, company, Some(500)).await;
-        if let Ok(resources) = s::refusal(resources)? {
-            self.resources = resources;
-        }
         let formulas = facade
             .list_latest_formula_revisions(db, scope, company, self.product_id, Some(500))
             .await;
@@ -155,6 +156,14 @@ impl ProductPanel {
             }
             (Err(message), _) | (_, Err(message)) => self.notice.fail(message),
         }
+        self.load_labels(db, scope, company).await?;
+        self.load_choices(
+            db,
+            scope,
+            self.formula_editor.open,
+            self.routing_editor.open,
+        )
+        .await?;
         Ok(())
     }
 
@@ -163,7 +172,28 @@ impl ProductPanel {
     }
 
     fn default_unit_id(&self) -> Option<i64> {
-        self.units.iter().find(|u| !u.retired).map(|u| u.id)
+        self.formula_units
+            .by_query
+            .get("")
+            .and_then(|units| units.iter().find(|u| !u.retired))
+            .map(|u| u.id)
+    }
+
+    fn capture_queries(&mut self, kind: &str, payload: &Value) -> Result<()> {
+        match kind {
+            "search_definition_item" => {
+                let posted = s::form(payload, PRODUCT)?;
+                self.definition_item_query = s::pick(&posted, "item_query");
+                self.definition_draft = s::pick(&posted, "item_id");
+            }
+            "routing_search" => {
+                let posted = s::form(payload, "routing_search")?;
+                self.routing_editor.item_query = s::pick(&posted, "item_query");
+                self.routing_editor.resource_query = s::pick(&posted, "resource_query");
+            }
+            _ => {}
+        }
+        Ok(())
     }
 
     pub(super) async fn event(
@@ -194,7 +224,18 @@ impl ProductPanel {
             self.notice.fail(bilibi_ui::forbidden("manage definitions"));
             return Ok(());
         }
+        self.capture_queries(kind, payload)?;
         match kind {
+            "search_definition_item" => {
+                self.load_choices(
+                    db,
+                    scope,
+                    self.formula_editor.open,
+                    self.routing_editor.open,
+                )
+                .await?;
+                return Ok(());
+            }
             "create_definition" => {
                 self.create_definition(db, scope, credential, payload)
                     .await?;
@@ -213,7 +254,15 @@ impl ProductPanel {
         let Some(definition) = self.definition.clone() else {
             return Err(bilibi_database::Error::Invalid);
         };
-        let default_unit = self.default_unit_id();
+        let need_unit = (kind == "formula_open"
+            && self.formula_editor.inputs.is_empty()
+            && self.formula_editor.outputs.is_empty())
+            || matches!(kind, "formula_add_input" | "formula_add_output");
+        let default_unit = match self.default_unit_id() {
+            Some(id) => Some(id),
+            None if need_unit => self.default_active_unit(db, scope).await?,
+            None => None,
+        };
         if self.formula_editor.handle_draft_event(
             kind,
             payload,
@@ -221,17 +270,36 @@ impl ProductPanel {
             default_unit,
             &self.formulas,
         )? {
+            self.load_choices(
+                db,
+                scope,
+                self.formula_editor.open,
+                self.routing_editor.open,
+            )
+            .await?;
             return Ok(());
         }
+        let default_resource = if kind == "routing_open" && self.routing_editor.steps.is_empty() {
+            self.default_active_resource(db, scope).await?
+        } else {
+            None
+        };
         let latest_formula = self.formulas.last();
         if self.routing_editor.handle_draft_event(
             kind,
             payload,
             &definition,
             latest_formula,
-            &self.resources,
+            default_resource,
             &self.routings,
         )? {
+            self.load_choices(
+                db,
+                scope,
+                self.formula_editor.open,
+                self.routing_editor.open,
+            )
+            .await?;
             return Ok(());
         }
         Err(bilibi_database::Error::Invalid)
@@ -376,16 +444,19 @@ impl ProductPanel {
     }
 
     fn definition_form(&self) -> Result<Html> {
-        let choices: Vec<Choice> = self
-            .items
-            .iter()
-            .map(|item| Choice::new(&item.title, item.id.to_string()).detail(&item.sku))
-            .collect();
-        let combo = Combobox::new("product-item-id", "product[item_id]")
-            .label("Output item")
-            .value(&self.definition_draft)
-            .placeholder("Search items…")
-            .options(choices);
+        let picker = s::search_picker(
+            "product-item-id",
+            PRODUCT,
+            "item_id",
+            "item_query",
+            "Output item",
+            &self.definition_draft,
+            &self.definition_item_query,
+            self.definition_items
+                .item_choices(&self.definition_item_query),
+            self.definition_items.item_label(&self.definition_draft),
+            Vec::new(),
+        )?;
         let submit = s::render(Button {
             id: "create-definition-submit",
             variant: ButtonVariant::Primary,
@@ -393,13 +464,16 @@ impl ProductPanel {
             body: Html::text("Create product definition"),
             ..Button::default()
         })?;
-        s::render(Form {
+        let form = Form {
             id: "product-form",
-            event: "create_definition",
-            body: s::render(combo)?,
+            event: "search_definition_item",
+            change: true,
+            body: picker,
             actions: submit,
             ..Form::default()
-        })
+        };
+        form.submit_event("create_definition")
+            .map_err(|_| bilibi_database::Error::Internal)
     }
 
     fn definition_card(&self) -> Result<Html> {
@@ -447,8 +521,8 @@ impl ProductPanel {
     fn formulas_card(&self) -> Result<Html> {
         let rows = formula_editor::revision_rows(
             &self.formulas,
-            &self.items,
-            &self.units,
+            &self.label_items,
+            &self.label_units,
             self.can_manage,
         )?;
         let table = s::table_in(
@@ -494,7 +568,7 @@ impl ProductPanel {
         if self.can_manage && self.formula_editor.open {
             parts.push(
                 self.formula_editor
-                    .render_editor(&self.items, &self.units)?,
+                    .render_editor(&self.formula_items, &self.formula_units)?,
             );
         }
         s::render(Stack { parts })
@@ -503,8 +577,8 @@ impl ProductPanel {
     fn routings_card(&self, definition: &Definition) -> Result<Html> {
         let rows = routing_editor::revision_rows(
             &self.routings,
-            &self.items,
-            &self.resources,
+            &self.label_items,
+            &self.label_resources,
             self.can_manage,
         )?;
         let table = s::table_in(
@@ -550,7 +624,8 @@ impl ProductPanel {
         if self.can_manage && self.routing_editor.open {
             parts.push(self.routing_editor.render_editor(
                 definition,
-                &self.items,
+                &self.routing_items,
+                &self.routing_hold_items,
                 &self.resources,
                 self.formulas.last(),
             )?);

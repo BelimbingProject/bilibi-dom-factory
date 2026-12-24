@@ -207,41 +207,27 @@ impl Stock {
         );
         self.company_query = Some(selected.map(|id| id.to_string()).unwrap_or_default());
         let active_company = selected.or(ctx.desk);
-        let catalog_company = if self.is_exceptions_tab()
+        let exception_tab = self.is_exceptions_tab()
             || self.is_transfer_exceptions_tab()
             || self.is_return_exceptions_tab()
-            || self.is_landed_cost_exceptions_tab()
-        {
-            active_company
+            || self.is_landed_cost_exceptions_tab();
+        self.catalog = if exception_tab {
+            Catalog::empty()
         } else {
-            ctx.desk
-        };
-        self.catalog = match catalog_company {
-            Some(company_id) => {
-                let mut catalog = Catalog::load_shell(db, ctx, company_id, &mut self.notice)
-                    .await?
-                    .unwrap_or_else(Catalog::empty);
-                if self.is_exceptions_tab()
-                    || self.is_transfer_exceptions_tab()
-                    || self.is_return_exceptions_tab()
-                {
+            match ctx.desk {
+                Some(company_id) => {
+                    let mut catalog = Catalog::load_shell(db, ctx, company_id, &mut self.notice)
+                        .await?
+                        .unwrap_or_else(Catalog::empty);
+                    if let Some(form) = &self.posting {
+                        catalog
+                            .fill_posting(db, ctx, company_id, form, &mut self.notice)
+                            .await?;
+                    }
                     catalog
-                        .fill_exceptions(
-                            db,
-                            ctx,
-                            company_id,
-                            self.is_transfer_exceptions_tab(),
-                            &mut self.notice,
-                        )
-                        .await?;
-                } else if let Some(form) = &self.posting {
-                    catalog
-                        .fill_posting(db, ctx, company_id, form, &mut self.notice)
-                        .await?;
                 }
-                catalog
+                None => Catalog::empty(),
             }
-            None => Catalog::empty(),
         };
         if self.is_exceptions_tab() {
             self.transfers.load_counts(db, ctx, active_company).await?;
@@ -253,8 +239,8 @@ impl Stock {
                 .list
                 .filters
                 .get("receipt_status")
-                .map(String::as_str)
-                .unwrap_or("");
+                .cloned()
+                .unwrap_or_default();
             let search = self.list.search.clone();
             self.exceptions
                 .load(
@@ -262,16 +248,40 @@ impl Stock {
                     ctx,
                     &mut self.notice,
                     active_company,
-                    status_filter,
+                    &status_filter,
                     &search,
                     self.list.page,
                     self.list.page_size,
                 )
                 .await?;
-            self.list.clamp_to_last_page(
-                self.exceptions.total.div_ceil(self.list.page_size.max(1)),
-                true,
-            );
+            let pages = self.exceptions.total.div_ceil(self.list.page_size.max(1));
+            if self.list.clamp_to_last_page(pages, true) && self.exceptions.total > 0 {
+                self.exceptions
+                    .load(
+                        db,
+                        ctx,
+                        &mut self.notice,
+                        active_company,
+                        &status_filter,
+                        &search,
+                        self.list.page,
+                        self.list.page_size,
+                    )
+                    .await?;
+            }
+            if let Some(company_id) = active_company {
+                let mut item_ids: Vec<i64> = self
+                    .exceptions
+                    .rows
+                    .iter()
+                    .filter_map(|row| row.resolved_item_id)
+                    .collect();
+                item_ids.sort_unstable();
+                item_ids.dedup();
+                self.catalog
+                    .include_materials(db, ctx, &[company_id], &item_ids, &mut self.notice)
+                    .await?;
+            }
             self.rows.clear();
             self.total = 0;
             return Ok(());
@@ -286,8 +296,8 @@ impl Stock {
                 .list
                 .filters
                 .get("transfer_status")
-                .map(String::as_str)
-                .unwrap_or("");
+                .cloned()
+                .unwrap_or_default();
             let search = self.list.search.clone();
             self.transfers
                 .load(
@@ -295,16 +305,40 @@ impl Stock {
                     ctx,
                     &mut self.notice,
                     active_company,
-                    status_filter,
+                    &status_filter,
                     &search,
                     self.list.page,
                     self.list.page_size,
                 )
                 .await?;
-            self.list.clamp_to_last_page(
-                self.transfers.total.div_ceil(self.list.page_size.max(1)),
-                true,
-            );
+            let pages = self.transfers.total.div_ceil(self.list.page_size.max(1));
+            if self.list.clamp_to_last_page(pages, true) && self.transfers.total > 0 {
+                self.transfers
+                    .load(
+                        db,
+                        ctx,
+                        &mut self.notice,
+                        active_company,
+                        &status_filter,
+                        &search,
+                        self.list.page,
+                        self.list.page_size,
+                    )
+                    .await?;
+            }
+            if let Some(company_id) = active_company {
+                let mut item_ids: Vec<i64> = self
+                    .transfers
+                    .rows
+                    .iter()
+                    .filter_map(|row| row.resolved_item_id)
+                    .collect();
+                item_ids.sort_unstable();
+                item_ids.dedup();
+                self.catalog
+                    .include_materials(db, ctx, &[company_id], &item_ids, &mut self.notice)
+                    .await?;
+            }
             self.rows.clear();
             self.total = 0;
             return Ok(());
@@ -319,8 +353,8 @@ impl Stock {
                 .list
                 .filters
                 .get("return_status")
-                .map(String::as_str)
-                .unwrap_or("");
+                .cloned()
+                .unwrap_or_default();
             let search = self.list.search.clone();
             self.returns
                 .load(
@@ -328,16 +362,40 @@ impl Stock {
                     ctx,
                     &mut self.notice,
                     active_company,
-                    status_filter,
+                    &status_filter,
                     &search,
                     self.list.page,
                     self.list.page_size,
                 )
                 .await?;
-            self.list.clamp_to_last_page(
-                self.returns.total.div_ceil(self.list.page_size.max(1)),
-                true,
-            );
+            let pages = self.returns.total.div_ceil(self.list.page_size.max(1));
+            if self.list.clamp_to_last_page(pages, true) && self.returns.total > 0 {
+                self.returns
+                    .load(
+                        db,
+                        ctx,
+                        &mut self.notice,
+                        active_company,
+                        &status_filter,
+                        &search,
+                        self.list.page,
+                        self.list.page_size,
+                    )
+                    .await?;
+            }
+            if let Some(company_id) = active_company {
+                let mut item_ids: Vec<i64> = self
+                    .returns
+                    .rows
+                    .iter()
+                    .filter_map(|row| row.resolved_item_id)
+                    .collect();
+                item_ids.sort_unstable();
+                item_ids.dedup();
+                self.catalog
+                    .include_materials(db, ctx, &[company_id], &item_ids, &mut self.notice)
+                    .await?;
+            }
             self.rows.clear();
             self.total = 0;
             return Ok(());
@@ -350,8 +408,8 @@ impl Stock {
                 .list
                 .filters
                 .get("landed_cost_status")
-                .map(String::as_str)
-                .unwrap_or("");
+                .cloned()
+                .unwrap_or_default();
             let search = self.list.search.clone();
             self.landed_costs
                 .load(
@@ -359,16 +417,27 @@ impl Stock {
                     ctx,
                     &mut self.notice,
                     active_company,
-                    status_filter,
+                    &status_filter,
                     &search,
                     self.list.page,
                     self.list.page_size,
                 )
                 .await?;
-            self.list.clamp_to_last_page(
-                self.landed_costs.total.div_ceil(self.list.page_size.max(1)),
-                true,
-            );
+            let pages = self.landed_costs.total.div_ceil(self.list.page_size.max(1));
+            if self.list.clamp_to_last_page(pages, true) && self.landed_costs.total > 0 {
+                self.landed_costs
+                    .load(
+                        db,
+                        ctx,
+                        &mut self.notice,
+                        active_company,
+                        &status_filter,
+                        &search,
+                        self.list.page,
+                        self.list.page_size,
+                    )
+                    .await?;
+            }
             self.rows.clear();
             self.total = 0;
             return Ok(());
@@ -515,7 +584,7 @@ impl Stock {
             name if ReceivingExceptions::handles_event(name) => {
                 if self
                     .exceptions
-                    .on_event(db, ctx, &self.catalog, &mut self.notice, credential, value)
+                    .on_event(db, ctx, &mut self.notice, credential, value)
                     .await?
                 {
                     self.load(db, ctx).await?;
@@ -524,7 +593,7 @@ impl Stock {
             name if TransferExceptions::handles_event(name) => {
                 if self
                     .transfers
-                    .on_event(db, ctx, &self.catalog, &mut self.notice, credential, value)
+                    .on_event(db, ctx, &mut self.notice, credential, value)
                     .await?
                 {
                     self.load(db, ctx).await?;
@@ -533,7 +602,7 @@ impl Stock {
             name if ReturnExceptions::handles_event(name) => {
                 if self
                     .returns
-                    .on_event(db, ctx, &self.catalog, &mut self.notice, credential, value)
+                    .on_event(db, ctx, &mut self.notice, credential, value)
                     .await?
                 {
                     self.load(db, ctx).await?;

@@ -603,6 +603,13 @@ async fn main() -> Result<(), Error> {
         "paged resources read past the 500 cap in id order",
         ids.len() > 505 && ids.windows(2).all(|w| w[0] < w[1]),
     )?;
+    let found = pd
+        .search_resources(db, &viewer, 1, "page-0504", &[], 20)
+        .await?;
+    verify(
+        "resource search reaches a code past the first 500",
+        found.iter().any(|resource| resource.code == "page-0504"),
+    )?;
     refusal(
         "staff paged read",
         pd.list_resources_after(db, &staff, 1, None, None).await,

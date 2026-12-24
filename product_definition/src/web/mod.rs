@@ -3,6 +3,7 @@
 //! Every write goes through its shared operation contract (`PageContracts`).
 mod formula_editor;
 mod panel;
+mod panel_choices;
 mod process_config;
 mod resources;
 mod routing_editor;

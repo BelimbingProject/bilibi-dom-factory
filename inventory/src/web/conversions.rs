@@ -6,11 +6,28 @@ use super::{
 };
 use crate::{Conversion, Material, Unit};
 use bilibi_ui::{
-    choices, BuiltinColumn, Cell, CreateButton, Field, Form as UiForm, InputKind, Modal,
-    ModalWidth, SectionHeading,
+    list_state::PageCounts, BuiltinColumn, Cell, CreateButton, Field, FilterToolbar,
+    Form as UiForm, ListSpec, ListState, Modal, ModalWidth, Pagination, PickerHit, RecordPicker,
+    RecordState, RelatedRecord, SectionHeading, TableEmpty, ToolbarControl,
 };
 use serde_json::json;
-use std::collections::BTreeMap;
+use std::{
+    collections::BTreeMap,
+    sync::{Arc, LazyLock},
+};
+
+const PAGE_SIZES: [u64; 3] = [25, 50, 100];
+static SPEC: LazyLock<Arc<ListSpec>> = LazyLock::new(|| {
+    ListSpec {
+        page_sizes: PAGE_SIZES.to_vec(),
+        default_page_size: 25,
+        omit_blank: vec!["search".into()],
+        omit_defaults: true,
+        ..ListSpec::default()
+    }
+    .shared()
+    .expect("conversions list spec")
+});
 
 const PUBLISH_FIELDS: &[(&str, &str, &str)] = &[
     ("unit_id", "conversion_unit_id", "Unit"),
@@ -20,6 +37,7 @@ const PUBLISH_FIELDS: &[(&str, &str, &str)] = &[
 #[derive(Clone, Default)]
 struct PublishDraft {
     unit_id: String,
+    unit_query: String,
     factor: String,
     errors: ModalErrors,
 }
@@ -29,14 +47,21 @@ pub(super) struct Conversions {
     publish: Option<PublishDraft>,
     materials: Vec<Material>,
     units: Vec<Unit>,
+    selected_unit: Option<Unit>,
     selected: Option<Material>,
     conversions: Vec<Conversion>,
+    list: ListState,
+    total: u64,
     material_columns: ListColumns,
     version_columns: ListColumns,
 }
 
 impl Conversions {
-    pub(super) async fn open(db: &bilibi_database::Db, ctx: &Ctx<'_>) -> Result<Self> {
+    pub(super) async fn open(
+        db: &bilibi_database::Db,
+        ctx: &Ctx<'_>,
+        query: &std::collections::HashMap<String, String>,
+    ) -> Result<Self> {
         let mount = |id: &str, columns: Vec<BuiltinColumn>| {
             ListColumns::mount(id, columns).map_err(|_| Error::Internal)
         };
@@ -45,8 +70,11 @@ impl Conversions {
             publish: None,
             materials: Vec::new(),
             units: Vec::new(),
+            selected_unit: None,
             selected: None,
             conversions: Vec::new(),
+            list: ListState::parse(query, SPEC.clone()).map_err(|_| Error::Internal)?,
+            total: 0,
             material_columns: mount(
                 "conversion-materials",
                 vec![
@@ -67,31 +95,101 @@ impl Conversions {
         Ok(page)
     }
 
+    pub(super) fn query(&self) -> std::collections::HashMap<String, String> {
+        self.list.to_params()
+    }
+
+    pub(super) async fn apply_params(
+        &mut self,
+        db: &bilibi_database::Db,
+        ctx: &Ctx<'_>,
+        query: &std::collections::HashMap<String, String>,
+    ) -> Result<()> {
+        self.list = ListState::parse(query, SPEC.clone()).map_err(|_| Error::Internal)?;
+        self.notice.error = None;
+        self.refresh(db, ctx).await
+    }
+
     async fn load(&mut self, db: &bilibi_database::Db, ctx: &Ctx<'_>) -> Result<()> {
         self.materials.clear();
-        self.units.clear();
+        self.total = 0;
         if ctx.can_view(db).await? {
             let inventory = ctx.inventory();
-            let loaded = async {
-                Ok::<_, crate::Error>((
-                    inventory
-                        .list_materials(db, ctx.scope, ctx.company(), ROWS)
-                        .await?,
-                    inventory
-                        .list_units(db, ctx.scope, ctx.company(), ROWS)
-                        .await?,
-                ))
-            }
-            .await;
-            if let Some((materials, units)) = self.notice.take(loaded)? {
-                self.materials = materials;
-                self.units = units;
+            let limit = self.list.page_size as i64;
+            let offset = self.list.offset() as i64;
+            let loaded = inventory
+                .list_materials_page(
+                    db,
+                    ctx.scope,
+                    ctx.company(),
+                    &self.list.search,
+                    limit,
+                    offset,
+                )
+                .await;
+            if let Some((mut rows, total)) = self.notice.take(loaded)? {
+                self.total = total.max(0) as u64;
+                let pages = self.total.div_ceil(self.list.page_size.max(1));
+                if self.list.clamp_to_last_page(pages, true)
+                    && self.total > 0
+                    && self.list.offset() as i64 != offset
+                {
+                    if let Some((clamped, _)) = self.notice.take(
+                        inventory
+                            .list_materials_page(
+                                db,
+                                ctx.scope,
+                                ctx.company(),
+                                &self.list.search,
+                                limit,
+                                self.list.offset() as i64,
+                            )
+                            .await,
+                    )? {
+                        rows = clamped;
+                    } else {
+                        rows.clear();
+                    }
+                }
+                self.materials = rows.into_iter().map(|row| row.material).collect();
             }
         } else {
             self.notice.denied("view conversions");
         }
         self.material_columns
             .load(&self.materials, |material| material.item_id.to_string());
+        self.load_units(db, ctx).await?;
+        Ok(())
+    }
+
+    async fn load_units(&mut self, db: &bilibi_database::Db, ctx: &Ctx<'_>) -> Result<()> {
+        self.units.clear();
+        self.selected_unit = None;
+        let Some(draft) = &self.publish else {
+            return Ok(());
+        };
+        let selected_id = draft.unit_id.parse::<i64>().ok().filter(|id| *id > 0);
+        let query = draft.unit_query.clone();
+        if let Some(units) = self.notice.take(
+            ctx.inventory()
+                .search_unit_choices(db, ctx.scope, ctx.company(), &query, &[], 50)
+                .await,
+        )? {
+            self.units = units;
+        }
+        if let Some(id) = selected_id.filter(|id| !self.units.iter().any(|unit| unit.id == *id)) {
+            match ctx
+                .inventory()
+                .get_unit(db, ctx.scope, ctx.company(), id)
+                .await
+            {
+                Ok(unit) => self.selected_unit = Some(unit),
+                Err(crate::Error::UnitNotFound) => {}
+                Err(error) => {
+                    let _ = self.notice.take(Err::<(), _>(error))?;
+                }
+            }
+        }
         Ok(())
     }
 
@@ -99,16 +197,18 @@ impl Conversions {
     pub(super) async fn refresh(&mut self, db: &bilibi_database::Db, ctx: &Ctx<'_>) -> Result<()> {
         self.load(db, ctx).await?;
         if let Some(item_id) = self.selected.as_ref().map(|material| material.item_id) {
-            self.selected = self
-                .materials
-                .iter()
-                .find(|material| material.item_id == item_id)
-                .cloned();
-            if let Some(material) = self.selected.clone() {
-                self.load_versions(db, ctx, material).await?;
-            } else {
-                self.conversions.clear();
-                self.publish = None;
+            match ctx
+                .inventory()
+                .get_material(db, ctx.scope, ctx.company(), item_id)
+                .await
+            {
+                Ok(material) => self.load_versions(db, ctx, material).await?,
+                Err(error) => {
+                    self.selected = None;
+                    self.conversions.clear();
+                    self.publish = None;
+                    let _ = self.notice.take(Err::<(), _>(error))?;
+                }
             }
         }
         Ok(())
@@ -141,6 +241,7 @@ impl Conversions {
         material: Material,
     ) -> Result<()> {
         self.publish = None;
+        self.units.clear();
         self.load_versions(db, ctx, material).await
     }
 
@@ -154,8 +255,53 @@ impl Conversions {
         match event(value)? {
             "grid_materials" => grid(&mut self.material_columns, value)?,
             "grid_versions" => grid(&mut self.version_columns, value)?,
+            "filters" => {
+                let posted = params::form_values_checked(
+                    value,
+                    bilibi_ui::list_state::FILTERS_FORM,
+                    params::FIELD_LIMIT,
+                )
+                .map_err(Error::refused)?;
+                self.list.apply_filters(&posted);
+                self.notice.error = None;
+                self.refresh(db, ctx).await?;
+            }
+            "page" => {
+                self.list
+                    .put_page(value.get("page").and_then(Value::as_str));
+                self.refresh(db, ctx).await?;
+            }
+            "clear_filters" => {
+                self.list.apply_filters(&std::collections::HashMap::from([(
+                    "search".into(),
+                    String::new(),
+                )]));
+                self.notice.error = None;
+                self.refresh(db, ctx).await?;
+            }
             "clear-flash" => self.notice.flash = None,
-            "close_publish" => self.publish = None,
+            "close_publish" => {
+                self.publish = None;
+                self.units.clear();
+            }
+            "refresh_publish" => {
+                if let Some(draft) = self.publish.as_mut() {
+                    if let Ok(posted) =
+                        params::form_values_checked(value, "conversion", params::FIELD_LIMIT)
+                    {
+                        if let Some(unit_id) = posted.get("unit_id") {
+                            draft.unit_id = unit_id.clone();
+                        }
+                        if let Some(factor) = posted.get("factor") {
+                            draft.factor = factor.clone();
+                        }
+                        if let Some(query) = posted.get("unit_query") {
+                            draft.unit_query = query.clone();
+                        }
+                    }
+                }
+                self.load_units(db, ctx).await?;
+            }
             "select" => {
                 if !ctx.can_view(db).await? {
                     self.notice.denied("view conversions");
@@ -175,12 +321,14 @@ impl Conversions {
             "open_publish" => {
                 if !ctx.can_manage(db).await? {
                     self.publish = None;
+                    self.units.clear();
                     self.notice.denied("manage conversions");
                     return Ok(());
                 }
                 if self.selected.is_some() {
                     self.publish = Some(PublishDraft::default());
                     self.notice.error = None;
+                    self.load_units(db, ctx).await?;
                 } else {
                     self.notice.say("Select a material first.");
                 }
@@ -209,8 +357,14 @@ impl Conversions {
             .map_err(bilibi_database::Error::refused)?;
         let unit_id_raw = posted.get("unit_id").cloned().unwrap_or_default();
         let factor = posted.get("factor").cloned().unwrap_or_default();
+        let unit_query = posted
+            .get("unit_query")
+            .cloned()
+            .or_else(|| self.publish.as_ref().map(|draft| draft.unit_query.clone()))
+            .unwrap_or_default();
         let Some(material) = self.selected.clone() else {
             self.publish = None;
+            self.units.clear();
             self.notice.say("Select a material first.");
             return Ok(());
         };
@@ -226,12 +380,14 @@ impl Conversions {
             }
             self.publish = Some(PublishDraft {
                 unit_id: unit_id_raw,
+                unit_query,
                 factor,
                 errors: ModalErrors {
                     banner: None,
                     fields,
                 },
             });
+            self.load_units(db, ctx).await?;
             return Ok(());
         }
         let unit_id = parsed_unit.expect("checked above");
@@ -251,15 +407,18 @@ impl Conversions {
             Ok(_) => {
                 self.select(db, ctx, material).await?;
                 self.publish = None;
+                self.units.clear();
                 self.notice.saved("Conversion version saved.");
             }
             Err(err) => {
                 let errors = conversion_modal_errors(err)?;
                 self.publish = Some(PublishDraft {
                     unit_id: unit_id_raw,
+                    unit_query,
                     factor,
                     errors,
                 });
+                self.load_units(db, ctx).await?;
             }
         }
         Ok(())
@@ -284,19 +443,65 @@ impl Conversions {
                 Ok(row)
             })
             .collect::<Result<Vec<_>>>()?;
-        let mut body = list(
-            "conversion-materials",
-            "conversion-materials-table",
-            "Materials",
-            &self.material_columns,
-            "grid_materials",
-            rows,
+        let searching = !self.list.search.trim().is_empty();
+        let mut body = render(FilterToolbar {
+            class: "mt-4",
+            ..FilterToolbar::new(
+                "conversion-filters",
+                vec![ToolbarControl::search(
+                    "conversion-search",
+                    "search",
+                    "Search",
+                    &self.list.search,
+                    "Search SKU or name",
+                )],
+            )
+        })?;
+        let empty = if searching {
+            let mut empty = EmptyState::missing(
+                "No materials match",
+                "Clear the search to see every material.",
+            );
+            empty.action = action(
+                "conversion-clear-filters",
+                "Clear search",
+                "clear_filters",
+                None,
+            )?;
+            empty
+        } else {
             EmptyState::missing(
                 "No materials",
                 "Register a material before defining conversions.",
-            ),
-            true,
-        )?;
+            )
+        };
+        let none = rows.is_empty();
+        let mut table = FlexTable::new(
+            "conversion-materials-table",
+            self.material_columns.flex_columns(),
+            rows,
+        )
+        .pagination(Pagination::new(
+            "conversion-pagination",
+            PageCounts::new(self.list.page, self.list.page_size, self.total),
+            &PAGE_SIZES,
+        ));
+        table.event = "grid_materials";
+        table.zoom = self.material_columns.zoom;
+        table.suggestions = self.material_columns.flex_suggestions();
+        table.caption = "Materials";
+        table.framed = false;
+        table.actions = true;
+        if none {
+            table.empty = Some(TableEmpty::State(empty));
+        }
+        body.push(&render(Card {
+            id: "conversion-materials",
+            inner_class: "p-0",
+            class: "mt-5",
+            body: render(table)?,
+            ..Card::default()
+        })?);
         if let Some(selected) = &self.selected {
             body.push(&self.versions(selected, manage)?);
             if manage {
@@ -379,32 +584,35 @@ impl Conversions {
     }
 
     fn publish_modal(&self, selected: &Material, draft: &PublishDraft) -> Result<Html> {
-        let units: Vec<(String, String)> = self
+        let units: Vec<bilibi_ui::Choice> = self
             .units
             .iter()
             .filter(|unit| !unit.retired && unit.id != selected.native_unit.id)
             .map(|unit| {
-                (
+                bilibi_ui::Choice::new(
                     format!("{} ({})", unit.name, unit.code),
                     unit.id.to_string(),
                 )
             })
             .collect();
+        let selected_label = self
+            .units
+            .iter()
+            .chain(self.selected_unit.iter())
+            .find(|unit| unit.id.to_string() == draft.unit_id)
+            .map(|unit| format!("{} ({})", unit.name, unit.code));
         let mut fields = draft.errors.render_feedback(
             "conversion-error-summary",
             "conversion-error-alert",
             PUBLISH_FIELDS,
         )?;
-        let mut unit_field = Field::in_form("conversion", "unit_id")
-            .kind(InputKind::Select)
-            .label("Unit")
-            .prompt("Choose a unit")
-            .options(choices(&units))
-            .value(&draft.unit_id)
-            .errors(draft.errors.field_errors("unit_id", "Unit"))
-            .required();
-        unit_field.attrs.autofocus = true;
-        fields.push(&render(unit_field)?);
+        fields.push(&unit_picker(
+            &draft.unit_id,
+            &draft.unit_query,
+            units,
+            selected_label,
+            &draft.errors.field_errors("unit_id", "Unit"),
+        )?);
         fields.push(&render(
             Field::in_form("conversion", "factor")
                 .label("Factor")
@@ -432,7 +640,8 @@ impl Conversions {
         )?);
         let form = UiForm {
             id: "conversion-form",
-            event: "save_conversion",
+            event: "refresh_publish",
+            change: true,
             body: fields,
             actions,
             ..UiForm::default()
@@ -454,6 +663,60 @@ impl Conversions {
             ..Modal::default()
         })
     }
+}
+
+fn unit_picker(
+    value: &str,
+    query: &str,
+    options: Vec<bilibi_ui::Choice>,
+    selected_label: Option<String>,
+    errors: &[String],
+) -> Result<Html> {
+    let selected = (!value.is_empty()).then(|| {
+        let text = selected_label.unwrap_or_else(|| format!("Unit {value}"));
+        (
+            value,
+            RelatedRecord::new(
+                "conversion-unit-pill",
+                "",
+                value,
+                RecordState::Named {
+                    label: text,
+                    href: None,
+                },
+            ),
+        )
+    });
+    let hits: Vec<PickerHit> = options
+        .into_iter()
+        .map(|choice| PickerHit {
+            value: choice.value,
+            label: choice.label,
+            kind_label: choice.detail,
+            instant: None,
+        })
+        .collect();
+    render(
+        RecordPicker::new(
+            "conversion_unit_id",
+            "conversion",
+            "unit_id",
+            "Unit",
+            query,
+            &hits,
+            selected,
+            ("", ""),
+            errors.to_vec(),
+        )
+        .search_name("conversion[unit_query]")
+        .open_on_focus()
+        .required()
+        .form_choice(
+            Field::in_form("conversion", "unit_id")
+                .id("conversion_unit_id-value")
+                .value(value),
+        ),
+    )
 }
 
 fn conversion_modal_errors(error: bilibi_agent_api::Error) -> Result<ModalErrors> {

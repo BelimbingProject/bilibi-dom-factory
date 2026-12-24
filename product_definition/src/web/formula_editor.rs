@@ -1,14 +1,14 @@
 //! Guided visual Formula & BOM Properties editor for Factory's product panel.
 //! Replaces raw JSON editing with structured, validated row forms using Platform
-//! base/ui components only (`Combobox`, `Field`, `Form`, `ErrorSummary`, `Fold`).
+//! base/ui components only (`RecordPicker`, `Field`, `Form`, `ErrorSummary`, `Fold`).
 use super::shared::{
-    self as s, errors_for, grid_combobox, grid_field, hidden_row, icon_action, push_error, render,
-    ButtonRow, Grid2, ProcessConfigDraft, ProcessEvents, PropertyDraft, Result, RowBox, Stack,
-    SubSection, ToleranceDraft,
+    self as s, errors_for, grid_field, hidden_row, icon_action, push_error, render, search_picker,
+    ButtonRow, Grid2, PickerChoices, ProcessConfigDraft, ProcessEvents, PropertyDraft, Result,
+    RowBox, Stack, SubSection, ToleranceDraft,
 };
 use crate::{Definition, FormulaRevision};
 use bilibi_factory_inventory::{Item, Unit};
-use bilibi_ui::{Button, ButtonVariant, Choice, EmptyState, ErrorSummary, FlexRow, Html};
+use bilibi_ui::{Button, ButtonVariant, EmptyState, ErrorSummary, FlexRow, Html};
 use rust_decimal::Decimal;
 use serde_json::{json, Map, Value};
 use std::{collections::HashMap, str::FromStr};
@@ -16,7 +16,9 @@ use std::{collections::HashMap, str::FromStr};
 #[derive(Clone, Debug, Default)]
 pub(super) struct LineDraft {
     pub(super) item_id: String,
+    pub(super) item_query: String,
     pub(super) unit_id: String,
+    pub(super) unit_query: String,
     pub(super) quantity: String,
     pub(super) output_role: String,
     pub(super) hold_hours: String,
@@ -45,7 +47,7 @@ impl FormulaEditor {
             unit_id: default_unit.map(|u| u.to_string()).unwrap_or_default(),
             quantity: "1".into(),
             output_role: "primary".into(),
-            hold_hours: String::new(),
+            ..LineDraft::default()
         }];
         self.process = ProcessConfigDraft::default();
         self.clear_errors();
@@ -70,6 +72,7 @@ impl FormulaEditor {
                 quantity: line.quantity.clone(),
                 output_role: line.output_role.clone().unwrap_or_default(),
                 hold_hours,
+                ..LineDraft::default()
             };
             if line.role == "input" {
                 self.inputs.push(draft);
@@ -131,7 +134,13 @@ impl FormulaEditor {
                 if let Some(idx) = posted.get("row").and_then(|v| v.parse::<usize>().ok()) {
                     if let Some(row) = self.inputs.get_mut(idx) {
                         row.item_id = s::pick(&posted, "item_id");
+                        if posted.contains_key("item_query") {
+                            row.item_query = s::pick(&posted, "item_query");
+                        }
                         row.unit_id = s::pick(&posted, "unit_id");
+                        if posted.contains_key("unit_query") {
+                            row.unit_query = s::pick(&posted, "unit_query");
+                        }
                         row.quantity = s::pick(&posted, "quantity");
                         row.hold_hours = s::pick(&posted, "hold_hours");
                     }
@@ -156,7 +165,13 @@ impl FormulaEditor {
                 if let Some(idx) = posted.get("row").and_then(|v| v.parse::<usize>().ok()) {
                     if let Some(row) = self.outputs.get_mut(idx) {
                         row.item_id = s::pick(&posted, "item_id");
+                        if posted.contains_key("item_query") {
+                            row.item_query = s::pick(&posted, "item_query");
+                        }
                         row.unit_id = s::pick(&posted, "unit_id");
+                        if posted.contains_key("unit_query") {
+                            row.unit_query = s::pick(&posted, "unit_query");
+                        }
                         row.quantity = s::pick(&posted, "quantity");
                         row.output_role = s::pick(&posted, "output_role");
                     }
@@ -226,6 +241,9 @@ impl FormulaEditor {
                 if let Some(idx) = posted.get("row").and_then(|v| v.parse::<usize>().ok()) {
                     if let Some(row) = self.process.hold_rules.get_mut(idx) {
                         row.item_id = s::pick(&posted, "item_id");
+                        if posted.contains_key("item_query") {
+                            row.item_query = s::pick(&posted, "item_query");
+                        }
                         row.hours = s::pick(&posted, "hours");
                     }
                 }
@@ -422,19 +440,14 @@ impl FormulaEditor {
         }))
     }
 
-    pub(super) fn render_editor(&self, items: &[Item], units: &[Unit]) -> Result<Html> {
+    pub(super) fn render_editor(
+        &self,
+        items: &PickerChoices<Item>,
+        units: &PickerChoices<Unit>,
+    ) -> Result<Html> {
         if !self.open {
             return Ok(Html::EMPTY);
         }
-        let item_choices: Vec<Choice> = items
-            .iter()
-            .map(|item| Choice::new(&item.title, item.id.to_string()).detail(&item.sku))
-            .collect();
-        let unit_choices: Vec<Choice> = units
-            .iter()
-            .filter(|unit| !unit.retired)
-            .map(|unit| Choice::new(&unit.name, unit.id.to_string()).detail(&unit.code))
-            .collect();
 
         let mut parts = Vec::new();
         if !self.summary.items.is_empty() {
@@ -446,24 +459,30 @@ impl FormulaEditor {
         for (idx, row) in self.inputs.iter().enumerate() {
             let dom = format!("formula-in-{idx}");
             let mut body = hidden_row("fin", &dom, idx)?;
-            let mut item = grid_combobox(
-                format!("{dom}-item"),
-                "fin[item_id]".into(),
+            let item = search_picker(
+                &format!("{dom}-item"),
+                "fin",
+                "item_id",
+                "item_query",
                 "Ingredient item",
                 &row.item_id,
-                "Search items…",
-                item_choices.clone(),
-            );
-            item.errors = errors_for(&self.errors, &format!("{dom}-item"));
-            let mut unit = grid_combobox(
-                format!("{dom}-unit"),
-                "fin[unit_id]".into(),
+                &row.item_query,
+                items.item_choices(&row.item_query),
+                items.item_label(&row.item_id),
+                errors_for(&self.errors, &format!("{dom}-item")),
+            )?;
+            let unit = search_picker(
+                &format!("{dom}-unit"),
+                "fin",
+                "unit_id",
+                "unit_query",
                 "Unit",
                 &row.unit_id,
-                "Search units…",
-                unit_choices.clone(),
-            );
-            unit.errors = errors_for(&self.errors, &format!("{dom}-unit"));
+                &row.unit_query,
+                units.unit_choices(&row.unit_query),
+                units.unit_label(&row.unit_id),
+                errors_for(&self.errors, &format!("{dom}-unit")),
+            )?;
             let mut qty = grid_field(
                 format!("{dom}-qty"),
                 "fin[quantity]".into(),
@@ -483,7 +502,7 @@ impl FormulaEditor {
                 .push(("inputmode".into(), "numeric".into()));
             hold.errors = errors_for(&self.errors, &format!("{dom}-hold"));
             body.push(&render(Grid2 {
-                parts: vec![render(item)?, render(unit)?],
+                parts: vec![item, unit],
             })?);
             body.push(&render(Grid2 {
                 parts: vec![render(qty)?, render(hold)?],
@@ -535,24 +554,30 @@ impl FormulaEditor {
         for (idx, row) in self.outputs.iter().enumerate() {
             let dom = format!("formula-out-{idx}");
             let mut body = hidden_row("fout", &dom, idx)?;
-            let mut item = grid_combobox(
-                format!("{dom}-item"),
-                "fout[item_id]".into(),
+            let item = search_picker(
+                &format!("{dom}-item"),
+                "fout",
+                "item_id",
+                "item_query",
                 "Output item",
                 &row.item_id,
-                "Search items…",
-                item_choices.clone(),
-            );
-            item.errors = errors_for(&self.errors, &format!("{dom}-item"));
-            let mut unit = grid_combobox(
-                format!("{dom}-unit"),
-                "fout[unit_id]".into(),
+                &row.item_query,
+                items.item_choices(&row.item_query),
+                items.item_label(&row.item_id),
+                errors_for(&self.errors, &format!("{dom}-item")),
+            )?;
+            let unit = search_picker(
+                &format!("{dom}-unit"),
+                "fout",
+                "unit_id",
+                "unit_query",
                 "Unit",
                 &row.unit_id,
-                "Search units…",
-                unit_choices.clone(),
-            );
-            unit.errors = errors_for(&self.errors, &format!("{dom}-unit"));
+                &row.unit_query,
+                units.unit_choices(&row.unit_query),
+                units.unit_label(&row.unit_id),
+                errors_for(&self.errors, &format!("{dom}-unit")),
+            )?;
             let mut qty = grid_field(
                 format!("{dom}-qty"),
                 "fout[quantity]".into(),
@@ -569,7 +594,7 @@ impl FormulaEditor {
             )
             .placeholder("Example: primary, trim, waste");
             body.push(&render(Grid2 {
-                parts: vec![render(item)?, render(unit)?],
+                parts: vec![item, unit],
             })?);
             body.push(&render(Grid2 {
                 parts: vec![render(qty)?, render(role)?],

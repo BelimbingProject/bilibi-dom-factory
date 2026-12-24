@@ -318,7 +318,10 @@ fn location_combo(
     ))
 }
 
-fn search_combo(
+#[allow(clippy::too_many_arguments)]
+pub(super) fn search_picker(
+    id: &str,
+    form: &str,
     key: &str,
     query_key: &str,
     label: &str,
@@ -326,14 +329,15 @@ fn search_combo(
     query: &str,
     hint: &str,
     options: Vec<Choice>,
+    selected_label: Option<String>,
     errors: &[String],
 ) -> Result<Html> {
-    let id = format!("posting_{key}");
     let selected = (!value.is_empty()).then(|| {
         let text = options
             .iter()
             .find(|choice| choice.value == value)
             .map(Choice::text)
+            .or(selected_label)
             .unwrap_or_else(|| format!("#{value}"));
         (
             value,
@@ -358,8 +362,8 @@ fn search_combo(
         })
         .collect();
     let mut picker = RecordPicker::new(
-        &id,
-        "posting",
+        id,
+        form,
         key,
         label,
         query,
@@ -368,10 +372,10 @@ fn search_combo(
         ("", ""),
         errors.to_vec(),
     )
-    .search_name(format!("posting[{query_key}]"))
+    .search_name(format!("{form}[{query_key}]"))
     .open_on_focus()
     .form_choice(
-        Field::in_form("posting", key)
+        Field::in_form(form, key)
             .id(format!("{id}-value"))
             .value(value),
     );
@@ -379,6 +383,32 @@ fn search_combo(
         picker = picker.hint(hint);
     }
     super::render(picker)
+}
+
+#[allow(clippy::too_many_arguments)]
+fn search_combo(
+    key: &str,
+    query_key: &str,
+    label: &str,
+    value: &str,
+    query: &str,
+    hint: &str,
+    options: Vec<Choice>,
+    errors: &[String],
+) -> Result<Html> {
+    search_picker(
+        &format!("posting_{key}"),
+        "posting",
+        key,
+        query_key,
+        label,
+        value,
+        query,
+        hint,
+        options,
+        None,
+        errors,
+    )
 }
 
 fn combo(

@@ -42,6 +42,60 @@ fn read(row: &Row) -> Location {
     }
 }
 
+pub(crate) async fn search_choices(
+    client: &(impl GenericClient + Sync),
+    scope: &Scope,
+    company_id: i64,
+    search: &str,
+    selected: &[i64],
+    limit: i64,
+) -> Result<Vec<Location>, Error> {
+    readable(client, scope, company_id).await?;
+    let limit = limit.clamp(1, crate::MAXIMUM_LIMIT);
+    let search = crate::needle(search);
+    let sql = format!(
+        "SELECT {COLUMNS} FROM factory_inventory_locations
+         WHERE tenant_id=$1 AND company_id=$2
+           AND (($3 = '' OR strpos(lower(code), $3) > 0 OR strpos(lower(name), $3) > 0)
+                OR id = ANY($4))
+         ORDER BY (id = ANY($4)) DESC, code
+         LIMIT $5"
+    );
+    Ok(client
+        .query(
+            &sql,
+            &[&scope.tenant(), &company_id, &search, &selected, &limit],
+        )
+        .await?
+        .iter()
+        .map(read)
+        .collect())
+}
+
+pub(crate) async fn get_by_code(
+    client: &(impl GenericClient + Sync),
+    scope: &Scope,
+    company_id: i64,
+    code: &str,
+) -> Result<Option<Location>, Error> {
+    readable(client, scope, company_id).await?;
+    let code = code.trim().to_uppercase();
+    if code.is_empty() {
+        return Ok(None);
+    }
+    Ok(client
+        .query_opt(
+            &format!(
+                "SELECT {COLUMNS} FROM factory_inventory_locations
+                 WHERE tenant_id=$1 AND company_id=$2 AND code=$3"
+            ),
+            &[&scope.tenant(), &company_id, &code],
+        )
+        .await?
+        .as_ref()
+        .map(read))
+}
+
 pub(crate) async fn list(
     client: &(impl GenericClient + Sync),
     scope: &Scope,

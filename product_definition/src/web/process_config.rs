@@ -1,17 +1,15 @@
 //! Structured `process_config` draft, validation, rendering, and human-readable
 //! summary shared by the Formula and Routing editors.
 use super::shared::{
-    errors_for, grid_combobox, grid_field, hidden_row, icon_action, push_error, render, Grid2,
-    Grid3, Result, RowBox, Stack, SubSection,
+    errors_for, grid_field, hidden_row, icon_action, push_error, render, search_picker, Grid2,
+    Grid3, PickerChoices, Result, RowBox, Stack, SubSection,
 };
 use bilibi_factory_inventory::Item;
-use bilibi_ui::{Button, Choice, EmptyState, ErrorSummary, Fold, Form, Html};
+use bilibi_ui::{Button, EmptyState, ErrorSummary, Fold, Form, Html};
 use rust_decimal::Decimal;
 use serde_json::{json, Map, Value};
-use std::{
-    collections::{HashMap, HashSet},
-    str::FromStr,
-};
+use std::collections::{HashMap, HashSet};
+use std::str::FromStr;
 
 /// Original typed JSON value retained when cloning a revision so untouched
 /// non-string values (booleans, numbers, structured tolerances) round-trip
@@ -50,6 +48,7 @@ pub(super) struct ToleranceDraft {
 #[derive(Clone, Debug, Default)]
 pub(super) struct HoldRuleDraft {
     pub(super) item_id: String,
+    pub(super) item_query: String,
     pub(super) hours: String,
 }
 
@@ -161,6 +160,7 @@ impl ProcessConfigDraft {
                     if let Some(hours) = entry.get("hours").and_then(Value::as_i64) {
                         draft.push(HoldRuleDraft {
                             item_id: item_key.clone(),
+                            item_query: String::new(),
                             hours: hours.to_string(),
                         });
                     }
@@ -495,7 +495,7 @@ impl ProcessConfigDraft {
     pub(super) fn render_process_fold(
         &self,
         prefix: &str,
-        items: &[Item],
+        items: &PickerChoices<Item>,
         events: ProcessEvents<'_>,
         errors: &HashMap<String, Vec<String>>,
     ) -> Result<Html> {
@@ -570,23 +570,22 @@ impl ProcessConfigDraft {
             body: render(Stack { parts: tol_rows })?,
         })?);
 
-        let item_choices: Vec<Choice> = items
-            .iter()
-            .map(|item| Choice::new(&item.title, item.id.to_string()).detail(&item.sku))
-            .collect();
         let mut hold_rows = Vec::new();
         for (idx, rule) in self.hold_rules.iter().enumerate() {
             let dom = format!("{prefix}-hold-{idx}");
             let mut body = hidden_row("hold", &dom, idx)?;
-            let mut item_box = grid_combobox(
-                format!("{dom}-item"),
-                "hold[item_id]".into(),
+            let item_box = search_picker(
+                &format!("{dom}-item"),
+                "hold",
+                "item_id",
+                "item_query",
                 "Material item",
                 &rule.item_id,
-                "Search items…",
-                item_choices.clone(),
-            );
-            item_box.errors = errors_for(errors, &format!("{dom}-item"));
+                &rule.item_query,
+                items.item_choices(&rule.item_query),
+                items.item_label(&rule.item_id),
+                errors_for(errors, &format!("{dom}-item")),
+            )?;
             let mut hours = grid_field(
                 format!("{dom}-hours"),
                 "hold[hours]".into(),
@@ -599,7 +598,7 @@ impl ProcessConfigDraft {
                 .push(("inputmode".into(), "numeric".into()));
             hours.errors = errors_for(errors, &format!("{dom}-hours"));
             body.push(&render(Grid2 {
-                parts: vec![render(item_box)?, render(hours)?],
+                parts: vec![item_box, render(hours)?],
             })?);
             let form_html = render(Form {
                 id: &format!("{dom}-form"),

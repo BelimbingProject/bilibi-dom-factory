@@ -19,6 +19,8 @@ use std::{
 };
 
 pub(super) const PAGE_SIZES: [u64; 3] = [25, 50, 100];
+const CHOICE_PAGE: i64 = 50;
+const CORE_SCAN_CAP: i64 = 2_000;
 static SPEC: LazyLock<Arc<ListSpec>> = LazyLock::new(|| {
     ListSpec {
         page_sizes: PAGE_SIZES.to_vec(),
@@ -44,11 +46,13 @@ pub(super) struct CreateDraft {
     pub(super) code: String,
     pub(super) kind: String,
     pub(super) product_id: String,
+    pub(super) product_query: String,
     pub(super) formula_version: String,
     pub(super) routing_version: String,
     pub(super) demand_ref: String,
     pub(super) target_quantity: String,
     pub(super) target_unit_id: String,
+    pub(super) unit_query: String,
     pub(super) due_on: String,
     pub(super) errors: HashMap<String, Vec<String>>,
     pub(super) summary: ErrorSummary,
@@ -59,11 +63,13 @@ impl CreateDraft {
         self.code.clear();
         self.kind = "order".into();
         self.product_id.clear();
+        self.product_query.clear();
         self.formula_version.clear();
         self.routing_version.clear();
         self.demand_ref.clear();
         self.target_quantity.clear();
         self.target_unit_id.clear();
+        self.unit_query.clear();
         self.due_on.clear();
         self.clear_errors();
     }
@@ -83,9 +89,11 @@ pub(super) struct OrdersList {
     pub(super) total: u64,
     pub(super) product_names: HashMap<i64, (String, String)>,
     pub(super) definitions: Vec<Definition>,
+    pub(super) definition_names: HashMap<i64, (String, String)>,
     pub(super) formulas: Vec<FormulaRevision>,
     pub(super) routings: Vec<RoutingRevision>,
     pub(super) units: Vec<Unit>,
+    pub(super) selected_unit: Option<Unit>,
     pub(super) can_manage: bool,
     pub(super) draft: CreateDraft,
     pub(super) error: Option<String>,
@@ -120,9 +128,11 @@ impl OrdersList {
             total: 0,
             product_names: HashMap::new(),
             definitions: Vec::new(),
+            definition_names: HashMap::new(),
             formulas: Vec::new(),
             routings: Vec::new(),
             units: Vec::new(),
+            selected_unit: None,
             can_manage: false,
             draft: CreateDraft {
                 kind: "order".into(),
@@ -152,9 +162,11 @@ impl OrdersList {
         self.draft.open = false;
         self.draft.clear_errors();
         self.definitions.clear();
+        self.definition_names.clear();
         self.formulas.clear();
         self.routings.clear();
         self.units.clear();
+        self.selected_unit = None;
     }
 
     pub(super) async fn load(&mut self, db: &Db, scope: &Scope) -> Result<()> {
@@ -228,46 +240,200 @@ impl OrdersList {
                 return Ok(());
             }
         }
-        if self.draft.open && self.can_manage {
-            if let Some(company) = s::one_company(scope, &listed) {
-                self.load_create_choices(db, scope, company).await?;
-            }
-        }
         Ok(())
     }
 
-    async fn load_create_choices(&mut self, db: &Db, scope: &Scope, company: i64) -> Result<()> {
-        self.definitions.clear();
-        self.units.clear();
-        if let Ok(defs) = os::refusal(
-            self.pages
-                .product_definition
-                .list_definitions(db, scope, company, Some(500))
-                .await
-                .map_err(crate::Error::from),
-        )? {
-            self.definitions = defs;
-            let missing: Vec<i64> = self
-                .definitions
-                .iter()
-                .map(|d| d.product_id)
-                .filter(|id| !self.product_names.contains_key(id))
-                .collect();
+    async fn load_create_choices(
+        &mut self,
+        db: &Db,
+        scope: &Scope,
+        company: i64,
+        refresh_products: bool,
+        refresh_units: bool,
+    ) -> Result<()> {
+        if refresh_products {
+            self.definitions.clear();
+            self.definition_names.clear();
+        }
+        if refresh_units {
+            self.units.clear();
+        }
+        let selected = self
+            .draft
+            .product_id
+            .trim()
+            .parse::<i64>()
+            .ok()
+            .filter(|id| *id > 0);
+        let query = self.draft.product_query.trim().to_owned();
+        if refresh_products && query.is_empty() {
+            if let Ok(defs) = os::refusal(
+                self.pages
+                    .product_definition
+                    .list_definitions_after(db, scope, company, None, Some(CHOICE_PAGE))
+                    .await
+                    .map_err(crate::Error::from),
+            )? {
+                self.definitions = defs;
+            }
+        } else if refresh_products {
+            const CORE_PAGE: i64 = 500;
+            let mut offset = 0i64;
+            while (self.definitions.len() as i64) < CHOICE_PAGE && offset < CORE_SCAN_CAP {
+                let listed = bilibi_product::ProductQuery {
+                    search: &query,
+                    status: "",
+                    category: "",
+                    sort: "",
+                    desc: false,
+                    limit: CORE_PAGE,
+                    offset,
+                };
+                let found = {
+                    let client = db.get().await?;
+                    self.pages.products.list(&**client, scope, &listed).await
+                };
+                match found {
+                    Ok((products, total)) => {
+                        let count = products.len() as i64;
+                        if count == 0 {
+                            break;
+                        }
+                        let ids: Vec<i64> = products.iter().map(|product| product.id).collect();
+                        let names: HashMap<i64, (String, String)> = products
+                            .into_iter()
+                            .map(|product| (product.id, (product.code, product.name)))
+                            .collect();
+                        match os::refusal(
+                            self.pages
+                                .product_definition
+                                .list_definitions_by_ids(db, scope, company, &ids)
+                                .await
+                                .map_err(crate::Error::from),
+                        )? {
+                            Ok(defs) => {
+                                for def in defs {
+                                    if !self
+                                        .definitions
+                                        .iter()
+                                        .any(|held| held.product_id == def.product_id)
+                                    {
+                                        if let Some(pair) = names.get(&def.product_id) {
+                                            self.definition_names
+                                                .insert(def.product_id, pair.clone());
+                                        }
+                                        self.definitions.push(def);
+                                        if (self.definitions.len() as i64) >= CHOICE_PAGE {
+                                            break;
+                                        }
+                                    }
+                                }
+                            }
+                            Err(message) => {
+                                self.error = Some(message);
+                                break;
+                            }
+                        }
+                        offset += count;
+                        if count < CORE_PAGE || offset >= total {
+                            break;
+                        }
+                    }
+                    Err(Error::Forbidden) => {
+                        if let Ok(defs) = os::refusal(
+                            self.pages
+                                .product_definition
+                                .list_definitions_after(db, scope, company, None, Some(CHOICE_PAGE))
+                                .await
+                                .map_err(crate::Error::from),
+                        )? {
+                            self.definitions = defs;
+                        }
+                        break;
+                    }
+                    Err(error) => return Err(error),
+                }
+            }
+        }
+        if refresh_products {
+            let mut missing = Vec::new();
+            if let Some(product_id) = selected {
+                if !self
+                    .definitions
+                    .iter()
+                    .any(|definition| definition.product_id == product_id)
+                    && !self.definition_names.contains_key(&product_id)
+                {
+                    match self
+                        .pages
+                        .product_definition
+                        .get_definition(db, scope, company, product_id)
+                        .await
+                    {
+                        Ok(_) => missing.push(product_id),
+                        Err(bilibi_factory_product_definition::Error::DefinitionNotFound) => {}
+                        Err(error) => {
+                            if let Err(message) = os::refusal::<()>(Err(crate::Error::from(error)))?
+                            {
+                                self.error = Some(message);
+                            }
+                        }
+                    }
+                }
+            }
+            for definition in &self.definitions {
+                let id = definition.product_id;
+                if self.definition_names.contains_key(&id) {
+                    continue;
+                }
+                if let Some(pair) = self.product_names.get(&id) {
+                    self.definition_names.insert(id, pair.clone());
+                } else {
+                    missing.push(id);
+                }
+            }
             let extra =
                 os::load_product_names_for(db, &self.pages.products, scope, &missing).await?;
-            self.product_names.extend(extra);
+            self.definition_names.extend(extra);
         }
-        if let Ok(units) = os::refusal(
-            self.pages
-                .inventory
-                .list_units(db, scope, company, Some(500))
-                .await
-                .map_err(crate::Error::from),
-        )? {
-            self.units = units;
+        if refresh_units {
+            self.selected_unit = None;
+            let selected_unit = self
+                .draft
+                .target_unit_id
+                .trim()
+                .parse::<i64>()
+                .ok()
+                .filter(|id| *id > 0);
+            let unit_query = self.draft.unit_query.clone();
+            if let Ok(units) = os::refusal(
+                self.pages
+                    .inventory
+                    .search_unit_choices(db, scope, company, &unit_query, &[], CHOICE_PAGE)
+                    .await
+                    .map_err(crate::Error::from),
+            )? {
+                self.units = units;
+            }
+            if let Some(id) =
+                selected_unit.filter(|id| !self.units.iter().any(|unit| unit.id == *id))
+            {
+                match self.pages.inventory.get_unit(db, scope, company, id).await {
+                    Ok(unit) => self.selected_unit = Some(unit),
+                    Err(bilibi_factory_inventory::Error::UnitNotFound) => {}
+                    Err(error) => {
+                        if let Err(message) = os::refusal::<()>(Err(crate::Error::from(error)))? {
+                            self.error = Some(message);
+                        }
+                    }
+                }
+            }
         }
-        self.load_revisions_for_selected_product(db, scope, company)
-            .await
+        if refresh_products {
+            self.load_revisions_for_selected_product(db, scope, company)
+                .await?;
+        }
+        Ok(())
     }
 
     async fn load_revisions_for_selected_product(
@@ -371,8 +537,7 @@ impl OrdersList {
                 return self.load(db, scope).await;
             }
             "close_create" => {
-                self.draft.open = false;
-                self.draft.clear_errors();
+                self.clear_create_state();
                 return Ok(());
             }
             "open_create" | "change_create" | "create_order" => {}
@@ -394,16 +559,24 @@ impl OrdersList {
             "open_create" => {
                 self.draft.reset();
                 self.draft.open = true;
-                self.load_create_choices(db, scope, company).await?;
+                self.load_create_choices(db, scope, company, true, true)
+                    .await?;
             }
             "change_create" => {
                 let posted = s::form(payload, "order")?;
                 let prev_product = self.draft.product_id.clone();
+                let prev_query = self.draft.product_query.clone();
+                let prev_unit = self.draft.unit_query.clone();
                 self.apply_create_form(&posted);
                 if self.draft.product_id != prev_product {
                     self.draft.formula_version.clear();
                     self.draft.routing_version.clear();
-                    self.load_revisions_for_selected_product(db, scope, company)
+                }
+                let refresh_products =
+                    self.draft.product_id != prev_product || self.draft.product_query != prev_query;
+                let refresh_units = self.draft.unit_query != prev_unit;
+                if refresh_products || refresh_units {
+                    self.load_create_choices(db, scope, company, refresh_products, refresh_units)
                         .await?;
                 }
             }
@@ -411,6 +584,10 @@ impl OrdersList {
                 let posted = s::form(payload, "order")?;
                 self.apply_create_form(&posted);
                 self.submit_create(db, scope, credential, company).await?;
+                if self.draft.open {
+                    self.load_create_choices(db, scope, company, true, true)
+                        .await?;
+                }
             }
             _ => {}
         }
@@ -427,6 +604,9 @@ impl OrdersList {
         if let Some(v) = posted.get("product_id") {
             self.draft.product_id = v.clone();
         }
+        if let Some(v) = posted.get("product_query") {
+            self.draft.product_query = v.clone();
+        }
         if let Some(v) = posted.get("formula_version") {
             self.draft.formula_version = v.clone();
         }
@@ -441,6 +621,9 @@ impl OrdersList {
         }
         if let Some(v) = posted.get("target_unit_id") {
             self.draft.target_unit_id = v.clone();
+        }
+        if let Some(v) = posted.get("unit_query") {
+            self.draft.unit_query = v.clone();
         }
         if let Some(v) = posted.get("due_on") {
             self.draft.due_on = v.clone();

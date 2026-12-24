@@ -1,7 +1,10 @@
 //! Transfer exceptions tab state and contract submissions for `/factory/stock`.
 use super::{
     event, field, grid,
-    posting::Catalog,
+    posting_catalog::{
+        lookup_location_id, lookup_material_by_sku, LocationChoices, LotChoices, MaterialChoices,
+        UnitChoices,
+    },
     record_id,
     valuation_shared::{contract_call, ModalErrors},
     Ctx, Notice,
@@ -43,11 +46,85 @@ pub(super) struct ResolveTransferForm {
     pub(super) quantity: String,
     pub(super) exception_message: String,
     pub(super) item_id: String,
+    pub(super) item_query: String,
     pub(super) from_location_id: String,
+    pub(super) from_location_query: String,
     pub(super) to_location_id: String,
+    pub(super) to_location_query: String,
     pub(super) unit_id: String,
+    pub(super) unit_query: String,
     pub(super) lot_code: String,
+    pub(super) lot_query: String,
+    pub(super) materials: MaterialChoices,
+    pub(super) from_locations: LocationChoices,
+    pub(super) to_locations: LocationChoices,
+    pub(super) units: UnitChoices,
+    pub(super) lots: LotChoices,
     pub(super) errors: ModalErrors,
+}
+
+impl ResolveTransferForm {
+    async fn load_choices(
+        &mut self,
+        db: &Db,
+        ctx: &Ctx<'_>,
+        company_id: i64,
+        notice: &mut Notice,
+    ) -> Result<()> {
+        let item_id = params::positive_id(Some(self.item_id.trim()));
+        let from_id = params::positive_id(Some(self.from_location_id.trim()));
+        let to_id = params::positive_id(Some(self.to_location_id.trim()));
+        let unit_id = params::positive_id(Some(self.unit_id.trim()));
+        self.materials
+            .load(db, ctx, company_id, &self.item_query, item_id, notice)
+            .await?;
+        self.from_locations
+            .load_by_id(
+                db,
+                ctx,
+                company_id,
+                &self.from_location_query,
+                from_id,
+                notice,
+            )
+            .await?;
+        if self.kind != WarehouseTransferKind::Close {
+            self.to_locations
+                .load_by_id(db, ctx, company_id, &self.to_location_query, to_id, notice)
+                .await?;
+        }
+        self.units
+            .load(db, ctx, company_id, &self.unit_query, unit_id, notice)
+            .await?;
+        self.lots
+            .load(db, ctx, company_id, item_id, &self.lot_query, notice)
+            .await
+    }
+
+    fn apply_form(&mut self, posted: &std::collections::HashMap<String, String>) {
+        let set = |slot: &mut String, key: &str| {
+            if let Some(value) = posted.get(key) {
+                *slot = value.clone();
+            }
+        };
+        let previous_item = self.item_id.clone();
+        set(&mut self.item_id, "item_id");
+        set(&mut self.item_query, "item_query");
+        set(&mut self.from_location_id, "from_location_id");
+        set(&mut self.from_location_query, "from_location_query");
+        if self.kind != WarehouseTransferKind::Close {
+            set(&mut self.to_location_id, "to_location_id");
+            set(&mut self.to_location_query, "to_location_query");
+        }
+        set(&mut self.unit_id, "unit_id");
+        set(&mut self.unit_query, "unit_query");
+        set(&mut self.lot_code, "lot_code");
+        set(&mut self.lot_query, "lot_query");
+        if self.item_id != previous_item {
+            self.lot_code.clear();
+            self.lot_query.clear();
+        }
+    }
 }
 
 #[derive(Clone, Debug)]
@@ -107,12 +184,12 @@ impl TransferExceptions {
         let Some(company_id) = company else {
             return Ok(());
         };
-        if let Ok(rows) = ctx
+        if let Ok((_, total)) = ctx
             .inventory()
-            .list_warehouse_transfers(db, ctx.scope, company_id, Some("exception"), Some(500))
+            .list_warehouse_transfers_page(db, ctx.scope, company_id, Some("exception"), "", 1, 0)
             .await
         {
-            self.open_count = rows.len();
+            self.open_count = total as usize;
         }
         Ok(())
     }
@@ -139,49 +216,24 @@ impl TransferExceptions {
             "" => Some("exception"),
             other => Some(other),
         };
-        let Some(mut all) = notice.take(
+        let limit = page_size.max(1) as i64;
+        let offset = ((page.saturating_sub(1)) * page_size.max(1)) as i64;
+        let Some((rows, total)) = notice.take(
             ctx.inventory()
-                .list_warehouse_transfers(db, ctx.scope, company_id, status, Some(500))
+                .list_warehouse_transfers_page(
+                    db, ctx.scope, company_id, status, search, limit, offset,
+                )
                 .await,
         )?
         else {
             return Ok(());
         };
-        let search = search.trim().to_lowercase();
-        if !search.is_empty() {
-            all.retain(|row| {
-                row.transfer_number.to_string().contains(&search)
-                    || row
-                        .item_ref
-                        .as_deref()
-                        .is_some_and(|s| s.to_lowercase().contains(&search))
-                    || row
-                        .lot_code
-                        .as_deref()
-                        .is_some_and(|s| s.to_lowercase().contains(&search))
-                    || row.source_location_code.to_lowercase().contains(&search)
-                    || row
-                        .in_transit_location_code
-                        .to_lowercase()
-                        .contains(&search)
-                    || row
-                        .destination_location_code
-                        .to_lowercase()
-                        .contains(&search)
-                    || row
-                        .exception_message
-                        .as_deref()
-                        .is_some_and(|s| s.to_lowercase().contains(&search))
-            });
-        }
-        self.total = all.len() as u64;
-        let start = ((page.saturating_sub(1)) * page_size) as usize;
-        self.rows = all
-            .into_iter()
-            .skip(start)
-            .take(page_size as usize)
-            .collect();
+        self.total = total;
+        self.rows = rows;
         let _ = self.columns.load(&self.rows, |row| row.id.to_string());
+        if let Some(modal) = self.resolve_modal.as_mut() {
+            modal.load_choices(db, ctx, company_id, notice).await?;
+        }
         Ok(())
     }
 
@@ -191,6 +243,7 @@ impl TransferExceptions {
             "transfers_grid"
                 | "retry_warehouse_transfer"
                 | "open_resolve_transfer_exception"
+                | "refresh_resolve_transfer_exception"
                 | "cancel_resolve_transfer_exception"
                 | "resolve_warehouse_transfer"
                 | "open_acknowledge_transfer_exception"
@@ -203,7 +256,6 @@ impl TransferExceptions {
         &mut self,
         db: &mut Db,
         ctx: &Ctx<'_>,
-        catalog: &Catalog,
         notice: &mut Notice,
         credential: &str,
         value: &Value,
@@ -286,16 +338,14 @@ impl TransferExceptions {
                     notice.say("This transfer record is already settled.");
                     return Ok(false);
                 }
-                let prefill_item = row.resolved_item_id.or_else(|| {
-                    row.item_ref.as_deref().and_then(|sku| {
-                        let upper = sku.trim().to_uppercase();
-                        catalog
-                            .materials
-                            .iter()
-                            .find(|mat| mat.sku == upper)
+                let prefill_item = match row.resolved_item_id {
+                    Some(item_id) => Some(item_id),
+                    None => {
+                        lookup_material_by_sku(db, ctx, company_id, row.item_ref.as_deref(), notice)
+                            .await?
                             .map(|mat| mat.item_id)
-                    })
-                });
+                    }
+                };
                 let (from_code, to_code) = match row.kind {
                     WarehouseTransferKind::Shipment => (
                         row.source_location_code.as_str(),
@@ -307,24 +357,18 @@ impl TransferExceptions {
                     ),
                     WarehouseTransferKind::Close => (row.in_transit_location_code.as_str(), None),
                 };
-                let prefill_from = row.resolved_from_location_id.or_else(|| {
-                    catalog
-                        .locations
-                        .iter()
-                        .find(|loc| loc.code == from_code)
-                        .map(|loc| loc.id)
-                });
-                let prefill_to = row.resolved_to_location_id.or_else(|| {
-                    to_code.and_then(|code| {
-                        catalog
-                            .locations
-                            .iter()
-                            .find(|loc| loc.code == code)
-                            .map(|loc| loc.id)
-                    })
-                });
+                let prefill_from = match row.resolved_from_location_id {
+                    Some(loc_id) => Some(loc_id),
+                    None => {
+                        lookup_location_id(db, ctx, company_id, Some(from_code), notice).await?
+                    }
+                };
+                let prefill_to = match row.resolved_to_location_id {
+                    Some(loc_id) => Some(loc_id),
+                    None => lookup_location_id(db, ctx, company_id, to_code, notice).await?,
+                };
                 let lot_code = row.resolved_lot_code.or(row.lot_code).unwrap_or_default();
-                self.resolve_modal = Some(ResolveTransferForm {
+                let mut modal = ResolveTransferForm {
                     id: row.id,
                     kind: row.kind,
                     transfer_number: row.transfer_number,
@@ -333,15 +377,38 @@ impl TransferExceptions {
                     quantity: row.quantity.unwrap_or_default(),
                     exception_message: row.exception_message.unwrap_or_default(),
                     item_id: prefill_item.map(|id| id.to_string()).unwrap_or_default(),
+                    item_query: String::new(),
                     from_location_id: prefill_from.map(|id| id.to_string()).unwrap_or_default(),
+                    from_location_query: String::new(),
                     to_location_id: prefill_to.map(|id| id.to_string()).unwrap_or_default(),
+                    to_location_query: String::new(),
                     unit_id: row
                         .resolved_unit_id
                         .map(|id| id.to_string())
                         .unwrap_or_default(),
+                    unit_query: String::new(),
                     lot_code,
+                    lot_query: String::new(),
+                    materials: MaterialChoices::default(),
+                    from_locations: LocationChoices::default(),
+                    to_locations: LocationChoices::default(),
+                    units: UnitChoices::default(),
+                    lots: LotChoices::default(),
                     errors: ModalErrors::default(),
-                });
+                };
+                modal.load_choices(db, ctx, company_id, notice).await?;
+                self.resolve_modal = Some(modal);
+                Ok(false)
+            }
+            "refresh_resolve_transfer_exception" => {
+                let posted =
+                    params::form_values_checked(value, "resolve_transfer", params::FIELD_LIMIT)
+                        .map_err(Error::refused)?;
+                let Some(modal) = self.resolve_modal.as_mut() else {
+                    return Ok(false);
+                };
+                modal.apply_form(&posted);
+                modal.load_choices(db, ctx, company_id, notice).await?;
                 Ok(false)
             }
             "resolve_warehouse_transfer" => {
@@ -351,14 +418,7 @@ impl TransferExceptions {
                 let Some(mut modal) = self.resolve_modal.take() else {
                     return Ok(false);
                 };
-                let get = |key: &str| posted.get(key).cloned().unwrap_or_default();
-                modal.item_id = get("item_id");
-                modal.from_location_id = get("from_location_id");
-                if modal.kind != WarehouseTransferKind::Close {
-                    modal.to_location_id = get("to_location_id");
-                }
-                modal.unit_id = get("unit_id");
-                modal.lot_code = get("lot_code");
+                modal.apply_form(&posted);
 
                 let optional_id = |text: &str| params::positive_id(Some(text.trim()));
                 let call = contract_call(
@@ -399,6 +459,7 @@ impl TransferExceptions {
                             RESOLVE_TRANSFER_FIELDS,
                             "resolve warehouse transfer exceptions",
                         )?;
+                        modal.load_choices(db, ctx, company_id, notice).await?;
                         self.resolve_modal = Some(modal);
                         Ok(false)
                     }

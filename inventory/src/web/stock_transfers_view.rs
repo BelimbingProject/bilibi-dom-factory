@@ -2,7 +2,7 @@
 use super::{
     action, buttons,
     posting::Catalog,
-    posting_catalog::kind_label,
+    posting_view::search_picker,
     render,
     stock::page_sizes,
     stock_transfers::{
@@ -14,12 +14,11 @@ use super::{
     Ctx, Pages,
 };
 use crate::{WarehouseTransfer, WarehouseTransferKind, WarehouseTransferStatus};
-use bilibi_database::{Db, Result};
+use bilibi_database::{Db, Error, Result};
 use bilibi_ui::{
     choices, list_state::PageCounts, status_badge, BadgeKind, Button, ButtonVariant, Card, Cell,
-    Choice, Combobox, EmptyState, Fact, Facts, Field, FilterToolbar, FlexRow, FlexTable, Form,
-    Html, IconButton, InputKind, ListState, Modal, ModalWidth, Pagination, RecordLink, TableEmpty,
-    ToolbarControl,
+    EmptyState, Fact, Facts, Field, FilterToolbar, FlexRow, FlexTable, Form, Html, IconButton,
+    InputKind, ListState, Modal, ModalWidth, Pagination, RecordLink, TableEmpty, ToolbarControl,
 };
 
 pub(super) async fn render_tab(
@@ -146,7 +145,7 @@ pub(super) async fn render_tab(
     })?);
 
     if let Some(modal) = &transfers.resolve_modal {
-        out.push(&render_resolve_modal(modal, catalog)?);
+        out.push(&render_resolve_modal(modal)?);
     }
     if let Some(modal) = &transfers.acknowledge_modal {
         out.push(&render_acknowledge_modal(modal)?);
@@ -217,7 +216,7 @@ fn render_row(
         (Some(qty), Some(unit)) => {
             let item_title = row
                 .resolved_item_id
-                .and_then(|id| catalog.materials.iter().find(|m| m.item_id == id))
+                .and_then(|id| catalog.material_labels.get(&id))
                 .map(|m| m.sku.clone())
                 .or_else(|| row.item_ref.clone())
                 .or_else(|| row.description.clone())
@@ -308,20 +307,24 @@ fn render_row(
     Ok(flex)
 }
 
-fn render_resolve_modal(form: &ResolveTransferForm, catalog: &Catalog) -> Result<Html> {
+fn render_resolve_modal(form: &ResolveTransferForm) -> Result<Html> {
     let mut fields = form.errors.render_feedback(
         "resolve-transfer-error-summary",
         "resolve-transfer-error-alert",
         RESOLVE_TRANSFER_FIELDS,
     )?;
-    let selected_item = form.item_id.parse::<i64>().ok();
-    fields.push(&render(
-        Combobox::new("resolve_transfer_item_id", "resolve_transfer[item_id]")
-            .label("Material")
-            .value(&form.item_id)
-            .placeholder("Search materials")
-            .options(catalog.material_choices())
-            .errors(form.errors.field_errors("item_id", "Material")),
+    fields.push(&search_picker(
+        "resolve_transfer_item_id",
+        "resolve_transfer",
+        "item_id",
+        "item_query",
+        "Material",
+        &form.item_id,
+        &form.item_query,
+        "",
+        form.materials.choices(),
+        form.materials.label(&form.item_id),
+        &form.errors.field_errors("item_id", "Material"),
     )?);
     let (from_label, from_hint) = if form.kind == WarehouseTransferKind::Close {
         (
@@ -331,67 +334,59 @@ fn render_resolve_modal(form: &ResolveTransferForm, catalog: &Catalog) -> Result
     } else {
         ("From location", "Stock location this movement leaves.")
     };
-    fields.push(&render(
-        Combobox::new(
-            "resolve_transfer_from_location_id",
-            "resolve_transfer[from_location_id]",
-        )
-        .label(from_label)
-        .value(&form.from_location_id)
-        .placeholder("Search locations")
-        .hint(from_hint)
-        .options(catalog.location_choices())
-        .errors(form.errors.field_errors("from_location_id", from_label)),
+    fields.push(&search_picker(
+        "resolve_transfer_from_location_id",
+        "resolve_transfer",
+        "from_location_id",
+        "from_location_query",
+        from_label,
+        &form.from_location_id,
+        &form.from_location_query,
+        from_hint,
+        form.from_locations.id_choices(),
+        form.from_locations.id_label(&form.from_location_id),
+        &form.errors.field_errors("from_location_id", from_label),
     )?);
     if form.kind != WarehouseTransferKind::Close {
-        fields.push(&render(
-            Combobox::new(
-                "resolve_transfer_to_location_id",
-                "resolve_transfer[to_location_id]",
-            )
-            .label("To location")
-            .value(&form.to_location_id)
-            .placeholder("Search locations")
-            .options(catalog.location_choices())
-            .errors(form.errors.field_errors("to_location_id", "To location")),
+        fields.push(&search_picker(
+            "resolve_transfer_to_location_id",
+            "resolve_transfer",
+            "to_location_id",
+            "to_location_query",
+            "To location",
+            &form.to_location_id,
+            &form.to_location_query,
+            "",
+            form.to_locations.id_choices(),
+            form.to_locations.id_label(&form.to_location_id),
+            &form.errors.field_errors("to_location_id", "To location"),
         )?);
     }
-    let unit_options: Vec<(String, String)> = catalog
-        .units
-        .iter()
-        .filter(|u| !u.retired)
-        .map(|u| (format!("{} ({})", u.name, u.code), u.id.to_string()))
-        .collect();
-    fields.push(&render(
-        Field::in_form("resolve_transfer", "unit_id")
-            .kind(InputKind::Select)
-            .label("Unit (optional override)")
-            .prompt(format!("Use transfer unit ({})", form.unit_code))
-            .options(choices(&unit_options))
-            .value(&form.unit_id)
-            .hint("Leave blank to match the transfer unit.")
-            .errors(form.errors.field_errors("unit_id", "Unit")),
+    fields.push(&search_picker(
+        "resolve_transfer_unit_id",
+        "resolve_transfer",
+        "unit_id",
+        "unit_query",
+        "Unit (optional override)",
+        &form.unit_id,
+        &form.unit_query,
+        &format!("Leave blank to use the transfer unit ({}).", form.unit_code),
+        form.units.choices(),
+        form.units.label(&form.unit_id),
+        &form.errors.field_errors("unit_id", "Unit"),
     )?);
-    let lot_options: Vec<Choice> = catalog
-        .identities
-        .iter()
-        .filter(|row| selected_item.is_none_or(|id| row.identity.item_id == id))
-        .map(|row| {
-            Choice::new(&row.identity.code, &row.identity.code).detail(format!(
-                "{} · {}",
-                row.sku,
-                kind_label(row.identity.kind)
-            ))
-        })
-        .collect();
-    fields.push(&render(
-        Combobox::new("resolve_transfer_lot_code", "resolve_transfer[lot_code]")
-            .label("Lot or unit code")
-            .value(&form.lot_code)
-            .placeholder("Search lots")
-            .hint("Leave blank to keep the transfer lot, or choose an existing lot.")
-            .options(lot_options)
-            .errors(form.errors.field_errors("lot_code", "Lot code")),
+    fields.push(&search_picker(
+        "resolve_transfer_lot_code",
+        "resolve_transfer",
+        "lot_code",
+        "lot_query",
+        "Lot or unit code",
+        &form.lot_code,
+        &form.lot_query,
+        "Leave blank to keep the transfer lot, or choose an existing lot.",
+        form.lots.choices(),
+        form.lots.label(&form.lot_code),
+        &form.errors.field_errors("lot_code", "Lot code"),
     )?);
 
     let description = format!(
@@ -402,9 +397,10 @@ fn render_resolve_modal(form: &ResolveTransferForm, catalog: &Catalog) -> Result
         form.unit_code,
         form.exception_message
     );
-    let body = render(Form {
+    let body = Form {
         id: "resolve-transfer-exception-form",
-        event: "resolve_warehouse_transfer",
+        event: "refresh_resolve_transfer_exception",
+        change: true,
         body: fields,
         actions: buttons(vec![
             render(Button {
@@ -423,7 +419,9 @@ fn render_resolve_modal(form: &ResolveTransferForm, catalog: &Catalog) -> Result
             )?,
         ])?,
         ..Form::default()
-    })?;
+    }
+    .submit_event("resolve_warehouse_transfer")
+    .map_err(|_| Error::Internal)?;
     render(Modal {
         id: "resolve-transfer-exception-modal",
         title: "Resolve transfer exception",

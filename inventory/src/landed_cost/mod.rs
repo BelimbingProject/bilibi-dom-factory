@@ -292,6 +292,14 @@ pub(crate) async fn get_on(
     fetch_on(client, scope.tenant(), company_id, id, false).await
 }
 
+const LANDED_COST_MATCH: &str = "tenant_id=$1 AND company_id=$2 \
+    AND ($3::text IS NULL OR status=$3) \
+    AND ($4 = '' OR strpos(lower(landed_cost_number::text), $4) > 0 \
+      OR strpos(lower(receipt_id::text), $4) > 0 \
+      OR strpos(lower(COALESCE(receipt_number::text,'')), $4) > 0 \
+      OR strpos(lower(COALESCE(reference,'')), $4) > 0 \
+      OR strpos(lower(COALESCE(exception_message,'')), $4) > 0)";
+
 pub(crate) async fn list_on(
     client: &(impl tokio_postgres::GenericClient + Sync),
     scope: &Scope,
@@ -305,44 +313,22 @@ pub(crate) async fn list_on(
     let limit = crate::limit(limit)?;
     let offset = offset.unwrap_or(0).max(0);
     let status_text = status.map(LandedCostEventStatus::as_str);
-    let search_pattern = search
-        .map(str::trim)
-        .filter(|value| !value.is_empty())
-        .map(|value| format!("%{value}%"));
+    let search = crate::needle(search.unwrap_or(""));
     let tenant = scope.tenant();
     let count: i64 = client
         .query_one(
-            &format!(
-                "SELECT count(*) FROM {TABLE} \
-                 WHERE tenant_id=$1 AND company_id=$2 \
-                   AND ($3::text IS NULL OR status=$3) \
-                   AND ($4::text IS NULL OR landed_cost_number::text ILIKE $4 \
-                     OR receipt_id::text ILIKE $4 OR COALESCE(receipt_number::text,'') ILIKE $4 \
-                     OR COALESCE(reference,'') ILIKE $4 OR COALESCE(exception_message,'') ILIKE $4)"
-            ),
-            &[&tenant, &company_id, &status_text, &search_pattern],
+            &format!("SELECT count(*) FROM {TABLE} WHERE {LANDED_COST_MATCH}"),
+            &[&tenant, &company_id, &status_text, &search],
         )
         .await?
         .get(0);
     let rows = client
         .query(
             &format!(
-                "SELECT {COLUMNS} FROM {TABLE} \
-                 WHERE tenant_id=$1 AND company_id=$2 \
-                   AND ($3::text IS NULL OR status=$3) \
-                   AND ($4::text IS NULL OR landed_cost_number::text ILIKE $4 \
-                     OR receipt_id::text ILIKE $4 OR COALESCE(receipt_number::text,'') ILIKE $4 \
-                     OR COALESCE(reference,'') ILIKE $4 OR COALESCE(exception_message,'') ILIKE $4) \
+                "SELECT {COLUMNS} FROM {TABLE} WHERE {LANDED_COST_MATCH} \
                  ORDER BY id DESC LIMIT $5 OFFSET $6"
             ),
-            &[
-                &tenant,
-                &company_id,
-                &status_text,
-                &search_pattern,
-                &limit,
-                &offset,
-            ],
+            &[&tenant, &company_id, &status_text, &search, &limit, &offset],
         )
         .await?;
     let parsed = rows.iter().map(read_row).collect::<Result<Vec<_>, _>>()?;
@@ -384,6 +370,22 @@ impl Inventory {
         event: &Event,
     ) -> Result<Vec<Change>, Error> {
         accept::accept_event(sql, tenant, event).await
+    }
+
+    /// One page of landed cost events. `search` matches the landed cost
+    /// number, receipt, reference or exception text. The count is every match.
+    pub async fn list_landed_costs_page(
+        &self,
+        db: &Db,
+        scope: &Scope,
+        company_id: i64,
+        status: Option<LandedCostEventStatus>,
+        search: Option<&str>,
+        limit: Option<i64>,
+        offset: Option<i64>,
+    ) -> Result<(Vec<LandedCostEvent>, u64), Error> {
+        let client = db.get().await.map_err(bilibi_database::Error::from)?;
+        list_on(&**client, scope, company_id, status, search, limit, offset).await
     }
 
     pub async fn list_landed_costs(

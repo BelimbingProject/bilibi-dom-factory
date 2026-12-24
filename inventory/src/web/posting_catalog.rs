@@ -1,9 +1,362 @@
 //! Choices and labels shared by the stock and lot pages.
 use super::{valuation_shared::quantity_with_unit, Ctx, Notice};
 use crate::{ledger_request::Observation, IdentityKind, Location, MaterialTransaction, Unit};
-use bilibi_database::{Db, Result};
+use bilibi_database::{Db, Error, Result};
 use bilibi_ui::Choice;
 use std::collections::HashMap;
+
+const CHOICE_PAGE: i64 = 50;
+
+#[derive(Clone, Debug, Default)]
+pub(super) struct MaterialChoices {
+    pub(super) hits: Vec<MaterialChoice>,
+    pub(super) selected: Option<MaterialChoice>,
+}
+
+impl MaterialChoices {
+    pub(super) async fn load(
+        &mut self,
+        db: &Db,
+        ctx: &Ctx<'_>,
+        company_id: i64,
+        query: &str,
+        selected_id: Option<i64>,
+        notice: &mut Notice,
+    ) -> Result<()> {
+        self.hits.clear();
+        self.selected = None;
+        let inventory = ctx.inventory();
+        if let Some(rows) = notice.take(
+            inventory
+                .search_material_choices(db, ctx.scope, company_id, query, None, CHOICE_PAGE)
+                .await,
+        )? {
+            self.hits = rows.into_iter().map(MaterialChoice::from_listed).collect();
+        }
+        if let Some(id) = selected_id.filter(|id| *id > 0) {
+            if !self.hits.iter().any(|row| row.item_id == id) {
+                if let Some(rows) = notice.take(
+                    inventory
+                        .list_materials_by_ids_in(db, ctx.scope, &[company_id], &[id])
+                        .await,
+                )? {
+                    self.selected = rows.into_iter().next().map(MaterialChoice::from_listed);
+                }
+            }
+        }
+        Ok(())
+    }
+
+    pub(super) fn choices(&self) -> Vec<Choice> {
+        self.hits.iter().map(MaterialChoice::to_choice).collect()
+    }
+
+    pub(super) fn label(&self, value: &str) -> Option<String> {
+        let id = value.trim().parse::<i64>().ok().filter(|id| *id > 0)?;
+        self.hits
+            .iter()
+            .chain(self.selected.iter())
+            .find(|row| row.item_id == id)
+            .map(|row| row.to_choice().text())
+    }
+}
+
+#[derive(Clone, Debug, Default)]
+pub(super) struct LocationChoices {
+    pub(super) hits: Vec<Location>,
+    pub(super) selected: Option<Location>,
+}
+
+impl LocationChoices {
+    pub(super) async fn load_by_id(
+        &mut self,
+        db: &Db,
+        ctx: &Ctx<'_>,
+        company_id: i64,
+        query: &str,
+        selected_id: Option<i64>,
+        notice: &mut Notice,
+    ) -> Result<()> {
+        self.hits.clear();
+        self.selected = None;
+        let inventory = ctx.inventory();
+        if let Some(rows) = notice.take(
+            inventory
+                .search_location_choices(db, ctx.scope, company_id, query, &[], CHOICE_PAGE)
+                .await,
+        )? {
+            self.hits = rows;
+        }
+        if let Some(id) = selected_id.filter(|id| *id > 0) {
+            if !self.hits.iter().any(|loc| loc.id == id) {
+                match inventory.get_location(db, ctx.scope, company_id, id).await {
+                    Ok(loc) => self.selected = Some(loc),
+                    Err(crate::Error::LocationNotFound) => {}
+                    Err(error) => {
+                        let _ = notice.take(Err::<(), _>(error))?;
+                    }
+                }
+            }
+        }
+        Ok(())
+    }
+
+    pub(super) async fn load_by_code(
+        &mut self,
+        db: &Db,
+        ctx: &Ctx<'_>,
+        company_id: i64,
+        query: &str,
+        selected_code: &str,
+        notice: &mut Notice,
+    ) -> Result<()> {
+        self.hits.clear();
+        self.selected = None;
+        let inventory = ctx.inventory();
+        if let Some(rows) = notice.take(
+            inventory
+                .search_location_choices(db, ctx.scope, company_id, query, &[], CHOICE_PAGE)
+                .await,
+        )? {
+            self.hits = rows;
+        }
+        let code = selected_code.trim().to_uppercase();
+        if !code.is_empty() && !self.hits.iter().any(|loc| loc.code == code) {
+            if let Some(found) = notice.take(
+                inventory
+                    .get_location_by_code(db, ctx.scope, company_id, &code)
+                    .await,
+            )? {
+                self.selected = found;
+            }
+        }
+        Ok(())
+    }
+
+    pub(super) fn id_choices(&self) -> Vec<Choice> {
+        self.hits
+            .iter()
+            .map(|loc| Choice::new(&loc.name, loc.id.to_string()).detail(&loc.code))
+            .collect()
+    }
+
+    pub(super) fn id_label(&self, value: &str) -> Option<String> {
+        let id = value.trim().parse::<i64>().ok().filter(|id| *id > 0)?;
+        self.hits
+            .iter()
+            .chain(self.selected.iter())
+            .find(|loc| loc.id == id)
+            .map(|loc| {
+                Choice::new(&loc.name, loc.id.to_string())
+                    .detail(&loc.code)
+                    .text()
+            })
+    }
+
+    pub(super) fn code_choices(&self) -> Vec<Choice> {
+        self.hits
+            .iter()
+            .map(|loc| Choice::new(&loc.name, &loc.code).detail(&loc.code))
+            .collect()
+    }
+
+    pub(super) fn code_label(&self, value: &str) -> Option<String> {
+        let code = value.trim().to_uppercase();
+        if code.is_empty() {
+            return None;
+        }
+        self.hits
+            .iter()
+            .chain(self.selected.iter())
+            .find(|loc| loc.code == code)
+            .map(|loc| Choice::new(&loc.name, &loc.code).detail(&loc.code).text())
+            .or(Some(code))
+    }
+}
+
+#[derive(Clone, Debug, Default)]
+pub(super) struct UnitChoices {
+    pub(super) hits: Vec<Unit>,
+    pub(super) selected: Option<Unit>,
+}
+
+impl UnitChoices {
+    pub(super) async fn load(
+        &mut self,
+        db: &Db,
+        ctx: &Ctx<'_>,
+        company_id: i64,
+        query: &str,
+        selected_id: Option<i64>,
+        notice: &mut Notice,
+    ) -> Result<()> {
+        self.hits.clear();
+        self.selected = None;
+        let inventory = ctx.inventory();
+        if let Some(rows) = notice.take(
+            inventory
+                .search_unit_choices(db, ctx.scope, company_id, query, &[], CHOICE_PAGE)
+                .await,
+        )? {
+            self.hits = rows;
+        }
+        if let Some(id) = selected_id.filter(|id| *id > 0) {
+            if !self.hits.iter().any(|u| u.id == id) {
+                match inventory.get_unit(db, ctx.scope, company_id, id).await {
+                    Ok(unit) => self.selected = Some(unit),
+                    Err(crate::Error::UnitNotFound) => {}
+                    Err(error) => {
+                        let _ = notice.take(Err::<(), _>(error))?;
+                    }
+                }
+            }
+        }
+        Ok(())
+    }
+
+    pub(super) fn choices(&self) -> Vec<Choice> {
+        self.hits
+            .iter()
+            .filter(|u| !u.retired)
+            .map(|u| {
+                Choice::new(format!("{} ({})", u.name, u.code), u.id.to_string()).detail(&u.code)
+            })
+            .collect()
+    }
+
+    pub(super) fn label(&self, value: &str) -> Option<String> {
+        let id = value.trim().parse::<i64>().ok().filter(|id| *id > 0)?;
+        self.hits
+            .iter()
+            .chain(self.selected.iter())
+            .find(|u| u.id == id)
+            .map(|u| {
+                Choice::new(format!("{} ({})", u.name, u.code), u.id.to_string())
+                    .detail(&u.code)
+                    .text()
+            })
+    }
+}
+
+#[derive(Clone, Debug, Default)]
+pub(super) struct LotChoices {
+    pub(super) hits: Vec<crate::ListedIdentity>,
+}
+
+impl LotChoices {
+    pub(super) async fn load(
+        &mut self,
+        db: &Db,
+        ctx: &Ctx<'_>,
+        company_id: i64,
+        item_id: Option<i64>,
+        query: &str,
+        notice: &mut Notice,
+    ) -> Result<()> {
+        self.hits.clear();
+        if let Some(rows) = notice.take(
+            ctx.inventory()
+                .search_identity_choices(
+                    db,
+                    ctx.scope,
+                    company_id,
+                    item_id,
+                    query,
+                    None,
+                    CHOICE_PAGE,
+                )
+                .await,
+        )? {
+            self.hits = rows;
+        }
+        Ok(())
+    }
+
+    pub(super) fn choices(&self) -> Vec<Choice> {
+        self.hits
+            .iter()
+            .map(|row| {
+                Choice::new(&row.identity.code, &row.identity.code).detail(format!(
+                    "{} · {}",
+                    row.sku,
+                    kind_label(row.identity.kind)
+                ))
+            })
+            .collect()
+    }
+
+    pub(super) fn label(&self, value: &str) -> Option<String> {
+        let code = value.trim();
+        if code.is_empty() {
+            return None;
+        }
+        self.hits
+            .iter()
+            .find(|row| row.identity.code == code)
+            .map(|row| {
+                Choice::new(&row.identity.code, &row.identity.code)
+                    .detail(format!("{} · {}", row.sku, kind_label(row.identity.kind)))
+                    .text()
+            })
+            .or_else(|| Some(code.to_owned()))
+    }
+}
+
+pub(super) async fn lookup_location_id(
+    db: &Db,
+    ctx: &Ctx<'_>,
+    company_id: i64,
+    code: Option<&str>,
+    notice: &mut Notice,
+) -> Result<Option<i64>> {
+    let Some(code) = code.map(str::trim).filter(|code| !code.is_empty()) else {
+        return Ok(None);
+    };
+    Ok(notice
+        .take(
+            ctx.inventory()
+                .get_location_by_code(db, ctx.scope, company_id, code)
+                .await,
+        )?
+        .flatten()
+        .map(|loc| loc.id))
+}
+
+pub(super) async fn lookup_material_by_sku(
+    db: &Db,
+    ctx: &Ctx<'_>,
+    company_id: i64,
+    sku: Option<&str>,
+    notice: &mut Notice,
+) -> Result<Option<crate::Material>> {
+    let Some(sku) = sku.map(str::trim).filter(|sku| !sku.is_empty()) else {
+        return Ok(None);
+    };
+    Ok(notice
+        .take(
+            ctx.inventory()
+                .get_material_by_sku(db, ctx.scope, company_id, sku)
+                .await,
+        )?
+        .flatten())
+}
+
+pub(super) async fn lookup_material_lot_tracked(
+    db: &Db,
+    ctx: &Ctx<'_>,
+    company_id: i64,
+    item_id: i64,
+) -> Result<bool> {
+    match ctx
+        .inventory()
+        .get_material(db, ctx.scope, company_id, item_id)
+        .await
+    {
+        Ok(mat) => Ok(mat.lot_tracked),
+        Err(crate::Error::Access(Error::Unauthorized)) => Err(Error::Unauthorized),
+        Err(_) => Ok(false),
+    }
+}
 
 #[derive(Clone, Debug)]
 pub(super) struct MaterialChoice {
@@ -11,7 +364,25 @@ pub(super) struct MaterialChoice {
     pub(super) sku: String,
     pub(super) title: String,
     pub(super) unit_code: String,
-    pub(super) lot_tracked: bool,
+}
+
+impl MaterialChoice {
+    fn from_listed(row: crate::materials::ListedMaterial) -> Self {
+        Self {
+            item_id: row.material.item_id,
+            sku: row.material.sku,
+            title: row.title,
+            unit_code: row.material.native_unit.code,
+        }
+    }
+
+    fn to_choice(&self) -> Choice {
+        Choice::new(
+            format!("{} · {}", self.sku, self.title),
+            self.item_id.to_string(),
+        )
+        .detail(&self.unit_code)
+    }
 }
 
 #[derive(Clone, Debug)]
@@ -21,7 +392,6 @@ pub(super) struct Catalog {
     pub(super) material_labels: HashMap<i64, MaterialChoice>,
     pub(super) identity_labels: HashMap<i64, String>,
     pub(super) locations: Vec<Location>,
-    pub(super) units: Vec<Unit>,
     pub(super) identities: Vec<crate::ListedIdentity>,
     pub(super) transactions: Vec<MaterialTransaction>,
 }
@@ -34,7 +404,6 @@ impl Catalog {
             material_labels: HashMap::new(),
             identity_labels: HashMap::new(),
             locations: Vec::new(),
-            units: Vec::new(),
             identities: Vec::new(),
             transactions: Vec::new(),
         }
@@ -44,7 +413,7 @@ impl Catalog {
         Self::load_shell(db, ctx, ctx.company(), notice).await
     }
 
-    /// Locations and units for labels and location choosers. Materials, lots
+    /// Locations for labels and posting location choosers. Materials, lots
     /// and movements are loaded for the rows on the page, or by search.
     pub(super) async fn load_shell(
         db: &Db,
@@ -56,14 +425,6 @@ impl Catalog {
         let Some(locations) = notice.take(
             inventory
                 .list_locations(db, ctx.scope, company_id, Some(500))
-                .await,
-        )?
-        else {
-            return Ok(None);
-        };
-        let Some(units) = notice.take(
-            inventory
-                .list_units(db, ctx.scope, company_id, Some(500))
                 .await,
         )?
         else {
@@ -83,48 +444,9 @@ impl Catalog {
             material_labels: HashMap::new(),
             identity_labels: HashMap::new(),
             locations,
-            units,
             identities: Vec::new(),
             transactions: Vec::new(),
         }))
-    }
-
-    pub(super) async fn fill_exceptions(
-        &mut self,
-        db: &Db,
-        ctx: &Ctx<'_>,
-        company_id: i64,
-        include_identities: bool,
-        notice: &mut Notice,
-    ) -> Result<()> {
-        let inventory = ctx.inventory();
-        if let Some((materials, total)) = notice.take(
-            inventory
-                .list_materials_page(db, ctx.scope, company_id, "", 500, 0)
-                .await,
-        )? {
-            self.has_materials = total > 0;
-            self.materials = materials
-                .into_iter()
-                .map(|row| MaterialChoice {
-                    item_id: row.material.item_id,
-                    sku: row.material.sku,
-                    title: row.title,
-                    unit_code: row.material.native_unit.code,
-                    lot_tracked: row.material.lot_tracked,
-                })
-                .collect();
-        }
-        if include_identities {
-            if let Some(identities) = notice.take(
-                inventory
-                    .list_identities(db, ctx.scope, company_id, None, None, None, Some(500))
-                    .await,
-            )? {
-                self.identities = identities;
-            }
-        }
-        Ok(())
     }
 
     pub(super) async fn include_materials(
@@ -147,16 +469,8 @@ impl Catalog {
             return Ok(());
         };
         for row in materials {
-            self.material_labels.insert(
-                row.material.item_id,
-                MaterialChoice {
-                    item_id: row.material.item_id,
-                    sku: row.material.sku,
-                    title: row.title,
-                    unit_code: row.material.native_unit.code,
-                    lot_tracked: row.material.lot_tracked,
-                },
-            );
+            self.material_labels
+                .insert(row.material.item_id, MaterialChoice::from_listed(row));
         }
         Ok(())
     }
@@ -212,13 +526,7 @@ impl Catalog {
         };
         self.materials = materials
             .into_iter()
-            .map(|row| MaterialChoice {
-                item_id: row.material.item_id,
-                sku: row.material.sku,
-                title: row.title,
-                unit_code: row.material.native_unit.code,
-                lot_tracked: row.material.lot_tracked,
-            })
+            .map(MaterialChoice::from_listed)
             .collect();
         if let Some(identities) = notice.take(
             inventory

@@ -105,6 +105,43 @@ pub(crate) async fn list<T: DeserializeOwned>(
         .collect()
 }
 
+/// Resources for a chooser. `search` matches active resources by code or name.
+/// Every `selected` id stays in the result even when retired or outside the
+/// first `limit` matches.
+pub(crate) async fn search_resources<T: DeserializeOwned>(
+    client: &(impl GenericClient + Sync),
+    scope: &Scope,
+    company: i64,
+    search: &str,
+    selected: &[i64],
+    limit: i64,
+) -> Result<Vec<T>> {
+    let search = search
+        .trim()
+        .to_lowercase()
+        .chars()
+        .take(200)
+        .collect::<String>();
+    let sql = format!(
+        "SELECT {} FROM {} t WHERE tenant_id=$1 AND company_id=$2
+           AND ((retired_at IS NULL AND ($3 = '' OR strpos(lower(code), $3) > 0 OR strpos(lower(name), $3) > 0))
+                OR id = ANY($4))
+         ORDER BY (id = ANY($4)) DESC, code
+         LIMIT $5",
+        Kind::Resource.projection(),
+        Kind::Resource.table()
+    );
+    client
+        .query(
+            &sql,
+            &[&scope.tenant(), &company, &search, &selected, &limit],
+        )
+        .await?
+        .iter()
+        .map(|row| Ok(serde_json::from_value(row.get(0))?))
+        .collect()
+}
+
 /// One keyset page: rows with key greater than `after`, ordered by that key.
 pub(crate) async fn list_after<T: DeserializeOwned>(
     client: &(impl GenericClient + Sync),

@@ -67,12 +67,20 @@ impl OrdersList {
         let product_choices: Vec<Choice> = self
             .definitions
             .iter()
-            .map(|def| match self.product_names.get(&def.product_id) {
-                Some((code, name)) => Choice::new(name, def.product_id.to_string()).detail(code),
-                None => Choice::new(
-                    format!("Product #{}", def.product_id),
-                    def.product_id.to_string(),
-                ),
+            .map(|def| {
+                match self
+                    .product_names
+                    .get(&def.product_id)
+                    .or_else(|| self.definition_names.get(&def.product_id))
+                {
+                    Some((code, name)) => {
+                        Choice::new(name, def.product_id.to_string()).detail(code)
+                    }
+                    None => Choice::new(
+                        format!("Product #{}", def.product_id),
+                        def.product_id.to_string(),
+                    ),
+                }
             })
             .collect();
         let formula_choices: Vec<Choice> = self
@@ -103,6 +111,32 @@ impl OrdersList {
             .filter(|u| !u.retired)
             .map(|u| Choice::new(&u.name, u.id.to_string()).detail(&u.code))
             .collect();
+        let product_label = self.draft.product_id.parse::<i64>().ok().and_then(|id| {
+            self.definition_names
+                .get(&id)
+                .or_else(|| self.product_names.get(&id))
+                .map(|(code, name)| {
+                    Choice::new(name.as_str(), id.to_string())
+                        .detail(code.as_str())
+                        .text()
+                })
+        });
+        let unit_label = self
+            .draft
+            .target_unit_id
+            .parse::<i64>()
+            .ok()
+            .and_then(|id| {
+                self.units
+                    .iter()
+                    .chain(self.selected_unit.iter())
+                    .find(|unit| unit.id == id)
+                    .map(|unit| {
+                        Choice::new(unit.name.as_str(), unit.id.to_string())
+                            .detail(unit.code.as_str())
+                            .text()
+                    })
+            });
 
         let mut parts = Vec::new();
         if !self.draft.summary.items.is_empty() {
@@ -132,16 +166,18 @@ impl OrdersList {
             parts: vec![s::render(code)?, s::render(kind)?],
         })?);
 
-        let mut product = grid_combobox(
-            "order-product-id".into(),
-            "order[product_id]".into(),
+        parts.push(os::search_picker(
+            "order-product-id",
+            "order",
+            "product_id",
+            "product_query",
             "Product",
             &self.draft.product_id,
-            "Search defined products…",
+            &self.draft.product_query,
             product_choices,
-        );
-        product.errors = errors_for(&self.draft.errors, "order-product-id");
-        parts.push(s::render(product)?);
+            product_label,
+            errors_for(&self.draft.errors, "order-product-id"),
+        )?);
 
         let mut formula = grid_combobox(
             "order-formula-version".into(),
@@ -192,15 +228,18 @@ impl OrdersList {
             .extra
             .push(("inputmode".into(), "decimal".into()));
         target_qty.errors = errors_for(&self.draft.errors, "order-target-quantity");
-        let mut target_unit = grid_combobox(
-            "order-target-unit-id".into(),
-            "order[target_unit_id]".into(),
+        let target_unit = os::search_picker(
+            "order-target-unit-id",
+            "order",
+            "target_unit_id",
+            "unit_query",
             "Target unit",
             &self.draft.target_unit_id,
-            "Search units…",
+            &self.draft.unit_query,
             unit_choices,
-        );
-        target_unit.errors = errors_for(&self.draft.errors, "order-target-unit-id");
+            unit_label,
+            errors_for(&self.draft.errors, "order-target-unit-id"),
+        )?;
         let due_on = grid_field(
             "order-due-on".into(),
             "order[due_on]".into(),
@@ -211,13 +250,14 @@ impl OrdersList {
         let plan_body = s::render(Stack {
             parts: vec![
                 s::render(Grid2 {
-                    parts: vec![s::render(target_qty)?, s::render(target_unit)?],
+                    parts: vec![s::render(target_qty)?, target_unit],
                 })?,
                 s::render(due_on)?,
             ],
         })?;
         let plan_open = !self.draft.target_quantity.is_empty()
             || !self.draft.target_unit_id.is_empty()
+            || !self.draft.unit_query.is_empty()
             || !self.draft.due_on.is_empty()
             || self.draft.errors.contains_key("order-target-quantity")
             || self.draft.errors.contains_key("order-target-unit-id");

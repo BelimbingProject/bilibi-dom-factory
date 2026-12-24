@@ -10,7 +10,7 @@
 //! each write-shaped event checks `…configuration.manage`, then calls the shared
 //! operation. The owner rechecks that capability inside the transaction. Lists
 //! are the shared `FlexTable` over built-in `ListColumns`. Units, material types,
-//! conversions and item settings have no sort, filter or pager. Materials, Stock
+//! conversions and item settings have no sort. Conversions, Materials, Stock
 //! and Lots search and page over every matching row. A retirement waits for a
 //! `ConfirmDialog`, which replaces `data-confirm`.
 use crate::{
@@ -496,7 +496,9 @@ impl Screen {
                 Self::MaterialTypes(material_types::MaterialTypes::open(db, ctx).await?)
             }
             "materials" => Self::Materials(materials::Materials::open(db, ctx, query).await?),
-            "conversions" => Self::Conversions(conversions::Conversions::open(db, ctx).await?),
+            "conversions" => {
+                Self::Conversions(conversions::Conversions::open(db, ctx, query).await?)
+            }
             "item_settings" => {
                 Self::ItemSettings(item_settings::ItemSettings::open(db, ctx).await?)
             }
@@ -559,6 +561,7 @@ impl Screen {
             Self::Stock(page) => page.apply_params(db, ctx, query).await,
             Self::Lots(page) => page.apply_params(db, ctx, query).await,
             Self::Materials(page) => page.apply_params(db, ctx, query).await,
+            Self::Conversions(page) => page.apply_params(db, ctx, query).await,
             Self::Movement(_) | Self::Lot(_) => Ok(()),
             _ => Ok(()),
         }
@@ -609,6 +612,7 @@ impl Screen {
             Self::Stock(page) => page.query(),
             Self::Lots(page) => page.query(),
             Self::Materials(page) => page.query(),
+            Self::Conversions(page) => page.query(),
             _ => std::collections::HashMap::new(),
         }
     }

@@ -12,7 +12,8 @@ use bilibi_datetime::{DisplayContext, Format, Precision};
 use bilibi_product::{ProductQuery, Products};
 use bilibi_tenancy::Scope;
 use bilibi_ui::{
-    Badge, BadgeKind, Choice, Combobox, ErrorSummary, Field, FlashMap, Html, InputKind, PageVariant,
+    Badge, BadgeKind, Choice, Combobox, ErrorSummary, Field, FlashMap, Html, InputKind,
+    PageVariant, PickerHit, RecordPicker, RecordState, RelatedRecord,
 };
 use serde_json::Value;
 use std::{collections::HashMap, time::SystemTime};
@@ -243,6 +244,66 @@ pub(super) fn grid_field(id: String, name: String, label: &str, value: &str) -> 
     let mut field = Field::named(name).id(id).label(label).value(value);
     field.wrapper_class = String::new();
     field
+}
+
+/// A searching chooser. The selected value stays visible outside the current page.
+#[allow(clippy::too_many_arguments)]
+pub(super) fn search_picker(
+    id: &str,
+    form: &str,
+    key: &str,
+    search_key: &str,
+    label: &str,
+    value: &str,
+    query: &str,
+    hits: Vec<Choice>,
+    selected_label: Option<String>,
+    errors: Vec<String>,
+) -> Result<Html> {
+    let selected = (!value.is_empty()).then(|| {
+        let text = selected_label.unwrap_or_else(|| format!("{label} {value}"));
+        (
+            value,
+            RelatedRecord::new(
+                format!("{id}-pill"),
+                "",
+                value,
+                RecordState::Named {
+                    label: text,
+                    href: None,
+                },
+            ),
+        )
+    });
+    let hits: Vec<PickerHit> = hits
+        .into_iter()
+        .map(|choice| PickerHit {
+            value: choice.value,
+            label: choice.label,
+            kind_label: choice.detail,
+            instant: None,
+        })
+        .collect();
+    s::render(
+        RecordPicker::new(
+            id,
+            form,
+            key,
+            label,
+            query,
+            &hits,
+            selected,
+            ("", ""),
+            errors,
+        )
+        .search_name(format!("{form}[{search_key}]"))
+        .open_on_focus()
+        .form_choice(
+            Field::in_form(form, key)
+                .id(format!("{id}-value"))
+                .value(value),
+        ),
+    )
 }
 
 pub(super) fn grid_combobox(

@@ -397,6 +397,28 @@ pub(crate) async fn prove_orders(
             .as_array()
             .is_some_and(|rows| rows.len() == 1 && rows[0]["id"] == ai_order_id),
     )?;
+    let page_0 = registry
+        .read(
+            db,
+            &manager.scope,
+            "factory.production_execution.order.list",
+            &json!({"company_id": 1, "limit": 1, "offset": 0}),
+        )
+        .await?;
+    let page_1 = registry
+        .read(
+            db,
+            &manager.scope,
+            "factory.production_execution.order.list",
+            &json!({"company_id": 1, "limit": 1, "offset": 1}),
+        )
+        .await?;
+    let id_0 = page_0["result"][0]["id"].as_i64();
+    let id_1 = page_1["result"][0]["id"].as_i64();
+    verify(
+        "agent order.list pages with limit and offset",
+        id_0.is_some() && id_1.is_some() && id_0 != id_1,
+    )?;
 
     // Create one Created order ready for interactive Chrome walkthrough
     let _ = pe
