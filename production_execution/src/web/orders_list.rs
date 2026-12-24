@@ -93,6 +93,7 @@ pub(super) struct OrdersList {
     pub(super) formulas: Vec<FormulaRevision>,
     pub(super) routings: Vec<RoutingRevision>,
     pub(super) units: Vec<Unit>,
+    pub(super) selected_unit: Option<Unit>,
     pub(super) can_manage: bool,
     pub(super) draft: CreateDraft,
     pub(super) error: Option<String>,
@@ -131,6 +132,7 @@ impl OrdersList {
             formulas: Vec::new(),
             routings: Vec::new(),
             units: Vec::new(),
+            selected_unit: None,
             can_manage: false,
             draft: CreateDraft {
                 kind: "order".into(),
@@ -164,6 +166,7 @@ impl OrdersList {
         self.formulas.clear();
         self.routings.clear();
         self.units.clear();
+        self.selected_unit = None;
     }
 
     pub(super) async fn load(&mut self, db: &Db, scope: &Scope) -> Result<()> {
@@ -353,11 +356,13 @@ impl OrdersList {
             }
         }
         if refresh_products {
+            let mut missing = Vec::new();
             if let Some(product_id) = selected {
                 if !self
                     .definitions
                     .iter()
                     .any(|definition| definition.product_id == product_id)
+                    && !self.definition_names.contains_key(&product_id)
                 {
                     match self
                         .pages
@@ -365,7 +370,7 @@ impl OrdersList {
                         .get_definition(db, scope, company, product_id)
                         .await
                     {
-                        Ok(definition) => self.definitions.push(definition),
+                        Ok(_) => missing.push(product_id),
                         Err(bilibi_factory_product_definition::Error::DefinitionNotFound) => {}
                         Err(error) => {
                             if let Err(message) = os::refusal::<()>(Err(crate::Error::from(error)))?
@@ -376,7 +381,6 @@ impl OrdersList {
                     }
                 }
             }
-            let mut missing = Vec::new();
             for definition in &self.definitions {
                 let id = definition.product_id;
                 if self.definition_names.contains_key(&id) {
@@ -393,31 +397,36 @@ impl OrdersList {
             self.definition_names.extend(extra);
         }
         if refresh_units {
+            self.selected_unit = None;
             let selected_unit = self
                 .draft
                 .target_unit_id
                 .trim()
                 .parse::<i64>()
                 .ok()
-                .filter(|id| *id > 0)
-                .into_iter()
-                .collect::<Vec<_>>();
+                .filter(|id| *id > 0);
             let unit_query = self.draft.unit_query.clone();
             if let Ok(units) = os::refusal(
                 self.pages
                     .inventory
-                    .search_unit_choices(
-                        db,
-                        scope,
-                        company,
-                        &unit_query,
-                        &selected_unit,
-                        CHOICE_PAGE + selected_unit.len() as i64,
-                    )
+                    .search_unit_choices(db, scope, company, &unit_query, &[], CHOICE_PAGE)
                     .await
                     .map_err(crate::Error::from),
             )? {
                 self.units = units;
+            }
+            if let Some(id) =
+                selected_unit.filter(|id| !self.units.iter().any(|unit| unit.id == *id))
+            {
+                match self.pages.inventory.get_unit(db, scope, company, id).await {
+                    Ok(unit) => self.selected_unit = Some(unit),
+                    Err(bilibi_factory_inventory::Error::UnitNotFound) => {}
+                    Err(error) => {
+                        if let Err(message) = os::refusal::<()>(Err(crate::Error::from(error)))? {
+                            self.error = Some(message);
+                        }
+                    }
+                }
             }
         }
         if refresh_products {

@@ -47,6 +47,7 @@ pub(super) struct Conversions {
     publish: Option<PublishDraft>,
     materials: Vec<Material>,
     units: Vec<Unit>,
+    selected_unit: Option<Unit>,
     selected: Option<Material>,
     conversions: Vec<Conversion>,
     list: ListState,
@@ -69,6 +70,7 @@ impl Conversions {
             publish: None,
             materials: Vec::new(),
             units: Vec::new(),
+            selected_unit: None,
             selected: None,
             conversions: Vec::new(),
             list: ListState::parse(query, SPEC.clone()).map_err(|_| Error::Internal)?,
@@ -162,23 +164,31 @@ impl Conversions {
 
     async fn load_units(&mut self, db: &bilibi_database::Db, ctx: &Ctx<'_>) -> Result<()> {
         self.units.clear();
+        self.selected_unit = None;
         let Some(draft) = &self.publish else {
             return Ok(());
         };
-        let selected = draft
-            .unit_id
-            .parse::<i64>()
-            .ok()
-            .filter(|id| *id > 0)
-            .into_iter()
-            .collect::<Vec<_>>();
+        let selected_id = draft.unit_id.parse::<i64>().ok().filter(|id| *id > 0);
         let query = draft.unit_query.clone();
         if let Some(units) = self.notice.take(
             ctx.inventory()
-                .search_unit_choices(db, ctx.scope, ctx.company(), &query, &selected, 50)
+                .search_unit_choices(db, ctx.scope, ctx.company(), &query, &[], 50)
                 .await,
         )? {
             self.units = units;
+        }
+        if let Some(id) = selected_id.filter(|id| !self.units.iter().any(|unit| unit.id == *id)) {
+            match ctx
+                .inventory()
+                .get_unit(db, ctx.scope, ctx.company(), id)
+                .await
+            {
+                Ok(unit) => self.selected_unit = Some(unit),
+                Err(crate::Error::UnitNotFound) => {}
+                Err(error) => {
+                    let _ = self.notice.take(Err::<(), _>(error))?;
+                }
+            }
         }
         Ok(())
     }
@@ -577,10 +587,7 @@ impl Conversions {
         let units: Vec<bilibi_ui::Choice> = self
             .units
             .iter()
-            .filter(|unit| {
-                unit.id != selected.native_unit.id
-                    && (!unit.retired || unit.id.to_string() == draft.unit_id)
-            })
+            .filter(|unit| !unit.retired && unit.id != selected.native_unit.id)
             .map(|unit| {
                 bilibi_ui::Choice::new(
                     format!("{} ({})", unit.name, unit.code),
@@ -588,6 +595,12 @@ impl Conversions {
                 )
             })
             .collect();
+        let selected_label = self
+            .units
+            .iter()
+            .chain(self.selected_unit.iter())
+            .find(|unit| unit.id.to_string() == draft.unit_id)
+            .map(|unit| format!("{} ({})", unit.name, unit.code));
         let mut fields = draft.errors.render_feedback(
             "conversion-error-summary",
             "conversion-error-alert",
@@ -597,6 +610,7 @@ impl Conversions {
             &draft.unit_id,
             &draft.unit_query,
             units,
+            selected_label,
             &draft.errors.field_errors("unit_id", "Unit"),
         )?);
         fields.push(&render(
@@ -655,14 +669,11 @@ fn unit_picker(
     value: &str,
     query: &str,
     options: Vec<bilibi_ui::Choice>,
+    selected_label: Option<String>,
     errors: &[String],
 ) -> Result<Html> {
     let selected = (!value.is_empty()).then(|| {
-        let text = options
-            .iter()
-            .find(|choice| choice.value == value)
-            .map(bilibi_ui::Choice::text)
-            .unwrap_or_else(|| format!("Unit {value}"));
+        let text = selected_label.unwrap_or_else(|| format!("Unit {value}"));
         (
             value,
             RelatedRecord::new(

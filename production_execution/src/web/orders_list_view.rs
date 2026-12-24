@@ -108,9 +108,35 @@ impl OrdersList {
         let unit_choices: Vec<Choice> = self
             .units
             .iter()
-            .filter(|u| !u.retired || u.id.to_string() == self.draft.target_unit_id)
+            .filter(|u| !u.retired)
             .map(|u| Choice::new(&u.name, u.id.to_string()).detail(&u.code))
             .collect();
+        let product_label = self.draft.product_id.parse::<i64>().ok().and_then(|id| {
+            self.definition_names
+                .get(&id)
+                .or_else(|| self.product_names.get(&id))
+                .map(|(code, name)| {
+                    Choice::new(name.as_str(), id.to_string())
+                        .detail(code.as_str())
+                        .text()
+                })
+        });
+        let unit_label = self
+            .draft
+            .target_unit_id
+            .parse::<i64>()
+            .ok()
+            .and_then(|id| {
+                self.units
+                    .iter()
+                    .chain(self.selected_unit.iter())
+                    .find(|unit| unit.id == id)
+                    .map(|unit| {
+                        Choice::new(unit.name.as_str(), unit.id.to_string())
+                            .detail(unit.code.as_str())
+                            .text()
+                    })
+            });
 
         let mut parts = Vec::new();
         if !self.draft.summary.items.is_empty() {
@@ -149,6 +175,7 @@ impl OrdersList {
             &self.draft.product_id,
             &self.draft.product_query,
             product_choices,
+            product_label,
             errors_for(&self.draft.errors, "order-product-id"),
         )?);
 
@@ -210,6 +237,7 @@ impl OrdersList {
             &self.draft.target_unit_id,
             &self.draft.unit_query,
             unit_choices,
+            unit_label,
             errors_for(&self.draft.errors, "order-target-unit-id"),
         )?;
         let due_on = grid_field(

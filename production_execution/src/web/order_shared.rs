@@ -255,15 +255,12 @@ pub(super) fn search_picker(
     label: &str,
     value: &str,
     query: &str,
-    options: Vec<Choice>,
+    hits: Vec<Choice>,
+    selected_label: Option<String>,
     errors: Vec<String>,
 ) -> Result<Html> {
     let selected = (!value.is_empty()).then(|| {
-        let text = options
-            .iter()
-            .find(|choice| choice.value == value)
-            .map(Choice::text)
-            .unwrap_or_else(|| format!("{label} {value}"));
+        let text = selected_label.unwrap_or_else(|| format!("{label} {value}"));
         (
             value,
             RelatedRecord::new(
@@ -277,7 +274,7 @@ pub(super) fn search_picker(
             ),
         )
     });
-    let hits: Vec<PickerHit> = options
+    let hits: Vec<PickerHit> = hits
         .into_iter()
         .map(|choice| PickerHit {
             value: choice.value,
