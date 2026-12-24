@@ -31,6 +31,8 @@ pub(super) struct RoutingEditor {
     pub(super) based_on: Option<i32>,
     pub(super) steps: Vec<StepDraft>,
     pub(super) process: ProcessConfigDraft,
+    pub(super) item_query: String,
+    pub(super) resource_query: String,
     pub(super) errors: HashMap<String, Vec<String>>,
     pub(super) summary: ErrorSummary,
 }
@@ -235,6 +237,7 @@ impl RoutingEditor {
                     }
                 }
             }
+            "routing_search" => {}
             "routing_change_hold" => {
                 let posted = s::form(payload, "hold")?;
                 if let Some(idx) = posted.get("row").and_then(|v| v.parse::<usize>().ok()) {
@@ -566,6 +569,29 @@ impl RoutingEditor {
             })?);
         }
 
+        let item_search = grid_field(
+            "routing-item-query".into(),
+            "routing_search[item_query]".into(),
+            "Find items",
+            &self.item_query,
+        )
+        .placeholder("Search items…");
+        let resource_search = grid_field(
+            "routing-resource-query".into(),
+            "routing_search[resource_query]".into(),
+            "Find resources",
+            &self.resource_query,
+        )
+        .placeholder("Search resources…");
+        parts.push(render(bilibi_ui::Form {
+            id: "routing-search-form",
+            event: "routing_search",
+            change: true,
+            body: render(Grid2 {
+                parts: vec![render(item_search)?, render(resource_search)?],
+            })?,
+            ..bilibi_ui::Form::default()
+        })?);
         let add_step = render(Button {
             id: "routing-add-step",
             button_type: "button",
@@ -598,6 +624,7 @@ impl RoutingEditor {
         parts.push(self.process.render_process_fold(
             "routing",
             items,
+            &self.item_query,
             ProcessEvents {
                 change_family: "routing_change_family",
                 add_tolerance: "routing_add_tol",

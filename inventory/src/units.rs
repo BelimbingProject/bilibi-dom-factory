@@ -42,6 +42,35 @@ fn audited(unit: &Unit) -> Value {
     json!({"company_id":unit.company_id,"code":unit.code,"name":unit.name,"retired":unit.retired})
 }
 
+/// Units for a chooser: the first `limit` matches of code or name, plus every
+/// `selected` id even when it falls outside that page.
+pub(crate) async fn search_choices(
+    client: &(impl GenericClient + Sync),
+    scope: &Scope,
+    company_id: i64,
+    search: &str,
+    selected: &[i64],
+    limit: i64,
+) -> Result<Vec<Unit>, Error> {
+    readable(client, scope, company_id).await?;
+    let limit = limit.clamp(1, crate::MAXIMUM_LIMIT);
+    let search = crate::needle(search);
+    let rows = client
+        .query(
+            &format!(
+                "SELECT {COLUMNS} FROM factory_inventory_units
+                 WHERE tenant_id=$1 AND company_id=$2
+                   AND (($3 = '' OR strpos(lower(code), $3) > 0 OR strpos(lower(name), $3) > 0)
+                        OR id = ANY($4))
+                 ORDER BY (id = ANY($4)) DESC, code
+                 LIMIT $5"
+            ),
+            &[&scope.tenant(), &company_id, &search, &selected, &limit],
+        )
+        .await?;
+    Ok(rows.iter().map(read).collect())
+}
+
 pub(crate) async fn list(
     client: &(impl GenericClient + Sync),
     scope: &Scope,

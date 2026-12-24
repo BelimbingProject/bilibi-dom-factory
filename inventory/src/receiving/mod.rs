@@ -317,6 +317,8 @@ pub(crate) async fn fetch_on(
     read_row(&row)
 }
 
+const RECEIPT_MATCH: &str = "tenant_id=$1 AND company_id=$2 AND ($3::text IS NULL OR status=$3) AND ($4 = '' OR strpos(lower(receipt_number::text), $4) > 0 OR strpos(lower(order_number::text), $4) > 0 OR strpos(lower(description), $4) > 0 OR strpos(lower(COALESCE(event_item_ref,'')), $4) > 0 OR strpos(lower(COALESCE(exception_message,'')), $4) > 0 OR strpos(lower(COALESCE(supplier_reference,'')), $4) > 0)";
+
 pub(crate) async fn list_on(
     client: &(impl tokio_postgres::GenericClient + Sync),
     scope: &Scope,
@@ -324,8 +326,27 @@ pub(crate) async fn list_on(
     status: Option<&str>,
     requested_limit: Option<i64>,
 ) -> Result<Vec<PurchaseReceipt>, Error> {
-    access::readable(client, scope, company_id).await?;
     let limit = crate::limit(requested_limit)?;
+    Ok(list_page(client, scope, company_id, status, "", limit, 0)
+        .await?
+        .0)
+}
+
+/// One page of receipt lines, newest first. `search` matches the receipt
+/// number, order number, description, item reference, supplier reference or
+/// exception message. The count is every match, not only this page.
+pub(crate) async fn list_page(
+    client: &(impl tokio_postgres::GenericClient + Sync),
+    scope: &Scope,
+    company_id: i64,
+    status: Option<&str>,
+    search: &str,
+    limit: i64,
+    offset: i64,
+) -> Result<(Vec<PurchaseReceipt>, u64), Error> {
+    access::readable(client, scope, company_id).await?;
+    let limit = limit.clamp(1, crate::MAXIMUM_LIMIT);
+    let offset = offset.max(0);
     let status = match status.map(str::trim).filter(|value| !value.is_empty()) {
         None => None,
         Some(value) => Some(
@@ -334,17 +355,27 @@ pub(crate) async fn list_on(
                 .as_str(),
         ),
     };
+    let search = crate::needle(search);
+    let tenant = scope.tenant();
+    let total: i64 = client
+        .query_one(
+            &format!("SELECT count(*) FROM {TABLE} WHERE {RECEIPT_MATCH}"),
+            &[&tenant, &company_id, &status, &search],
+        )
+        .await?
+        .get(0);
     let rows = client
         .query(
             &format!(
-                "SELECT {COLUMNS} FROM {TABLE} \
-                 WHERE tenant_id=$1 AND company_id=$2 AND ($3::text IS NULL OR status=$3) \
-                 ORDER BY id DESC LIMIT $4"
+                "SELECT {COLUMNS} FROM {TABLE} WHERE {RECEIPT_MATCH} ORDER BY id DESC LIMIT $5 OFFSET $6"
             ),
-            &[&scope.tenant(), &company_id, &status, &limit],
+            &[&tenant, &company_id, &status, &search, &limit, &offset],
         )
         .await?;
-    rows.iter().map(read_row).collect()
+    Ok((
+        rows.iter().map(read_row).collect::<Result<Vec<_>, _>>()?,
+        total.max(0) as u64,
+    ))
 }
 
 pub(crate) async fn retry_on(
@@ -484,6 +515,23 @@ impl Inventory {
                 Err(error)
             }
         }
+    }
+
+    /// One page of purchase receipt lines. `search` matches number, order,
+    /// description, item reference, supplier reference or exception text. The
+    /// count is every match.
+    pub async fn list_purchase_receipts_page(
+        &self,
+        db: &Db,
+        scope: &Scope,
+        company_id: i64,
+        status: Option<&str>,
+        search: &str,
+        limit: i64,
+        offset: i64,
+    ) -> Result<(Vec<PurchaseReceipt>, u64), Error> {
+        let client = db.get().await.map_err(bilibi_database::Error::from)?;
+        list_page(&**client, scope, company_id, status, search, limit, offset).await
     }
 
     /// Lists incoming purchase receipt lines (newest first), optionally filtered by status.

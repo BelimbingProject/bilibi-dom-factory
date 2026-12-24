@@ -23,11 +23,11 @@ and a company ID; the company must be live and inside the scope's tenant.
 | --- | --- | --- |
 | `item_settings`, `item_setting_overrides`, `item_settings_and_overrides` | `factory.inventory.configuration.view` | effective settings (company, then tenant), the company's own overrides, and both derived together from one resolved value per setting |
 | `configure_item_settings` | `…configuration.manage` | statuses and default currency as one write; `None` removes an override |
-| `list_units`, `get_unit` | `…configuration.view` | ordered by code; limit 100 by default, 500 at most |
+| `list_units`, `search_unit_choices`, `get_unit` | `…configuration.view` | ordered by code; limit 100 by default, 500 at most. `search_unit_choices` matches code or name and keeps every selected id |
 | `create_unit`, `rename_unit`, `retire_unit` | `…configuration.manage` | a code is unique per company and stable; a retired unit takes no rename or second retirement |
 | `list_locations`, `get_location` | `…configuration.view` | ordered by code |
 | `create_location` | `…configuration.manage` | the code is trimmed and upper-cased; optional default `cost_center` (trimmed, 1–64 characters) |
-| `list_items`, `list_items_by_ids` | `commerce.inventory.item.list` | ordered by SKU, optionally of one status, or by item IDs |
+| `list_items`, `list_items_by_ids`, `search_item_choices` | `commerce.inventory.item.list` | ordered by SKU, optionally of one status, or by item IDs. `search_item_choices` matches SKU or title and keeps every selected id |
 | `get_item`, `get_item_by_sku` | `commerce.inventory.item.view` | a SKU is looked up trimmed and upper-cased |
 | `create_item` | `commerce.inventory.item.create` | Belimbing's create rules and the company's item settings (below) |
 | `list_material_types`, `get_material_type` | `…configuration.view` | ordered by code |
@@ -52,16 +52,16 @@ and a company ID; the company must be live and inside the scope's tenant.
 | `preview_period_closing`, `list_period_closings`, `get_period_closing` | `…configuration.view` | deterministic dry-run monthly WACD closing preview and immutable closing runs with material summary lines and posted period adjustments (also `_on` connection variants) |
 | `close_period` | `…configuration.manage` | closes an open completed calendar month or posts a superseding recalculation run (`preview_digest` required; `note` required on recalculation), recording append-only `period_adjustment` cost entries (also `_on` transaction variant) |
 | `receiving_location`, `configure_receiving_location` | `…configuration.view` / `.manage` | default purchase receiving location code for receipts that do not name one |
-| `list_purchase_receipts`, `get_purchase_receipt` | `…configuration.view` | incoming Supply Chain purchase receipt lines and exceptions, newest first |
+| `list_purchase_receipts`, `list_purchase_receipts_page`, `get_purchase_receipt` | `…configuration.view` | incoming Supply Chain purchase receipt lines and exceptions, newest first. The page method searches and returns the count of every match. `list_purchase_receipts` stays capped |
 | `retry_purchase_receipt`, `acknowledge_purchase_receipt` | `…configuration.manage` | retries or resolves a receiving exception (optionally overriding item, location, unit, lot code or unit cost) or dismisses it with a reason |
-| `list_warehouse_transfers`, `get_warehouse_transfer` | `…configuration.view` | incoming Supply Chain warehouse transfer order events and exceptions, newest first |
+| `list_warehouse_transfers`, `list_warehouse_transfers_page`, `get_warehouse_transfer` | `…configuration.view` | incoming Supply Chain warehouse transfer order events and exceptions, newest first. The page method searches and returns the count of every match. `list_warehouse_transfers` stays capped |
 | `retry_warehouse_transfer`, `acknowledge_warehouse_transfer` | `…configuration.manage` | retries or resolves a warehouse transfer exception (optionally overriding item, locations, unit or lot code) or dismisses it with a reason |
 | `list_delivery_deductions` | `…configuration.view` | recorded finished-goods delivery deductions, newest first (optionally `pending_only` for unposted rows) |
 | `retry_delivery_deduction` | `…configuration.manage` | retries an unposted delivery deduction using the company's current issue location, unit conversion and stock |
 | `return_location`, `configure_return_location` | `…configuration.view` / `.manage` | company's Sales return location code for Commerce sales returns |
-| `list_sales_returns`, `get_sales_return` | `…configuration.view` | incoming Commerce sales return lines and exceptions, newest first |
+| `list_sales_returns`, `list_sales_returns_page`, `get_sales_return` | `…configuration.view` | incoming Commerce sales return lines and exceptions, newest first. The page method searches and returns the count of every match. `list_sales_returns` stays capped |
 | `retry_sales_return`, `acknowledge_sales_return` | `…configuration.manage` | retries or resolves a sales return exception (optionally overriding item, location, unit, lot code or unit cost) or dismisses it with a reason |
-| `list_landed_costs`, `get_landed_cost` | `…configuration.view` | incoming Supply Chain landed cost allocation and reversal events and exceptions, newest first |
+| `list_landed_costs`, `list_landed_costs_page`, `get_landed_cost` | `…configuration.view` | incoming Supply Chain landed cost allocation and reversal events and exceptions, newest first. The page method searches and returns the count of every match. `list_landed_costs` stays capped |
 | `retry_landed_cost`, `acknowledge_landed_cost` | `…configuration.manage` | retries a landed cost exception or dismisses it with a reason |
 | `posting_authority_registered` | none | whether a reference is a contributed authority |
 
@@ -515,18 +515,19 @@ Every route under `factory/inventory.pages` requires `factory.inventory.configur
 | `/factory/units` | `units` | list; New unit, Edit (name only; the code is fixed), Retire |
 | `/factory/material-types` | `material_types` | list; New type, Edit, Retire; optional default `Inventory role` and JSON property definitions |
 | `/factory/materials` | `materials` | list with a Company column and filter, search on SKU or name, and pages of 25, 50 or 100 over every match; with no current desk the list is every company the role allows (company 0 is never queried). New material (item, native unit, type, optional `Inventory role` override, lot-tracked toggle, JSON values), Edit, Retire |
-| `/factory/conversions` | `conversions` | materials table, then the picked material's versions table with a Publish conversion modal |
+| `/factory/conversions` | `conversions` | materials table with search and pages of 25, 50 or 100 over every match, then the picked material's versions table. The publish modal searches units |
 | `/factory/item-settings` | `item_settings` | the company's own statuses and default currency, beside the effective values |
 | `/factory/valuation` | `valuation` | WACD stock valuation balances (with cut-off date and location breakdown), append-only cost ledger tab, and Settle cost basis modal calling `factory.inventory.cost_basis.record` via `PageContracts` |
 | `/factory/closings` | `closings` | live monthly WACD closing and recalculation preview, Close period / Post recalculation modal calling `factory.inventory.closing.record` via `PageContracts`, and immutable closing-run inspection |
-| `/factory/stock` | `stock` | movement list (`Movements` tab) with search, kind filter and pages of 25, 50 or 100 over every match (the total counts every match), the `Receiving exceptions` tab for Supply Chain purchase receipts, the `Transfer exceptions` tab for Supply Chain warehouse transfer order events, the `Return exceptions` tab for Commerce sales returns (retry, manual resolution, `Sales return location` configuration and dismissal), and the `Landed cost exceptions` tab for Supply Chain landed cost events (retry and dismissal). Receive stock, Transfer stock, Issue stock and Record a count call `receipt.record`, `transfer.record`, `consumption.record` and `correction.record`; the material, lot and movement choosers search every record. A new location calls `location.create` (with optional default `cost_center`). Production output and transforms are listed and posted on the shop floor. A receipt sends quantity, location, source reference, an optional lot or unit code and an optional unit cost, and does not send a weigh ticket. A count that leaves the lot or unit blank uses the unidentified quantity at that material and location as the book |
+| `/factory/stock` | `stock` | movement list (`Movements` tab) with search, kind filter and pages of 25, 50 or 100 over every match (the total counts every match), the `Receiving exceptions` tab for Supply Chain purchase receipts, the `Transfer exceptions` tab for Supply Chain warehouse transfer order events, the `Return exceptions` tab for Commerce sales returns (retry, manual resolution, `Sales return location` configuration and dismissal), and the `Landed cost exceptions` tab for Supply Chain landed cost events (retry and dismissal). Each exception tab searches and pages every match. Receive stock, Transfer stock, Issue stock and Record a count call `receipt.record`, `transfer.record`, `consumption.record` and `correction.record`; the material, lot and movement choosers search every record. A new location calls `location.create` (with optional default `cost_center`). Production output and transforms are listed and posted on the shop floor. A receipt sends quantity, location, source reference, an optional lot or unit code and an optional unit cost, and does not send a weigh ticket. A count that leaves the lot or unit blank uses the unidentified quantity at that material and location as the book |
 | `/factory/stock/{id}` | `movement` | one movement, its corrections and its balance; Count, transfer and issue use the same contracts. The form presets location and identity from the first positive stock entry, or from the first stock entry when every stock leg is a draw |
 | `/factory/lots` | `lots` | lot and unit list with a Company column and filter, search, kind and status filters and pages of 25, 50 or 100 over every match (the total counts every match); with no current desk the list is every company the role allows (company 0 is never queried). Status is available or depleted from stock positions. A receipt on Stock can create an identity; production output and transforms create theirs on the shop floor |
 | `/factory/lots/{id}` | `lot` | one identity, its positions, draws and traces; transfer, issue and count use the same contracts as Stock |
 
 Lists are `FlexTable` over built-in `ListColumns` (column settings, drag
-reorder, row height, compact rows). Units, material types, conversions and
-item settings have no sort, filter or pager. Materials, `/factory/stock`,
+reorder, row height, compact rows). Units, material types and
+item settings have no sort, filter or pager. Conversions search and page the
+material list. Materials, `/factory/stock` (including each exception tab),
 `/factory/lots` and `/factory/valuation` support search and pagination, and
 `/factory/closings` supports pagination; each total counts every match.
 Bilimbi's `data-confirm` on Retire is a

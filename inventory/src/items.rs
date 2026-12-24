@@ -97,6 +97,38 @@ fn audited(item: &Item) -> Value {
     })
 }
 
+/// Items for a chooser: the first `limit` matches of SKU or title, plus every
+/// `selected` id even when it falls outside that page.
+pub(crate) async fn search_choices(
+    client: &(impl GenericClient + Sync),
+    scope: &Scope,
+    company_id: i64,
+    search: &str,
+    selected: &[i64],
+    limit: i64,
+) -> Result<Vec<Item>, Error> {
+    readable_for(client, scope, company_id, ITEM_LIST).await?;
+    let limit = limit.clamp(1, crate::MAXIMUM_LIMIT);
+    let search = crate::needle(search);
+    let sql = format!(
+        "SELECT {COLUMNS} FROM commerce_inventory_items
+         WHERE tenant_id=$1 AND company_id=$2
+           AND (($3 = '' OR strpos(lower(sku), $3) > 0 OR strpos(lower(title), $3) > 0)
+                OR id = ANY($4))
+         ORDER BY (id = ANY($4)) DESC, sku
+         LIMIT $5"
+    );
+    Ok(client
+        .query(
+            &sql,
+            &[&scope.tenant(), &company_id, &search, &selected, &limit],
+        )
+        .await?
+        .iter()
+        .map(read)
+        .collect())
+}
+
 pub(crate) async fn list(
     client: &(impl GenericClient + Sync),
     scope: &Scope,

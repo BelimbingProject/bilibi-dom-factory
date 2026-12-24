@@ -115,12 +115,12 @@ impl ReturnExceptions {
         let Some(company_id) = company else {
             return Ok(());
         };
-        if let Ok(rows) = ctx
+        if let Ok((_, total)) = ctx
             .inventory()
-            .list_sales_returns(db, ctx.scope, company_id, Some("exception"), Some(500))
+            .list_sales_returns_page(db, ctx.scope, company_id, Some("exception"), "", 1, 0)
             .await
         {
-            self.open_count = rows.len();
+            self.open_count = total as usize;
         }
         if let Ok(loc) = ctx
             .inventory()
@@ -154,37 +154,18 @@ impl ReturnExceptions {
             "" => Some("exception"),
             other => Some(other),
         };
-        let Some(mut all) = notice.take(
+        let limit = page_size.max(1) as i64;
+        let offset = ((page.saturating_sub(1)) * page_size.max(1)) as i64;
+        let Some((rows, total)) = notice.take(
             ctx.inventory()
-                .list_sales_returns(db, ctx.scope, company_id, status, Some(500))
+                .list_sales_returns_page(db, ctx.scope, company_id, status, search, limit, offset)
                 .await,
         )?
         else {
             return Ok(());
         };
-        let search = search.trim().to_lowercase();
-        if !search.is_empty() {
-            all.retain(|row| {
-                row.return_number.to_lowercase().contains(&search)
-                    || row.order_number.to_lowercase().contains(&search)
-                    || row.description.to_lowercase().contains(&search)
-                    || row
-                        .exception_message
-                        .as_deref()
-                        .is_some_and(|s| s.to_lowercase().contains(&search))
-                    || row
-                        .reference
-                        .as_deref()
-                        .is_some_and(|s| s.to_lowercase().contains(&search))
-            });
-        }
-        self.total = all.len() as u64;
-        let start = ((page.saturating_sub(1)) * page_size) as usize;
-        self.rows = all
-            .into_iter()
-            .skip(start)
-            .take(page_size as usize)
-            .collect();
+        self.total = total;
+        self.rows = rows;
         let _ = self.columns.load(&self.rows, |row| row.id.to_string());
         Ok(())
     }

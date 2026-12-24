@@ -61,6 +61,21 @@ impl Inventory {
         units::get(client, scope, company_id, id).await
     }
 
+    /// Units for a chooser. `search` matches code or name. `selected` stays in
+    /// the result even when it is outside the first `limit` matches.
+    pub async fn search_unit_choices(
+        &self,
+        db: &Db,
+        scope: &Scope,
+        company_id: i64,
+        search: &str,
+        selected: &[i64],
+        limit: i64,
+    ) -> Result<Vec<Unit>> {
+        connection!(db, client);
+        units::search_choices(client, scope, company_id, search, selected, limit).await
+    }
+
     /// The company's units ordered by code, at most `limit` (default 100,
     /// maximum 500).
     pub async fn list_units(
@@ -180,6 +195,21 @@ impl Inventory {
         audited!(self, db, scope, "factory.inventory.create_location", |tx| {
             locations::create(&mut tx, scope, company_id, new).await
         })
+    }
+
+    /// Items for a chooser. `search` matches SKU or title. `selected` stays in
+    /// the result even when it is outside the first `limit` matches.
+    pub async fn search_item_choices(
+        &self,
+        db: &Db,
+        scope: &Scope,
+        company_id: i64,
+        search: &str,
+        selected: &[i64],
+        limit: i64,
+    ) -> Result<Vec<Item>> {
+        connection!(db, client);
+        items::search_choices(client, scope, company_id, search, selected, limit).await
     }
 
     /// The company's items ordered by SKU, optionally of one `status`, at

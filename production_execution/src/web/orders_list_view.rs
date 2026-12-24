@@ -132,16 +132,17 @@ impl OrdersList {
             parts: vec![s::render(code)?, s::render(kind)?],
         })?);
 
-        let mut product = grid_combobox(
-            "order-product-id".into(),
-            "order[product_id]".into(),
+        parts.push(os::search_picker(
+            "order-product-id",
+            "order",
+            "product_id",
+            "product_query",
             "Product",
             &self.draft.product_id,
-            "Search defined products…",
+            &self.draft.product_query,
             product_choices,
-        );
-        product.errors = errors_for(&self.draft.errors, "order-product-id");
-        parts.push(s::render(product)?);
+            errors_for(&self.draft.errors, "order-product-id"),
+        )?);
 
         let mut formula = grid_combobox(
             "order-formula-version".into(),
@@ -192,15 +193,17 @@ impl OrdersList {
             .extra
             .push(("inputmode".into(), "decimal".into()));
         target_qty.errors = errors_for(&self.draft.errors, "order-target-quantity");
-        let mut target_unit = grid_combobox(
-            "order-target-unit-id".into(),
-            "order[target_unit_id]".into(),
+        let target_unit = os::search_picker(
+            "order-target-unit-id",
+            "order",
+            "target_unit_id",
+            "unit_query",
             "Target unit",
             &self.draft.target_unit_id,
-            "Search units…",
+            &self.draft.unit_query,
             unit_choices,
-        );
-        target_unit.errors = errors_for(&self.draft.errors, "order-target-unit-id");
+            errors_for(&self.draft.errors, "order-target-unit-id"),
+        )?;
         let due_on = grid_field(
             "order-due-on".into(),
             "order[due_on]".into(),
@@ -211,7 +214,7 @@ impl OrdersList {
         let plan_body = s::render(Stack {
             parts: vec![
                 s::render(Grid2 {
-                    parts: vec![s::render(target_qty)?, s::render(target_unit)?],
+                    parts: vec![s::render(target_qty)?, target_unit],
                 })?,
                 s::render(due_on)?,
             ],

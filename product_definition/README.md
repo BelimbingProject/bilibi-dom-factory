@@ -42,6 +42,10 @@ Every write rechecks `.manage` and the authorized writable company inside
   exclusive, `limit` 1-500, ordered by product ID / ID) with the same view check as
   `list_definitions`/`list_resources`, which stay capped at 500 rows. Loop with the
   last row's key until a page is shorter than `limit` to read every row at any count.
+- `list_definitions_by_ids`: the definitions for the given Core product IDs.
+  Missing IDs are omitted. Same view check as `list_definitions`.
+- `search_resources`: a chooser page matching code or name. `selected` ids stay
+  in the result when they fall outside the first `limit` matches (`limit` 1-500).
 - `create/update/retire/get/list_resource(s)`: a fixed resource type and typed
   properties. Updates replace supplied properties; omission preserves them.
   Retired resources and types cannot be edited or retired again.
@@ -71,7 +75,7 @@ Two live pages, mirroring Bilimbi `ProductDefinition.Web.*Live`, each a `FlexTab
 | --- | --- | --- |
 | `/factory/resource-types` | Resource types (no menu item; the Resources page links to it) | New, Edit, Retire behind `ConfirmDialog` through `resource_type.*` contracts. "Resource type saved." / "Resource type retired." |
 | `/factory/resources` | Resources (menu: Production → Resources) | New, Edit (type fixed), Retire behind `ConfirmDialog` through `resource.*` contracts. "Resource saved." / "Resource retired." |
-| `/products/{id}` | **Factory** panel on the Core product page (no Factory menu item or list) | For a product with no definition, choose the output item via `Combobox` (`definition.create`); then use the guided visual Formula & BOM Properties editor (`formula.publish`) and Routing Steps & Resources editor (`routing.publish`) with repeating row forms, `Combobox`/`MultiSelect` pickers, `Fold`, `ErrorSummary`, live compatibility guidance, and "Draft next" cloning from any revision. "Product definition created." / "Formula revision published." / "Routing revision published." |
+| `/products/{id}` | **Factory** panel on the Core product page (no Factory menu item or list) | For a product with no definition, choose the output item via a searching chooser (`definition.create`); then use the guided visual Formula & BOM Properties editor (`formula.publish`) and Routing Steps & Resources editor (`routing.publish`) with repeating row forms, searching item and unit choosers, a routing search that reloads items and resources, `MultiSelect` pickers, `Fold`, `ErrorSummary`, live compatibility guidance, and "Draft next" cloning from any revision. "Product definition created." / "Formula revision published." / "Routing revision published." |
 
 The panel is a Module Registry `Embed` in slot `record.product` for
 `EmbedContext::Record { kind: "core/product" }`. The host passes the product's
@@ -84,8 +88,10 @@ alert; on the resource-type and resource pages, a form's JSON that does not
 decode is shown as "Property definitions is invalid" / "Properties is invalid"
 (Bilimbi hands the raw text to a changeset), while formula and routing revisions
 use the guided structured editors above and submit validated payloads through
-their shared operation contracts. The output item choices come from Inventory's
-`list_items` (at most 500, as Bilimbi). An account with no company sees
+their shared operation contracts. Output item, formula item, formula unit and
+routing resource choices search and keep the selected value when it is outside
+the current page. Revision rows label items, units and resources by id.
+An account with no company sees
 "Company not found" (Bilimbi's nil `company_id`).
 
 ## Operation contracts

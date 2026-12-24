@@ -1,7 +1,7 @@
 //! Structured `process_config` draft, validation, rendering, and human-readable
 //! summary shared by the Formula and Routing editors.
 use super::shared::{
-    errors_for, grid_combobox, grid_field, hidden_row, icon_action, push_error, render, Grid2,
+    errors_for, grid_field, hidden_row, icon_action, push_error, render, search_picker, Grid2,
     Grid3, Result, RowBox, Stack, SubSection,
 };
 use bilibi_factory_inventory::Item;
@@ -496,6 +496,7 @@ impl ProcessConfigDraft {
         &self,
         prefix: &str,
         items: &[Item],
+        item_query: &str,
         events: ProcessEvents<'_>,
         errors: &HashMap<String, Vec<String>>,
     ) -> Result<Html> {
@@ -578,15 +579,17 @@ impl ProcessConfigDraft {
         for (idx, rule) in self.hold_rules.iter().enumerate() {
             let dom = format!("{prefix}-hold-{idx}");
             let mut body = hidden_row("hold", &dom, idx)?;
-            let mut item_box = grid_combobox(
-                format!("{dom}-item"),
-                "hold[item_id]".into(),
+            let item_box = search_picker(
+                &format!("{dom}-item"),
+                "hold",
+                "item_id",
+                "item_query",
                 "Material item",
                 &rule.item_id,
-                "Search items…",
+                item_query,
                 item_choices.clone(),
-            );
-            item_box.errors = errors_for(errors, &format!("{dom}-item"));
+                errors_for(errors, &format!("{dom}-item")),
+            )?;
             let mut hours = grid_field(
                 format!("{dom}-hours"),
                 "hold[hours]".into(),
@@ -599,7 +602,7 @@ impl ProcessConfigDraft {
                 .push(("inputmode".into(), "numeric".into()));
             hours.errors = errors_for(errors, &format!("{dom}-hours"));
             body.push(&render(Grid2 {
-                parts: vec![render(item_box)?, render(hours)?],
+                parts: vec![item_box, render(hours)?],
             })?);
             let form_html = render(Form {
                 id: &format!("{dom}-form"),

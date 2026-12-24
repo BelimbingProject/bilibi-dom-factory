@@ -10,8 +10,8 @@ use bilibi_database::Db;
 use bilibi_factory_inventory::{Item, Unit};
 use bilibi_tenancy::Scope;
 use bilibi_ui::{
-    Alert, Button, ButtonVariant, Card, Choice, Combobox, EmptyState, Fact, Facts, Form, Html,
-    ListColumns, SectionHeading, StatusKind,
+    Alert, Button, ButtonVariant, Card, Choice, EmptyState, Fact, Facts, Form, Html, ListColumns,
+    SectionHeading, StatusKind,
 };
 use serde_json::{json, Value};
 
@@ -27,9 +27,15 @@ pub(super) struct ProductPanel {
     routings_columns: ListColumns,
     definition: Option<Definition>,
     item: Option<Item>,
+    /// Labels for revision rows. Loaded by id so a search page cannot hide them.
+    label_items: Vec<Item>,
+    label_units: Vec<Unit>,
+    label_resources: Vec<Resource>,
+    /// Chooser pages: search matches plus the values already chosen.
     items: Vec<Item>,
     units: Vec<Unit>,
     resources: Vec<Resource>,
+    definition_item_query: String,
     formulas: Vec<FormulaRevision>,
     routings: Vec<RoutingRevision>,
     definition_draft: String,
@@ -59,9 +65,13 @@ impl ProductPanel {
             routings_columns: revisions("routing-revisions-table", "Operations & resources")?,
             definition: None,
             item: None,
+            label_items: Vec::new(),
+            label_units: Vec::new(),
+            label_resources: Vec::new(),
             items: Vec::new(),
             units: Vec::new(),
             resources: Vec::new(),
+            definition_item_query: String::new(),
             formulas: Vec::new(),
             routings: Vec::new(),
             definition_draft: String::new(),
@@ -83,6 +93,9 @@ impl ProductPanel {
         }
         self.definition = None;
         self.item = None;
+        self.label_items = Vec::new();
+        self.label_units = Vec::new();
+        self.label_resources = Vec::new();
         self.items = Vec::new();
         self.units = Vec::new();
         self.resources = Vec::new();
@@ -106,16 +119,8 @@ impl ProductPanel {
                 return Ok(());
             }
         }
-        let items = self
-            .pages
-            .inventory
-            .list_items(db, scope, company, None, Some(500))
-            .await
-            .map_err(crate::Error::from);
-        if let Ok(items) = s::refusal(items)? {
-            self.items = items;
-        }
         let Some(definition) = self.definition.clone() else {
+            self.load_choices(db, scope, false, false).await?;
             return Ok(());
         };
         let item = self
@@ -125,19 +130,6 @@ impl ProductPanel {
             .await
             .map_err(crate::Error::from);
         self.item = s::refusal(item)?.ok();
-        let units = self
-            .pages
-            .inventory
-            .list_units(db, scope, company, Some(500))
-            .await
-            .map_err(crate::Error::from);
-        if let Ok(units) = s::refusal(units)? {
-            self.units = units;
-        }
-        let resources = facade.list_resources(db, scope, company, Some(500)).await;
-        if let Ok(resources) = s::refusal(resources)? {
-            self.resources = resources;
-        }
         let formulas = facade
             .list_latest_formula_revisions(db, scope, company, self.product_id, Some(500))
             .await;
@@ -155,6 +147,14 @@ impl ProductPanel {
             }
             (Err(message), _) | (_, Err(message)) => self.notice.fail(message),
         }
+        self.load_labels(db, scope, company).await?;
+        self.load_choices(
+            db,
+            scope,
+            self.formula_editor.open,
+            self.routing_editor.open,
+        )
+        .await?;
         Ok(())
     }
 
@@ -164,6 +164,278 @@ impl ProductPanel {
 
     fn default_unit_id(&self) -> Option<i64> {
         self.units.iter().find(|u| !u.retired).map(|u| u.id)
+    }
+
+    fn capture_queries(&mut self, kind: &str, payload: &Value) -> Result<()> {
+        match kind {
+            "search_definition_item" => {
+                let posted = s::form(payload, PRODUCT)?;
+                self.definition_item_query = s::pick(&posted, "item_query");
+                self.definition_draft = s::pick(&posted, "item_id");
+            }
+            "formula_change_input" | "formula_change_output" => {
+                let name = if kind.ends_with("input") {
+                    "fin"
+                } else {
+                    "fout"
+                };
+                let posted = s::form(payload, name)?;
+                if posted.contains_key("item_query") {
+                    self.formula_editor.item_query = s::pick(&posted, "item_query");
+                }
+                if posted.contains_key("unit_query") {
+                    self.formula_editor.unit_query = s::pick(&posted, "unit_query");
+                }
+            }
+            "formula_change_hold" => {
+                let posted = s::form(payload, "hold")?;
+                if posted.contains_key("item_query") {
+                    self.formula_editor.item_query = s::pick(&posted, "item_query");
+                }
+            }
+            "routing_search" => {
+                let posted = s::form(payload, "routing_search")?;
+                self.routing_editor.item_query = s::pick(&posted, "item_query");
+                self.routing_editor.resource_query = s::pick(&posted, "resource_query");
+            }
+            "routing_change_hold" => {
+                let posted = s::form(payload, "hold")?;
+                if posted.contains_key("item_query") {
+                    self.routing_editor.item_query = s::pick(&posted, "item_query");
+                }
+            }
+            _ => {}
+        }
+        Ok(())
+    }
+
+    async fn load_labels(&mut self, db: &Db, scope: &Scope, company: i64) -> Result<()> {
+        let mut item_ids = Vec::new();
+        let mut unit_ids = Vec::new();
+        let mut resource_ids = Vec::new();
+        if let Some(definition) = &self.definition {
+            push_id(&mut item_ids, definition.item_id);
+        }
+        for formula in &self.formulas {
+            for line in &formula.lines {
+                push_id(&mut item_ids, line.item_id);
+                push_id(&mut unit_ids, line.unit_id);
+            }
+            hold_ids(&formula.process_config, &mut item_ids);
+        }
+        for routing in &self.routings {
+            for step in &routing.operations {
+                for id in step.inputs.iter().chain(&step.outputs) {
+                    push_id(&mut item_ids, *id);
+                }
+                for id in &step.allowed_resource_ids {
+                    push_id(&mut resource_ids, *id);
+                }
+            }
+            hold_ids(&routing.process_config, &mut item_ids);
+        }
+        if !item_ids.is_empty() {
+            let found = self
+                .pages
+                .inventory
+                .list_items_by_ids(db, scope, company, &item_ids)
+                .await
+                .map_err(crate::Error::from);
+            if let Ok(items) = s::refusal(found)? {
+                self.label_items = items;
+            }
+        }
+        if !unit_ids.is_empty() {
+            let limit = i64::try_from(unit_ids.len()).unwrap_or(500).clamp(1, 500);
+            let found = self
+                .pages
+                .inventory
+                .search_unit_choices(db, scope, company, "", &unit_ids, limit)
+                .await
+                .map_err(crate::Error::from);
+            if let Ok(units) = s::refusal(found)? {
+                self.label_units = units;
+            }
+        }
+        if !resource_ids.is_empty() {
+            let found = self
+                .pages
+                .definitions
+                .list_resources_by_ids(db, scope, company, &resource_ids)
+                .await;
+            if let Ok(resources) = s::refusal(found)? {
+                self.label_resources = resources;
+            }
+        }
+        Ok(())
+    }
+
+    async fn load_choices(
+        &mut self,
+        db: &Db,
+        scope: &Scope,
+        formula: bool,
+        routing: bool,
+    ) -> Result<()> {
+        self.items.clear();
+        self.units.clear();
+        self.resources.clear();
+        let Some(company) = s::company(scope) else {
+            return Ok(());
+        };
+        if self.definition.is_none() {
+            let query = self.definition_item_query.clone();
+            let selected = parse_id(&self.definition_draft)
+                .into_iter()
+                .collect::<Vec<_>>();
+            let found = self
+                .pages
+                .inventory
+                .search_item_choices(
+                    db,
+                    scope,
+                    company,
+                    &query,
+                    &selected,
+                    choice_limit(selected.len()),
+                )
+                .await
+                .map_err(crate::Error::from);
+            if let Ok(items) = s::refusal(found)? {
+                self.items = items;
+            }
+            return Ok(());
+        }
+        let formula_items = if formula {
+            draft_ids(
+                self.formula_editor
+                    .inputs
+                    .iter()
+                    .chain(&self.formula_editor.outputs)
+                    .filter_map(|line| parse_id(&line.item_id))
+                    .chain(
+                        self.formula_editor
+                            .process
+                            .hold_rules
+                            .iter()
+                            .filter_map(|rule| parse_id(&rule.item_id)),
+                    ),
+            )
+        } else {
+            Vec::new()
+        };
+        let formula_units = if formula {
+            draft_ids(
+                self.formula_editor
+                    .inputs
+                    .iter()
+                    .chain(&self.formula_editor.outputs)
+                    .filter_map(|line| parse_id(&line.unit_id)),
+            )
+        } else {
+            Vec::new()
+        };
+        let routing_items = if routing {
+            draft_ids(
+                self.routing_editor
+                    .steps
+                    .iter()
+                    .flat_map(|step| step.inputs.iter().chain(&step.outputs))
+                    .filter_map(|id| parse_id(id))
+                    .chain(
+                        self.routing_editor
+                            .process
+                            .hold_rules
+                            .iter()
+                            .filter_map(|rule| parse_id(&rule.item_id)),
+                    ),
+            )
+        } else {
+            Vec::new()
+        };
+        let routing_resources = if routing {
+            draft_ids(
+                self.routing_editor
+                    .steps
+                    .iter()
+                    .flat_map(|step| step.allowed_resource_ids.iter())
+                    .filter_map(|id| parse_id(id)),
+            )
+        } else {
+            Vec::new()
+        };
+        let formula_item_query = self.formula_editor.item_query.clone();
+        let formula_unit_query = self.formula_editor.unit_query.clone();
+        let routing_item_query = self.routing_editor.item_query.clone();
+        let routing_resource_query = self.routing_editor.resource_query.clone();
+        if formula {
+            let found = self
+                .pages
+                .inventory
+                .search_item_choices(
+                    db,
+                    scope,
+                    company,
+                    &formula_item_query,
+                    &formula_items,
+                    choice_limit(formula_items.len()),
+                )
+                .await
+                .map_err(crate::Error::from);
+            if let Ok(items) = s::refusal(found)? {
+                self.items = items;
+            }
+            let found = self
+                .pages
+                .inventory
+                .search_unit_choices(
+                    db,
+                    scope,
+                    company,
+                    &formula_unit_query,
+                    &formula_units,
+                    choice_limit(formula_units.len()),
+                )
+                .await
+                .map_err(crate::Error::from);
+            if let Ok(units) = s::refusal(found)? {
+                self.units = units;
+            }
+        }
+        if routing {
+            let found = self
+                .pages
+                .inventory
+                .search_item_choices(
+                    db,
+                    scope,
+                    company,
+                    &routing_item_query,
+                    &routing_items,
+                    choice_limit(routing_items.len()),
+                )
+                .await
+                .map_err(crate::Error::from);
+            if let Ok(items) = s::refusal(found)? {
+                merge_items(&mut self.items, items);
+            }
+            let found = self
+                .pages
+                .definitions
+                .search_resources(
+                    db,
+                    scope,
+                    company,
+                    &routing_resource_query,
+                    &routing_resources,
+                    choice_limit(routing_resources.len()),
+                )
+                .await;
+            if let Ok(resources) = s::refusal(found)? {
+                self.resources = resources;
+            }
+        }
+        Ok(())
     }
 
     pub(super) async fn event(
@@ -194,7 +466,22 @@ impl ProductPanel {
             self.notice.fail(bilibi_ui::forbidden("manage definitions"));
             return Ok(());
         }
+        self.capture_queries(kind, payload)?;
+        let want_formula = self.formula_editor.open || kind.starts_with("formula");
+        let want_routing = self.routing_editor.open || kind.starts_with("routing");
+        if matches!(
+            kind,
+            "formula_open"
+                | "formula_add_input"
+                | "formula_add_output"
+                | "routing_open"
+                | "search_definition_item"
+        ) {
+            self.load_choices(db, scope, want_formula, want_routing)
+                .await?;
+        }
         match kind {
+            "search_definition_item" => return Ok(()),
             "create_definition" => {
                 self.create_definition(db, scope, credential, payload)
                     .await?;
@@ -221,6 +508,13 @@ impl ProductPanel {
             default_unit,
             &self.formulas,
         )? {
+            self.load_choices(
+                db,
+                scope,
+                self.formula_editor.open,
+                self.routing_editor.open,
+            )
+            .await?;
             return Ok(());
         }
         let latest_formula = self.formulas.last();
@@ -232,6 +526,13 @@ impl ProductPanel {
             &self.resources,
             &self.routings,
         )? {
+            self.load_choices(
+                db,
+                scope,
+                self.formula_editor.open,
+                self.routing_editor.open,
+            )
+            .await?;
             return Ok(());
         }
         Err(bilibi_database::Error::Invalid)
@@ -381,11 +682,17 @@ impl ProductPanel {
             .iter()
             .map(|item| Choice::new(&item.title, item.id.to_string()).detail(&item.sku))
             .collect();
-        let combo = Combobox::new("product-item-id", "product[item_id]")
-            .label("Output item")
-            .value(&self.definition_draft)
-            .placeholder("Search items…")
-            .options(choices);
+        let picker = s::search_picker(
+            "product-item-id",
+            PRODUCT,
+            "item_id",
+            "item_query",
+            "Output item",
+            &self.definition_draft,
+            &self.definition_item_query,
+            choices,
+            Vec::new(),
+        )?;
         let submit = s::render(Button {
             id: "create-definition-submit",
             variant: ButtonVariant::Primary,
@@ -393,13 +700,16 @@ impl ProductPanel {
             body: Html::text("Create product definition"),
             ..Button::default()
         })?;
-        s::render(Form {
+        let form = Form {
             id: "product-form",
-            event: "create_definition",
-            body: s::render(combo)?,
+            event: "search_definition_item",
+            change: true,
+            body: picker,
             actions: submit,
             ..Form::default()
-        })
+        };
+        form.submit_event("create_definition")
+            .map_err(|_| bilibi_database::Error::Internal)
     }
 
     fn definition_card(&self) -> Result<Html> {
@@ -447,8 +757,8 @@ impl ProductPanel {
     fn formulas_card(&self) -> Result<Html> {
         let rows = formula_editor::revision_rows(
             &self.formulas,
-            &self.items,
-            &self.units,
+            &self.label_items,
+            &self.label_units,
             self.can_manage,
         )?;
         let table = s::table_in(
@@ -503,8 +813,8 @@ impl ProductPanel {
     fn routings_card(&self, definition: &Definition) -> Result<Html> {
         let rows = routing_editor::revision_rows(
             &self.routings,
-            &self.items,
-            &self.resources,
+            &self.label_items,
+            &self.label_resources,
             self.can_manage,
         )?;
         let table = s::table_in(
@@ -594,4 +904,50 @@ impl ProductPanel {
 struct Panel<'a> {
     id: &'a str,
     body: Html,
+}
+
+const CHOICE_PAGE: i64 = 50;
+
+fn choice_limit(selected: usize) -> i64 {
+    (CHOICE_PAGE + i64::try_from(selected).unwrap_or(500)).clamp(1, 500)
+}
+
+fn parse_id(value: &str) -> Option<i64> {
+    value.trim().parse::<i64>().ok().filter(|id| *id > 0)
+}
+
+fn push_id(ids: &mut Vec<i64>, id: i64) {
+    if id > 0 && !ids.contains(&id) {
+        ids.push(id);
+    }
+}
+
+fn draft_ids(values: impl IntoIterator<Item = i64>) -> Vec<i64> {
+    let mut ids = Vec::new();
+    for id in values {
+        push_id(&mut ids, id);
+    }
+    ids
+}
+
+fn hold_ids(config: &serde_json::Map<String, serde_json::Value>, ids: &mut Vec<i64>) {
+    let Some(rules) = config
+        .get("material_hold_rules")
+        .and_then(|value| value.as_object())
+    else {
+        return;
+    };
+    for key in rules.keys() {
+        if let Ok(id) = key.parse::<i64>() {
+            push_id(ids, id);
+        }
+    }
+}
+
+fn merge_items(into: &mut Vec<Item>, more: Vec<Item>) {
+    for item in more {
+        if !into.iter().any(|held| held.id == item.id) {
+            into.push(item);
+        }
+    }
 }

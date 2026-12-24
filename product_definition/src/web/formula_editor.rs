@@ -1,8 +1,8 @@
 //! Guided visual Formula & BOM Properties editor for Factory's product panel.
 //! Replaces raw JSON editing with structured, validated row forms using Platform
-//! base/ui components only (`Combobox`, `Field`, `Form`, `ErrorSummary`, `Fold`).
+//! base/ui components only (`RecordPicker`, `Field`, `Form`, `ErrorSummary`, `Fold`).
 use super::shared::{
-    self as s, errors_for, grid_combobox, grid_field, hidden_row, icon_action, push_error, render,
+    self as s, errors_for, grid_field, hidden_row, icon_action, push_error, render, search_picker,
     ButtonRow, Grid2, ProcessConfigDraft, ProcessEvents, PropertyDraft, Result, RowBox, Stack,
     SubSection, ToleranceDraft,
 };
@@ -29,6 +29,8 @@ pub(super) struct FormulaEditor {
     pub(super) inputs: Vec<LineDraft>,
     pub(super) outputs: Vec<LineDraft>,
     pub(super) process: ProcessConfigDraft,
+    pub(super) item_query: String,
+    pub(super) unit_query: String,
     pub(super) errors: HashMap<String, Vec<String>>,
     pub(super) summary: ErrorSummary,
 }
@@ -446,24 +448,28 @@ impl FormulaEditor {
         for (idx, row) in self.inputs.iter().enumerate() {
             let dom = format!("formula-in-{idx}");
             let mut body = hidden_row("fin", &dom, idx)?;
-            let mut item = grid_combobox(
-                format!("{dom}-item"),
-                "fin[item_id]".into(),
+            let item = search_picker(
+                &format!("{dom}-item"),
+                "fin",
+                "item_id",
+                "item_query",
                 "Ingredient item",
                 &row.item_id,
-                "Search items…",
+                &self.item_query,
                 item_choices.clone(),
-            );
-            item.errors = errors_for(&self.errors, &format!("{dom}-item"));
-            let mut unit = grid_combobox(
-                format!("{dom}-unit"),
-                "fin[unit_id]".into(),
+                errors_for(&self.errors, &format!("{dom}-item")),
+            )?;
+            let unit = search_picker(
+                &format!("{dom}-unit"),
+                "fin",
+                "unit_id",
+                "unit_query",
                 "Unit",
                 &row.unit_id,
-                "Search units…",
+                &self.unit_query,
                 unit_choices.clone(),
-            );
-            unit.errors = errors_for(&self.errors, &format!("{dom}-unit"));
+                errors_for(&self.errors, &format!("{dom}-unit")),
+            )?;
             let mut qty = grid_field(
                 format!("{dom}-qty"),
                 "fin[quantity]".into(),
@@ -483,7 +489,7 @@ impl FormulaEditor {
                 .push(("inputmode".into(), "numeric".into()));
             hold.errors = errors_for(&self.errors, &format!("{dom}-hold"));
             body.push(&render(Grid2 {
-                parts: vec![render(item)?, render(unit)?],
+                parts: vec![item, unit],
             })?);
             body.push(&render(Grid2 {
                 parts: vec![render(qty)?, render(hold)?],
@@ -535,24 +541,28 @@ impl FormulaEditor {
         for (idx, row) in self.outputs.iter().enumerate() {
             let dom = format!("formula-out-{idx}");
             let mut body = hidden_row("fout", &dom, idx)?;
-            let mut item = grid_combobox(
-                format!("{dom}-item"),
-                "fout[item_id]".into(),
+            let item = search_picker(
+                &format!("{dom}-item"),
+                "fout",
+                "item_id",
+                "item_query",
                 "Output item",
                 &row.item_id,
-                "Search items…",
+                &self.item_query,
                 item_choices.clone(),
-            );
-            item.errors = errors_for(&self.errors, &format!("{dom}-item"));
-            let mut unit = grid_combobox(
-                format!("{dom}-unit"),
-                "fout[unit_id]".into(),
+                errors_for(&self.errors, &format!("{dom}-item")),
+            )?;
+            let unit = search_picker(
+                &format!("{dom}-unit"),
+                "fout",
+                "unit_id",
+                "unit_query",
                 "Unit",
                 &row.unit_id,
-                "Search units…",
+                &self.unit_query,
                 unit_choices.clone(),
-            );
-            unit.errors = errors_for(&self.errors, &format!("{dom}-unit"));
+                errors_for(&self.errors, &format!("{dom}-unit")),
+            )?;
             let mut qty = grid_field(
                 format!("{dom}-qty"),
                 "fout[quantity]".into(),
@@ -569,7 +579,7 @@ impl FormulaEditor {
             )
             .placeholder("Example: primary, trim, waste");
             body.push(&render(Grid2 {
-                parts: vec![render(item)?, render(unit)?],
+                parts: vec![item, unit],
             })?);
             body.push(&render(Grid2 {
                 parts: vec![render(qty)?, render(role)?],
@@ -622,6 +632,7 @@ impl FormulaEditor {
         parts.push(self.process.render_process_fold(
             "formula",
             items,
+            &self.item_query,
             ProcessEvents {
                 change_family: "formula_change_family",
                 add_tolerance: "formula_add_tol",

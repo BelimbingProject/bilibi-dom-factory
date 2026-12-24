@@ -60,6 +60,39 @@ impl ProductDefinition {
         self.list_page(db, scope, company, Kind::Resource, after_id, limit)
             .await
     }
+    /// Definitions for the given Core product IDs, with the same view check as
+    /// `list_definitions`. Missing IDs are omitted.
+    pub async fn list_definitions_by_ids(
+        &self,
+        db: &bilibi_database::Db,
+        scope: &Scope,
+        company: i64,
+        ids: &[i64],
+    ) -> Result<Vec<Definition>> {
+        let client = self.read_client(db, scope, company).await?;
+        let mut unique: Vec<i64> = ids.iter().copied().filter(|id| *id > 0).collect();
+        unique.sort_unstable();
+        unique.dedup();
+        store::list_by_ids(&**client, scope, company, Kind::Definition, &unique).await
+    }
+    /// Resources for a chooser. `search` matches code or name, and `selected`
+    /// stays visible past the first page of matches.
+    pub async fn search_resources(
+        &self,
+        db: &bilibi_database::Db,
+        scope: &Scope,
+        company: i64,
+        search: &str,
+        selected: &[i64],
+        limit: i64,
+    ) -> Result<Vec<Resource>> {
+        let limit = match limit {
+            n @ 1..=500 => n,
+            _ => return Err(bilibi_database::Error::Invalid.into()),
+        };
+        let client = self.read_client(db, scope, company).await?;
+        store::search_resources(&**client, scope, company, search, selected, limit).await
+    }
     /// Resources matching `ids`, authorized for viewers holding either
     /// `factory.product-definition.configuration.view` or
     /// `factory.production-execution.floor.view`. Returns every matching

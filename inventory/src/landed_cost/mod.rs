@@ -386,6 +386,22 @@ impl Inventory {
         accept::accept_event(sql, tenant, event).await
     }
 
+    /// One page of landed cost events. `search` matches the landed cost
+    /// number, receipt, reference or exception text. The count is every match.
+    pub async fn list_landed_costs_page(
+        &self,
+        db: &Db,
+        scope: &Scope,
+        company_id: i64,
+        status: Option<LandedCostEventStatus>,
+        search: Option<&str>,
+        limit: Option<i64>,
+        offset: Option<i64>,
+    ) -> Result<(Vec<LandedCostEvent>, u64), Error> {
+        let client = db.get().await.map_err(bilibi_database::Error::from)?;
+        list_on(&**client, scope, company_id, status, search, limit, offset).await
+    }
+
     pub async fn list_landed_costs(
         &self,
         db: &Db,

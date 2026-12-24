@@ -243,6 +243,8 @@ pub(crate) async fn fetch_on(
     read_row(&row)
 }
 
+const RETURN_MATCH: &str = "tenant_id=$1 AND company_id=$2 AND ($3::text IS NULL OR status=$3) AND ($4 = '' OR strpos(lower(return_number), $4) > 0 OR strpos(lower(order_number), $4) > 0 OR strpos(lower(description), $4) > 0 OR strpos(lower(COALESCE(exception_message,'')), $4) > 0 OR strpos(lower(COALESCE(reference,'')), $4) > 0)";
+
 pub(crate) async fn list_on(
     sql: &(impl GenericClient + Sync),
     scope: &Scope,
@@ -250,24 +252,51 @@ pub(crate) async fn list_on(
     status: Option<&str>,
     limit: Option<i64>,
 ) -> Result<Vec<SalesReturn>, Error> {
-    access::readable(sql, scope, company_id).await?;
     let limit = crate::limit(limit)?;
+    Ok(list_page(sql, scope, company_id, status, "", limit, 0)
+        .await?
+        .0)
+}
+
+/// One page of sales return lines, newest first. The count is every match.
+pub(crate) async fn list_page(
+    sql: &(impl GenericClient + Sync),
+    scope: &Scope,
+    company_id: i64,
+    status: Option<&str>,
+    search: &str,
+    limit: i64,
+    offset: i64,
+) -> Result<(Vec<SalesReturn>, u64), Error> {
+    access::readable(sql, scope, company_id).await?;
+    let limit = limit.clamp(1, crate::MAXIMUM_LIMIT);
+    let offset = offset.max(0);
     if let Some(status) = status {
         if SalesReturnStatus::parse(status).is_none() {
             return Err(invalid("status", "is not a sales return status"));
         }
     }
+    let search = crate::needle(search);
+    let tenant = scope.tenant();
+    let total: i64 = sql
+        .query_one(
+            &format!("SELECT count(*) FROM {TABLE} WHERE {RETURN_MATCH}"),
+            &[&tenant, &company_id, &status, &search],
+        )
+        .await?
+        .get(0);
     let rows = sql
         .query(
             &format!(
-                "SELECT {COLUMNS} FROM {TABLE} \
-                 WHERE tenant_id=$1 AND company_id=$2 AND ($3::text IS NULL OR status=$3) \
-                 ORDER BY id DESC LIMIT $4"
+                "SELECT {COLUMNS} FROM {TABLE} WHERE {RETURN_MATCH} ORDER BY id DESC LIMIT $5 OFFSET $6"
             ),
-            &[&scope.tenant(), &company_id, &status, &limit],
+            &[&tenant, &company_id, &status, &search, &limit, &offset],
         )
         .await?;
-    rows.iter().map(read_row).collect()
+    Ok((
+        rows.iter().map(read_row).collect::<Result<Vec<_>, _>>()?,
+        total.max(0) as u64,
+    ))
 }
 
 pub(crate) async fn get_on(
@@ -339,6 +368,23 @@ impl Inventory {
                 .await
             }
         )
+    }
+
+    /// One page of sales return lines. `search` matches the return number,
+    /// order number, description, reference or exception text. The count is
+    /// every match.
+    pub async fn list_sales_returns_page(
+        &self,
+        db: &Db,
+        scope: &Scope,
+        company_id: i64,
+        status: Option<&str>,
+        search: &str,
+        limit: i64,
+        offset: i64,
+    ) -> Result<(Vec<SalesReturn>, u64), Error> {
+        crate::connection!(db, client);
+        list_page(client, scope, company_id, status, search, limit, offset).await
     }
 
     pub async fn list_sales_returns(

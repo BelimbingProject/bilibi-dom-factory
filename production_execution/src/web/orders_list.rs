@@ -19,6 +19,7 @@ use std::{
 };
 
 pub(super) const PAGE_SIZES: [u64; 3] = [25, 50, 100];
+const CHOICE_PAGE: i64 = 50;
 static SPEC: LazyLock<Arc<ListSpec>> = LazyLock::new(|| {
     ListSpec {
         page_sizes: PAGE_SIZES.to_vec(),
@@ -44,11 +45,13 @@ pub(super) struct CreateDraft {
     pub(super) code: String,
     pub(super) kind: String,
     pub(super) product_id: String,
+    pub(super) product_query: String,
     pub(super) formula_version: String,
     pub(super) routing_version: String,
     pub(super) demand_ref: String,
     pub(super) target_quantity: String,
     pub(super) target_unit_id: String,
+    pub(super) unit_query: String,
     pub(super) due_on: String,
     pub(super) errors: HashMap<String, Vec<String>>,
     pub(super) summary: ErrorSummary,
@@ -59,11 +62,13 @@ impl CreateDraft {
         self.code.clear();
         self.kind = "order".into();
         self.product_id.clear();
+        self.product_query.clear();
         self.formula_version.clear();
         self.routing_version.clear();
         self.demand_ref.clear();
         self.target_quantity.clear();
         self.target_unit_id.clear();
+        self.unit_query.clear();
         self.due_on.clear();
         self.clear_errors();
     }
@@ -239,28 +244,129 @@ impl OrdersList {
     async fn load_create_choices(&mut self, db: &Db, scope: &Scope, company: i64) -> Result<()> {
         self.definitions.clear();
         self.units.clear();
-        if let Ok(defs) = os::refusal(
-            self.pages
-                .product_definition
-                .list_definitions(db, scope, company, Some(500))
-                .await
-                .map_err(crate::Error::from),
-        )? {
-            self.definitions = defs;
-            let missing: Vec<i64> = self
+        let selected = self
+            .draft
+            .product_id
+            .trim()
+            .parse::<i64>()
+            .ok()
+            .filter(|id| *id > 0);
+        let query = self.draft.product_query.trim().to_owned();
+        if query.is_empty() {
+            if let Ok(defs) = os::refusal(
+                self.pages
+                    .product_definition
+                    .list_definitions_after(db, scope, company, None, Some(CHOICE_PAGE))
+                    .await
+                    .map_err(crate::Error::from),
+            )? {
+                self.definitions = defs;
+            }
+        } else {
+            let listed = bilibi_product::ProductQuery {
+                search: &query,
+                status: "",
+                category: "",
+                sort: "",
+                desc: false,
+                limit: CHOICE_PAGE,
+                offset: 0,
+            };
+            let found = {
+                let client = db.get().await?;
+                self.pages.products.list(&**client, scope, &listed).await
+            };
+            match found {
+                Ok((products, _)) => {
+                    let ids: Vec<i64> = products.iter().map(|product| product.id).collect();
+                    let names: Vec<(i64, String, String)> = products
+                        .iter()
+                        .map(|product| (product.id, product.code.clone(), product.name.clone()))
+                        .collect();
+                    if let Ok(defs) = os::refusal(
+                        self.pages
+                            .product_definition
+                            .list_definitions_by_ids(db, scope, company, &ids)
+                            .await
+                            .map_err(crate::Error::from),
+                    )? {
+                        self.definitions = defs;
+                        for (id, code, name) in names {
+                            if self
+                                .definitions
+                                .iter()
+                                .any(|definition| definition.product_id == id)
+                            {
+                                self.product_names.insert(id, (code, name));
+                            }
+                        }
+                    }
+                }
+                Err(Error::Forbidden) => {
+                    if let Ok(defs) = os::refusal(
+                        self.pages
+                            .product_definition
+                            .list_definitions_after(db, scope, company, None, Some(CHOICE_PAGE))
+                            .await
+                            .map_err(crate::Error::from),
+                    )? {
+                        self.definitions = defs;
+                    }
+                }
+                Err(error) => return Err(error),
+            }
+        }
+        if let Some(product_id) = selected {
+            if !self
                 .definitions
                 .iter()
-                .map(|d| d.product_id)
-                .filter(|id| !self.product_names.contains_key(id))
-                .collect();
-            let extra =
-                os::load_product_names_for(db, &self.pages.products, scope, &missing).await?;
-            self.product_names.extend(extra);
+                .any(|definition| definition.product_id == product_id)
+            {
+                match self
+                    .pages
+                    .product_definition
+                    .get_definition(db, scope, company, product_id)
+                    .await
+                {
+                    Ok(definition) => self.definitions.push(definition),
+                    Err(bilibi_factory_product_definition::Error::DefinitionNotFound) => {}
+                    Err(error) => {
+                        if let Err(message) = os::refusal::<()>(Err(crate::Error::from(error)))? {
+                            self.error = Some(message);
+                        }
+                    }
+                }
+            }
         }
+        let missing: Vec<i64> = self
+            .definitions
+            .iter()
+            .map(|definition| definition.product_id)
+            .filter(|id| !self.product_names.contains_key(id))
+            .collect();
+        let extra = os::load_product_names_for(db, &self.pages.products, scope, &missing).await?;
+        self.product_names.extend(extra);
+        let selected_unit = self
+            .draft
+            .target_unit_id
+            .trim()
+            .parse::<i64>()
+            .ok()
+            .filter(|id| *id > 0)
+            .into_iter()
+            .collect::<Vec<_>>();
+        let unit_query = self.draft.unit_query.clone();
         if let Ok(units) = os::refusal(
             self.pages
                 .inventory
-                .list_units(db, scope, company, Some(500))
+                .search_unit_choices(
+                    db,
+                    scope,
+                    company,
+                    &unit_query,
+                    &selected_unit,
+                    CHOICE_PAGE + selected_unit.len() as i64,
+                )
                 .await
                 .map_err(crate::Error::from),
         )? {
@@ -403,14 +509,16 @@ impl OrdersList {
                 if self.draft.product_id != prev_product {
                     self.draft.formula_version.clear();
                     self.draft.routing_version.clear();
-                    self.load_revisions_for_selected_product(db, scope, company)
-                        .await?;
                 }
+                self.load_create_choices(db, scope, company).await?;
             }
             "create_order" => {
                 let posted = s::form(payload, "order")?;
                 self.apply_create_form(&posted);
                 self.submit_create(db, scope, credential, company).await?;
+                if self.draft.open {
+                    self.load_create_choices(db, scope, company).await?;
+                }
             }
             _ => {}
         }
@@ -427,6 +535,9 @@ impl OrdersList {
         if let Some(v) = posted.get("product_id") {
             self.draft.product_id = v.clone();
         }
+        if let Some(v) = posted.get("product_query") {
+            self.draft.product_query = v.clone();
+        }
         if let Some(v) = posted.get("formula_version") {
             self.draft.formula_version = v.clone();
         }
@@ -441,6 +552,9 @@ impl OrdersList {
         }
         if let Some(v) = posted.get("target_unit_id") {
             self.draft.target_unit_id = v.clone();
+        }
+        if let Some(v) = posted.get("unit_query") {
+            self.draft.unit_query = v.clone();
         }
         if let Some(v) = posted.get("due_on") {
             self.draft.due_on = v.clone();

@@ -13,8 +13,9 @@ use bilibi_agent_api::{
 use bilibi_database::{Db, Error as DbError};
 use bilibi_tenancy::Scope;
 use bilibi_ui::{
-    Alert, BuiltinColumn, Choice, ColumnType, Combobox, EmptyState, ErrorSummary, Field, FlashMap,
-    FlexRow, FlexTable, Html, InputKind, ListColumns, StatusKind, TableEmpty, NO_FLASH,
+    Alert, BuiltinColumn, Choice, ColumnType, EmptyState, ErrorSummary, Field, FlashMap, FlexRow,
+    FlexTable, Html, InputKind, ListColumns, PickerHit, RecordPicker, RecordState, RelatedRecord,
+    StatusKind, TableEmpty, NO_FLASH,
 };
 use serde_json::Value;
 use std::collections::HashMap;
@@ -229,21 +230,67 @@ pub(super) fn grid_field(id: String, name: String, label: &str, value: &str) -> 
     field
 }
 
-pub(super) fn grid_combobox(
-    id: String,
-    name: String,
+/// A searching chooser. `search_key` is the form field that reloads matches,
+/// and the selected value stays visible when it is outside the current page.
+pub(super) fn search_picker(
+    id: &str,
+    form: &str,
+    key: &str,
+    search_key: &str,
     label: &str,
     value: &str,
-    placeholder: &str,
+    query: &str,
     options: Vec<Choice>,
-) -> Combobox {
-    let mut combo = Combobox::new(id, name)
-        .label(label)
-        .value(value)
-        .placeholder(placeholder)
-        .options(options);
-    combo.wrapper_class = String::new();
-    combo
+    errors: Vec<String>,
+) -> Result<Html> {
+    let selected = (!value.is_empty()).then(|| {
+        let text = options
+            .iter()
+            .find(|choice| choice.value == value)
+            .map(Choice::text)
+            .unwrap_or_else(|| format!("{label} {value}"));
+        (
+            value,
+            RelatedRecord::new(
+                format!("{id}-pill"),
+                "",
+                value,
+                RecordState::Named {
+                    label: text,
+                    href: None,
+                },
+            ),
+        )
+    });
+    let hits: Vec<PickerHit> = options
+        .into_iter()
+        .map(|choice| PickerHit {
+            value: choice.value,
+            label: choice.label,
+            kind_label: choice.detail,
+            instant: None,
+        })
+        .collect();
+    render(
+        RecordPicker::new(
+            id,
+            form,
+            key,
+            label,
+            query,
+            &hits,
+            selected,
+            ("", ""),
+            errors,
+        )
+        .search_name(format!("{form}[{search_key}]"))
+        .open_on_focus()
+        .form_choice(
+            Field::in_form(form, key)
+                .id(format!("{id}-value"))
+                .value(value),
+        ),
+    )
 }
 
 pub(super) fn textarea_field(form: &str, key: &str, label: &str, hint: &str, value: &str) -> Field {

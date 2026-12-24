@@ -308,6 +308,8 @@ pub(crate) async fn get_on(
     fetch_on(client, scope.tenant(), company_id, id, false).await
 }
 
+const TRANSFER_MATCH: &str = "tenant_id=$1 AND company_id=$2 AND ($3::text IS NULL OR status=$3) AND ($4 = '' OR strpos(lower(transfer_number::text), $4) > 0 OR strpos(lower(COALESCE(item_ref,'')), $4) > 0 OR strpos(lower(COALESCE(lot_code,'')), $4) > 0 OR strpos(lower(source_location_code), $4) > 0 OR strpos(lower(in_transit_location_code), $4) > 0 OR strpos(lower(destination_location_code), $4) > 0 OR strpos(lower(COALESCE(exception_message,'')), $4) > 0)";
+
 pub(crate) async fn list_on(
     client: &(impl tokio_postgres::GenericClient + Sync),
     scope: &Scope,
@@ -315,8 +317,25 @@ pub(crate) async fn list_on(
     status: Option<&str>,
     requested_limit: Option<i64>,
 ) -> Result<Vec<WarehouseTransfer>, Error> {
-    access::readable(client, scope, company_id).await?;
     let limit = crate::limit(requested_limit)?;
+    Ok(list_page(client, scope, company_id, status, "", limit, 0)
+        .await?
+        .0)
+}
+
+/// One page of warehouse transfer events, newest first. The count is every match.
+pub(crate) async fn list_page(
+    client: &(impl tokio_postgres::GenericClient + Sync),
+    scope: &Scope,
+    company_id: i64,
+    status: Option<&str>,
+    search: &str,
+    limit: i64,
+    offset: i64,
+) -> Result<(Vec<WarehouseTransfer>, u64), Error> {
+    access::readable(client, scope, company_id).await?;
+    let limit = limit.clamp(1, crate::MAXIMUM_LIMIT);
+    let offset = offset.max(0);
     let status = match status.map(str::trim).filter(|value| !value.is_empty()) {
         None => None,
         Some(value) => Some(
@@ -325,17 +344,27 @@ pub(crate) async fn list_on(
                 .as_str(),
         ),
     };
+    let search = crate::needle(search);
+    let tenant = scope.tenant();
+    let total: i64 = client
+        .query_one(
+            &format!("SELECT count(*) FROM {TABLE} WHERE {TRANSFER_MATCH}"),
+            &[&tenant, &company_id, &status, &search],
+        )
+        .await?
+        .get(0);
     let rows = client
         .query(
             &format!(
-                "SELECT {COLUMNS} FROM {TABLE} \
-                 WHERE tenant_id=$1 AND company_id=$2 AND ($3::text IS NULL OR status=$3) \
-                 ORDER BY id DESC LIMIT $4"
+                "SELECT {COLUMNS} FROM {TABLE} WHERE {TRANSFER_MATCH} ORDER BY id DESC LIMIT $5 OFFSET $6"
             ),
-            &[&scope.tenant(), &company_id, &status, &limit],
+            &[&tenant, &company_id, &status, &search, &limit, &offset],
         )
         .await?;
-    rows.iter().map(read_row).collect()
+    Ok((
+        rows.iter().map(read_row).collect::<Result<Vec<_>, _>>()?,
+        total.max(0) as u64,
+    ))
 }
 
 pub(crate) async fn retry_on(
@@ -386,6 +415,23 @@ pub(crate) async fn acknowledge_on(
 }
 
 impl Inventory {
+    /// One page of warehouse transfer events. `search` matches the transfer
+    /// number, item reference, lot code, location codes or exception text.
+    /// The count is every match.
+    pub async fn list_warehouse_transfers_page(
+        &self,
+        db: &Db,
+        scope: &Scope,
+        company_id: i64,
+        status: Option<&str>,
+        search: &str,
+        limit: i64,
+        offset: i64,
+    ) -> Result<(Vec<WarehouseTransfer>, u64), Error> {
+        let client = db.get().await.map_err(bilibi_database::Error::from)?;
+        list_page(&**client, scope, company_id, status, search, limit, offset).await
+    }
+
     /// Lists incoming Supply Chain warehouse transfer events (newest first), optionally filtered by status.
     pub async fn list_warehouse_transfers(
         &self,

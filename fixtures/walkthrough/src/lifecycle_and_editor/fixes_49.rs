@@ -690,10 +690,28 @@ pub(crate) async fn prove_fixes_49(
     .await?
     .html;
     verify(
-        "Finding 5: Create Order modal resolves product past 500 and unit past 100",
-        modal_html.contains("ZZZ Product Beyond 500")
-            && modal_html.contains("ZZZ Unit 106")
-            && !modal_html.contains(&format!("Product #{p506_id}")),
+        "Finding 5: Create Order modal opens",
+        modal_html.contains("New production order"),
+    )?;
+    let searched = fire_with_permit(
+        db,
+        app,
+        "factory/production_execution.pages",
+        &mut list_page,
+        manager,
+        json!({
+            "type": "change_create",
+            "order[product_query]": "ZZZ-506",
+            "order[unit_query]": "ZZZ-U106",
+        }),
+    )
+    .await?
+    .html;
+    verify(
+        "Finding 5: Create Order search resolves product past 500 and unit past 100",
+        searched.contains("ZZZ Product Beyond 500")
+            && searched.contains("ZZZ Unit 106")
+            && !searched.contains(&format!("Product #{p506_id}")),
     )?;
     let mut detail_506 = mount_page(
         db,
