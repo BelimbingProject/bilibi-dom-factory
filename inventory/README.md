@@ -23,7 +23,7 @@ and a company ID; the company must be live and inside the scope's tenant.
 | --- | --- | --- |
 | `item_settings`, `item_setting_overrides`, `item_settings_and_overrides` | `factory.inventory.configuration.view` | effective settings (company, then tenant), the company's own overrides, and both derived together from one resolved value per setting |
 | `configure_item_settings` | `…configuration.manage` | statuses and default currency as one write; `None` removes an override |
-| `list_units`, `search_unit_choices`, `get_unit` | `…configuration.view` | ordered by code; limit 100 by default, 500 at most. `search_unit_choices` matches code or name and keeps every selected id |
+| `list_units`, `search_unit_choices`, `get_unit` | `…configuration.view` | ordered by code; limit 100 by default, 500 at most. `search_unit_choices` matches active units by code or name and keeps every selected id |
 | `create_unit`, `rename_unit`, `retire_unit` | `…configuration.manage` | a code is unique per company and stable; a retired unit takes no rename or second retirement |
 | `list_locations`, `get_location` | `…configuration.view` | ordered by code |
 | `create_location` | `…configuration.manage` | the code is trimmed and upper-cased; optional default `cost_center` (trimmed, 1–64 characters) |

@@ -44,8 +44,9 @@ Every write rechecks `.manage` and the authorized writable company inside
   last row's key until a page is shorter than `limit` to read every row at any count.
 - `list_definitions_by_ids`: the definitions for the given Core product IDs.
   Missing IDs are omitted. Same view check as `list_definitions`.
-- `search_resources`: a chooser page matching code or name. `selected` ids stay
-  in the result when they fall outside the first `limit` matches (`limit` 1-500).
+- `search_resources`: a chooser page matching active resources by code or name.
+  `selected` ids stay in the result even when retired or outside the first
+  `limit` matches (`limit` 1-500).
 - `create/update/retire/get/list_resource(s)`: a fixed resource type and typed
   properties. Updates replace supplied properties; omission preserves them.
   Retired resources and types cannot be edited or retired again.

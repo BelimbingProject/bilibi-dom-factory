@@ -42,8 +42,8 @@ fn audited(unit: &Unit) -> Value {
     json!({"company_id":unit.company_id,"code":unit.code,"name":unit.name,"retired":unit.retired})
 }
 
-/// Units for a chooser: the first `limit` matches of code or name, plus every
-/// `selected` id even when it falls outside that page.
+/// Units for a chooser: the first `limit` active matches of code or name,
+/// plus every `selected` id even when retired or outside that page.
 pub(crate) async fn search_choices(
     client: &(impl GenericClient + Sync),
     scope: &Scope,

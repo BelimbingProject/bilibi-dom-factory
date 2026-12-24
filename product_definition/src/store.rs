@@ -105,8 +105,9 @@ pub(crate) async fn list<T: DeserializeOwned>(
         .collect()
 }
 
-/// Resources for a chooser. `search` matches code or name. Every `selected` id
-/// stays in the result even when it is outside the first `limit` matches.
+/// Resources for a chooser. `search` matches active resources by code or name.
+/// Every `selected` id stays in the result even when retired or outside the
+/// first `limit` matches.
 pub(crate) async fn search_resources<T: DeserializeOwned>(
     client: &(impl GenericClient + Sync),
     scope: &Scope,

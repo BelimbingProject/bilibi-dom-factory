@@ -75,8 +75,9 @@ impl ProductDefinition {
         unique.dedup();
         store::list_by_ids(&**client, scope, company, Kind::Definition, &unique).await
     }
-    /// Resources for a chooser. `search` matches code or name, and `selected`
-    /// stays visible past the first page of matches.
+    /// Resources for a chooser. `search` matches active resources by code or
+    /// name, and `selected` stays visible even when retired or past the first
+    /// page of matches.
     pub async fn search_resources(
         &self,
         db: &bilibi_database::Db,

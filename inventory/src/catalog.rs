@@ -61,8 +61,9 @@ impl Inventory {
         units::get(client, scope, company_id, id).await
     }
 
-    /// Units for a chooser. `search` matches code or name. `selected` stays in
-    /// the result even when it is outside the first `limit` matches.
+    /// Units for a chooser. `search` matches active units by code or name.
+    /// `selected` stays in the result even when retired or outside the first
+    /// `limit` matches.
     pub async fn search_unit_choices(
         &self,
         db: &Db,
