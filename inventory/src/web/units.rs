@@ -194,10 +194,11 @@ impl Units {
 
     pub(super) async fn render(&self, db: &bilibi_database::Db, ctx: &Ctx<'_>) -> Result<String> {
         let manage = ctx.can_manage(db).await?;
-        let mut actions = link("Material settings", "/factory/item-settings")?;
-        if manage {
-            actions.push(&primary("new-unit", "New unit", "new")?);
-        }
+        let actions = if manage {
+            primary("new-unit", "New unit", "new")?
+        } else {
+            Html::EMPTY
+        };
         let mut body = Html::EMPTY;
         if manage && self.edit != Edit::Closed {
             let existing = !self.edit.is_new();
