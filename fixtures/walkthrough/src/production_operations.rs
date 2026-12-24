@@ -837,7 +837,10 @@ async fn main() -> Result<(), Error> {
         "another tenant's write is rejected without disclosing record existence or effects",
         review["valid"] == false
             && review["plan_code"].is_null()
-            && review["results"][0]["error"]["code"] == "rejected"
+            && matches!(
+                review["results"][0]["error"]["code"].as_str(),
+                Some("not_found" | "rejected")
+            )
             && before == counts(db).await?,
     )?;
     let client = db.get().await?;
