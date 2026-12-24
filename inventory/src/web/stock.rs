@@ -239,8 +239,8 @@ impl Stock {
                 .list
                 .filters
                 .get("receipt_status")
-                .map(String::as_str)
-                .unwrap_or("");
+                .cloned()
+                .unwrap_or_default();
             let search = self.list.search.clone();
             self.exceptions
                 .load(
@@ -248,16 +248,27 @@ impl Stock {
                     ctx,
                     &mut self.notice,
                     active_company,
-                    status_filter,
+                    &status_filter,
                     &search,
                     self.list.page,
                     self.list.page_size,
                 )
                 .await?;
-            self.list.clamp_to_last_page(
-                self.exceptions.total.div_ceil(self.list.page_size.max(1)),
-                true,
-            );
+            let pages = self.exceptions.total.div_ceil(self.list.page_size.max(1));
+            if self.list.clamp_to_last_page(pages, true) && self.exceptions.total > 0 {
+                self.exceptions
+                    .load(
+                        db,
+                        ctx,
+                        &mut self.notice,
+                        active_company,
+                        &status_filter,
+                        &search,
+                        self.list.page,
+                        self.list.page_size,
+                    )
+                    .await?;
+            }
             if let Some(company_id) = active_company {
                 let mut item_ids: Vec<i64> = self
                     .exceptions
@@ -285,8 +296,8 @@ impl Stock {
                 .list
                 .filters
                 .get("transfer_status")
-                .map(String::as_str)
-                .unwrap_or("");
+                .cloned()
+                .unwrap_or_default();
             let search = self.list.search.clone();
             self.transfers
                 .load(
@@ -294,16 +305,27 @@ impl Stock {
                     ctx,
                     &mut self.notice,
                     active_company,
-                    status_filter,
+                    &status_filter,
                     &search,
                     self.list.page,
                     self.list.page_size,
                 )
                 .await?;
-            self.list.clamp_to_last_page(
-                self.transfers.total.div_ceil(self.list.page_size.max(1)),
-                true,
-            );
+            let pages = self.transfers.total.div_ceil(self.list.page_size.max(1));
+            if self.list.clamp_to_last_page(pages, true) && self.transfers.total > 0 {
+                self.transfers
+                    .load(
+                        db,
+                        ctx,
+                        &mut self.notice,
+                        active_company,
+                        &status_filter,
+                        &search,
+                        self.list.page,
+                        self.list.page_size,
+                    )
+                    .await?;
+            }
             if let Some(company_id) = active_company {
                 let mut item_ids: Vec<i64> = self
                     .transfers
@@ -331,8 +353,8 @@ impl Stock {
                 .list
                 .filters
                 .get("return_status")
-                .map(String::as_str)
-                .unwrap_or("");
+                .cloned()
+                .unwrap_or_default();
             let search = self.list.search.clone();
             self.returns
                 .load(
@@ -340,16 +362,27 @@ impl Stock {
                     ctx,
                     &mut self.notice,
                     active_company,
-                    status_filter,
+                    &status_filter,
                     &search,
                     self.list.page,
                     self.list.page_size,
                 )
                 .await?;
-            self.list.clamp_to_last_page(
-                self.returns.total.div_ceil(self.list.page_size.max(1)),
-                true,
-            );
+            let pages = self.returns.total.div_ceil(self.list.page_size.max(1));
+            if self.list.clamp_to_last_page(pages, true) && self.returns.total > 0 {
+                self.returns
+                    .load(
+                        db,
+                        ctx,
+                        &mut self.notice,
+                        active_company,
+                        &status_filter,
+                        &search,
+                        self.list.page,
+                        self.list.page_size,
+                    )
+                    .await?;
+            }
             if let Some(company_id) = active_company {
                 let mut item_ids: Vec<i64> = self
                     .returns
@@ -375,8 +408,8 @@ impl Stock {
                 .list
                 .filters
                 .get("landed_cost_status")
-                .map(String::as_str)
-                .unwrap_or("");
+                .cloned()
+                .unwrap_or_default();
             let search = self.list.search.clone();
             self.landed_costs
                 .load(
@@ -384,16 +417,27 @@ impl Stock {
                     ctx,
                     &mut self.notice,
                     active_company,
-                    status_filter,
+                    &status_filter,
                     &search,
                     self.list.page,
                     self.list.page_size,
                 )
                 .await?;
-            self.list.clamp_to_last_page(
-                self.landed_costs.total.div_ceil(self.list.page_size.max(1)),
-                true,
-            );
+            let pages = self.landed_costs.total.div_ceil(self.list.page_size.max(1));
+            if self.list.clamp_to_last_page(pages, true) && self.landed_costs.total > 0 {
+                self.landed_costs
+                    .load(
+                        db,
+                        ctx,
+                        &mut self.notice,
+                        active_company,
+                        &status_filter,
+                        &search,
+                        self.list.page,
+                        self.list.page_size,
+                    )
+                    .await?;
+            }
             self.rows.clear();
             self.total = 0;
             return Ok(());

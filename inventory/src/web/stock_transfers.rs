@@ -107,8 +107,13 @@ impl ResolveTransferForm {
                 *slot = value.clone();
             }
         };
+        let previous_item = self.item_id.clone();
         set(&mut self.item_id, "item_id");
         set(&mut self.item_query, "item_query");
+        if self.item_id != previous_item {
+            self.lot_code.clear();
+            self.lot_query.clear();
+        }
         set(&mut self.from_location_id, "from_location_id");
         set(&mut self.from_location_query, "from_location_query");
         if self.kind != WarehouseTransferKind::Close {

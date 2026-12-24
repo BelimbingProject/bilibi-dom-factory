@@ -579,14 +579,16 @@ impl RoutingEditor {
             "Find items",
             &self.item_query,
         )
-        .placeholder("Search items…");
+        .placeholder("Search items…")
+        .attr("data-debounce", "300");
         let resource_search = grid_field(
             "routing-resource-query".into(),
             "routing_search[resource_query]".into(),
             "Find resources",
             &self.resource_query,
         )
-        .placeholder("Search resources…");
+        .placeholder("Search resources…")
+        .attr("data-debounce", "300");
         parts.push(render(bilibi_ui::Form {
             id: "routing-search-form",
             event: "routing_search",

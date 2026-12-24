@@ -123,7 +123,7 @@ pub(crate) async fn search_resources<T: DeserializeOwned>(
         .collect::<String>();
     let sql = format!(
         "SELECT {} FROM {} t WHERE tenant_id=$1 AND company_id=$2
-           AND (($3 = '' OR strpos(lower(code), $3) > 0 OR strpos(lower(name), $3) > 0)
+           AND ((retired_at IS NULL AND ($3 = '' OR strpos(lower(code), $3) > 0 OR strpos(lower(name), $3) > 0))
                 OR id = ANY($4))
          ORDER BY (id = ANY($4)) DESC, code
          LIMIT $5",
