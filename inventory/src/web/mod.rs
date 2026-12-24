@@ -47,6 +47,7 @@ mod movement;
 mod movement_view;
 mod posting;
 mod posting_catalog;
+mod posting_location;
 mod posting_view;
 mod stock;
 mod stock_exceptions;

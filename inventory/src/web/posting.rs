@@ -10,6 +10,8 @@ use bilibi_ui::{choices, params, Choice};
 use serde_json::{json, Map, Value};
 
 pub(super) use super::posting_catalog::{kind_label, movement_label, movement_summary, Catalog};
+use super::posting_location::commit_location;
+pub(super) use super::posting_location::{LocationForm, LOCATION_FIELDS};
 
 pub(super) const POST_FIELDS: &[(&str, &str, &str)] = &[
     ("item_id", "posting_item_id", "Material"),
@@ -36,12 +38,6 @@ pub(super) const POST_FIELDS: &[(&str, &str, &str)] = &[
         "Movement to correct",
     ),
     ("unit_cost", "posting_unit_cost", "Unit cost"),
-];
-
-pub(super) const LOCATION_FIELDS: &[(&str, &str, &str)] = &[
-    ("code", "location_code", "Code"),
-    ("name", "location_name", "Name"),
-    ("cost_center", "location_cost_center", "Cost center"),
 ];
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -134,25 +130,16 @@ pub(super) struct PostForm {
 
 impl PostForm {
     pub(super) fn open(action: PostAction, preset: Preset) -> Self {
+        let id = |value: Option<i64>| value.map(|n| n.to_string()).unwrap_or_default();
         Self {
             action,
-            item_id: preset.item_id.map(|id| id.to_string()).unwrap_or_default(),
+            item_id: id(preset.item_id),
             item_query: String::new(),
             quantity: String::new(),
-            location_id: preset
-                .location_id
-                .map(|id| id.to_string())
-                .unwrap_or_default(),
-            from_location_id: preset
-                .from_location_id
-                .or(preset.location_id)
-                .map(|id| id.to_string())
-                .unwrap_or_default(),
+            location_id: id(preset.location_id),
+            from_location_id: id(preset.from_location_id.or(preset.location_id)),
             to_location_id: String::new(),
-            identity_id: preset
-                .identity_id
-                .map(|id| id.to_string())
-                .unwrap_or_default(),
+            identity_id: id(preset.identity_id),
             identity_query: String::new(),
             identity_kind: "lot".into(),
             identity_code: String::new(),
@@ -161,10 +148,7 @@ impl PostForm {
             evidence: String::new(),
             reason: String::new(),
             counted_quantity: String::new(),
-            corrects_transaction_id: preset
-                .corrects_transaction_id
-                .map(|id| id.to_string())
-                .unwrap_or_default(),
+            corrects_transaction_id: id(preset.corrects_transaction_id),
             movement_query: String::new(),
             book_quantity: String::new(),
             book_unit: String::new(),
@@ -173,30 +157,64 @@ impl PostForm {
     }
 }
 
-#[derive(Clone, Debug, Default)]
-pub(super) struct LocationForm {
-    pub(super) code: String,
-    pub(super) name: String,
-    pub(super) cost_center: String,
-    pub(super) errors: ModalErrors,
+fn identity_matches_item(catalog: &Catalog, identity_id: &str, item_id: Option<i64>) -> bool {
+    let (Some(item), Some(id)) = (item_id, params::positive_id(Some(identity_id))) else {
+        return false;
+    };
+    catalog
+        .identities
+        .iter()
+        .any(|row| row.identity.id == id && row.identity.item_id == item)
 }
 
-fn take_form(form: &mut PostForm, value: &Value) -> Result<()> {
+fn movement_matches_item(catalog: &Catalog, transaction_id: &str, item_id: Option<i64>) -> bool {
+    let (Some(item), Some(id)) = (item_id, params::positive_id(Some(transaction_id))) else {
+        return false;
+    };
+    catalog
+        .transactions
+        .iter()
+        .any(|tx| tx.id == id && tx.entries.iter().any(|entry| entry.item_id == Some(item)))
+}
+
+async fn fill_choices(
+    catalog: &mut Catalog,
+    db: &Db,
+    ctx: &Ctx<'_>,
+    form: &PostForm,
+    notice: &mut Notice,
+) -> Result<()> {
+    if let Some(company_id) = ctx.desk {
+        catalog
+            .fill_posting(db, ctx, company_id, form, notice)
+            .await?;
+    }
+    Ok(())
+}
+
+/// Applies posted fields to `form` and returns `true` when any chooser input changed.
+fn take_form(form: &mut PostForm, catalog: &Catalog, value: &Value) -> Result<bool> {
     let posted = params::form_values_checked(value, "posting", 10_000).map_err(Error::refused)?;
-    let set = |slot: &mut String, key: &str| {
-        if let Some(value) = posted.get(key) {
-            *slot = value.clone();
-        }
+    let set = |slot: &mut String, key: &str| -> bool {
+        posted.get(key).is_some_and(|next| {
+            let changed = slot.as_str() != next.as_str();
+            if changed {
+                *slot = next.clone();
+            }
+            changed
+        })
     };
     let previous_item = form.item_id.clone();
-    set(&mut form.item_id, "item_id");
-    set(&mut form.item_query, "item_query");
+    let mut refresh = set(&mut form.item_id, "item_id");
+    refresh |= set(&mut form.item_query, "item_query");
     set(&mut form.quantity, "quantity");
-    set(&mut form.location_id, "location_id");
+    let mut book_stale = set(&mut form.location_id, "location_id");
     set(&mut form.from_location_id, "from_location_id");
     set(&mut form.to_location_id, "to_location_id");
-    set(&mut form.identity_id, "identity_id");
-    set(&mut form.identity_query, "identity_query");
+    let identity_changed = set(&mut form.identity_id, "identity_id");
+    refresh |= identity_changed;
+    book_stale |= identity_changed;
+    refresh |= set(&mut form.identity_query, "identity_query");
     set(&mut form.identity_kind, "identity_kind");
     set(&mut form.identity_code, "identity_code");
     set(&mut form.observation, "observation");
@@ -204,16 +222,29 @@ fn take_form(form: &mut PostForm, value: &Value) -> Result<()> {
     set(&mut form.evidence, "evidence");
     set(&mut form.reason, "reason");
     set(&mut form.counted_quantity, "counted_quantity");
-    set(&mut form.corrects_transaction_id, "corrects_transaction_id");
-    set(&mut form.movement_query, "movement_query");
-    if !previous_item.is_empty() && form.item_id != previous_item {
-        form.identity_id.clear();
+    refresh |= set(&mut form.corrects_transaction_id, "corrects_transaction_id");
+    refresh |= set(&mut form.movement_query, "movement_query");
+    if form.item_id != previous_item {
+        let keep = if previous_item.is_empty() {
+            params::positive_id(Some(form.item_id.as_str()))
+        } else {
+            None
+        };
+        if !identity_matches_item(catalog, &form.identity_id, keep) {
+            form.identity_id.clear();
+        }
         form.identity_query.clear();
-        form.corrects_transaction_id.clear();
+        if !movement_matches_item(catalog, &form.corrects_transaction_id, keep) {
+            form.corrects_transaction_id.clear();
+        }
         form.movement_query.clear();
-        form.book_quantity.clear();
+        book_stale = true;
     }
-    Ok(())
+    if book_stale {
+        form.book_quantity.clear();
+        form.book_unit.clear();
+    }
+    Ok(refresh)
 }
 
 fn say(form: &mut PostForm, key: &str, message: &str) {
@@ -232,13 +263,7 @@ fn count_refresh(value: &Value) -> bool {
         .is_some_and(|posted| posted.get("refresh").is_some_and(|flag| flag == "1"))
 }
 
-pub(super) async fn refresh_book(
-    form: &mut PostForm,
-    db: &Db,
-    ctx: &Ctx<'_>,
-    value: &Value,
-) -> Result<()> {
-    take_form(form, value)?;
+async fn refresh_book(form: &mut PostForm, db: &Db, ctx: &Ctx<'_>) -> Result<()> {
     form.errors = ModalErrors::default();
     let Some(item_id) = params::positive_id(Some(form.item_id.as_str())) else {
         say(form, "item_id", "Choose a material.");
@@ -303,14 +328,7 @@ fn modal_from_inventory(error: crate::Error) -> Result<ModalErrors> {
     })
 }
 
-pub(super) async fn commit(
-    form: &mut PostForm,
-    db: &mut Db,
-    ctx: &Ctx<'_>,
-    credential: &str,
-    value: &Value,
-) -> Result<bool> {
-    take_form(form, value)?;
+async fn commit(form: &mut PostForm, db: &mut Db, ctx: &Ctx<'_>, credential: &str) -> Result<bool> {
     form.errors = ModalErrors::default();
     if !ctx.can_manage(db).await? {
         form.errors.banner = Some(bilibi_ui::forbidden(&form.action.title().to_lowercase()));
@@ -543,75 +561,6 @@ fn put_quantity(
     };
 }
 
-pub(super) async fn commit_location(
-    form: &mut LocationForm,
-    db: &mut Db,
-    ctx: &Ctx<'_>,
-    credential: &str,
-    value: &Value,
-) -> Result<bool> {
-    let posted = params::form_values_checked(value, "location", 255).map_err(Error::refused)?;
-    if let Some(code) = posted.get("code") {
-        form.code = code.clone();
-    }
-    if let Some(name) = posted.get("name") {
-        form.name = name.clone();
-    }
-    if let Some(cost_center) = posted.get("cost_center") {
-        form.cost_center = cost_center.clone();
-    }
-    form.errors = ModalErrors::default();
-    if !ctx.can_manage(db).await? {
-        form.errors.banner = Some(bilibi_ui::forbidden("add a location"));
-        return Ok(false);
-    }
-    if form.code.trim().is_empty() {
-        form.errors
-            .fields
-            .entry("code".into())
-            .or_default()
-            .push("Give a short code.".into());
-    }
-    if form.name.trim().is_empty() {
-        form.errors
-            .fields
-            .entry("name".into())
-            .or_default()
-            .push("Give the location a name.".into());
-    }
-    if !form.errors.fields.is_empty() {
-        return Ok(false);
-    }
-    let call = contract_call(
-        ctx.scope,
-        credential,
-        "create_location",
-        "factory.inventory.location.create",
-    );
-    match ctx
-        .pages
-        .contracts
-        .submit(
-            db,
-            &call,
-            json!({
-                "company_id": ctx.company(),
-                "code": form.code.trim(),
-                "name": form.name.trim(),
-                "cost_center": bilibi_ui::params::blank_to_none(Some(&form.cost_center)),
-            }),
-        )
-        .await
-    {
-        Ok(_) => Ok(true),
-        Err(error) => {
-            form.errors =
-                ModalErrors::from_contract_error(error, LOCATION_FIELDS, "add a location")?;
-            Ok(false)
-        }
-    }
-}
-
 /// Why an open button cannot run, using a sentence the forms already show.
 /// `None` means the action has what it needs, or this event is not an open.
 pub(super) fn open_refused(
@@ -672,6 +621,7 @@ pub(super) fn is_post_event(name: &str) -> bool {
 pub(super) async fn on_event(
     posting: &mut Option<PostForm>,
     location: &mut Option<LocationForm>,
+    catalog: &mut Catalog,
     notice: &mut Notice,
     preset: Preset,
     db: &mut Db,
@@ -686,8 +636,10 @@ pub(super) async fn on_event(
             return Ok(false);
         }
         *location = None;
-        *posting = Some(PostForm::open(action, preset));
-        return Ok(true);
+        let form = PostForm::open(action, preset);
+        fill_choices(catalog, db, ctx, &form, notice).await?;
+        *posting = Some(form);
+        return Ok(false);
     }
     match name {
         "cancel_posting" => {
@@ -708,13 +660,18 @@ pub(super) async fn on_event(
         }
         "refresh_posting" => {
             if let Some(form) = posting.as_mut() {
-                take_form(form, value)?;
+                if take_form(form, catalog, value)? {
+                    fill_choices(catalog, db, ctx, form, notice).await?;
+                }
             }
-            Ok(true)
+            Ok(false)
         }
         "refresh_book" => {
             if let Some(form) = posting.as_mut() {
-                refresh_book(form, db, ctx, value).await?;
+                if take_form(form, catalog, value)? {
+                    fill_choices(catalog, db, ctx, form, notice).await?;
+                }
+                refresh_book(form, db, ctx).await?;
             }
             Ok(false)
         }
@@ -736,17 +693,24 @@ pub(super) async fn on_event(
             if form.action.event() != name {
                 return Ok(false);
             }
+            let refresh = take_form(form, catalog, value)?;
             // Show book quantity submits this same event with posting[refresh].
             // A separate button event would omit the combobox values.
             if name == "record_count" && count_refresh(value) {
-                refresh_book(form, db, ctx, value).await?;
+                if refresh {
+                    fill_choices(catalog, db, ctx, form, notice).await?;
+                }
+                refresh_book(form, db, ctx).await?;
                 return Ok(false);
             }
-            if commit(form, db, ctx, credential, value).await? {
+            if commit(form, db, ctx, credential).await? {
                 let message = form.action.saved();
                 *posting = None;
                 notice.saved(message);
                 return Ok(true);
+            }
+            if refresh {
+                fill_choices(catalog, db, ctx, form, notice).await?;
             }
             Ok(false)
         }

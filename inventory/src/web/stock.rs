@@ -631,6 +631,7 @@ impl Stock {
                 if posting::on_event(
                     &mut self.posting,
                     &mut self.location,
+                    &mut self.catalog,
                     &mut self.notice,
                     preset,
                     db,
