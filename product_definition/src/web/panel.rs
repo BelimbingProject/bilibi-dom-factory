@@ -229,11 +229,7 @@ impl ProductPanel {
         let want_routing = self.routing_editor.open || kind.starts_with("routing");
         if matches!(
             kind,
-            "formula_open"
-                | "formula_add_input"
-                | "formula_add_output"
-                | "routing_open"
-                | "search_definition_item"
+            "formula_open" | "routing_open" | "search_definition_item"
         ) {
             self.load_choices(db, scope, want_formula, want_routing)
                 .await?;
@@ -266,13 +262,15 @@ impl ProductPanel {
             default_unit,
             &self.formulas,
         )? {
-            self.load_choices(
-                db,
-                scope,
-                self.formula_editor.open,
-                self.routing_editor.open,
-            )
-            .await?;
+            if kind != "formula_open" {
+                self.load_choices(
+                    db,
+                    scope,
+                    self.formula_editor.open,
+                    self.routing_editor.open,
+                )
+                .await?;
+            }
             return Ok(());
         }
         let latest_formula = self.formulas.last();
@@ -284,13 +282,15 @@ impl ProductPanel {
             &self.resources,
             &self.routings,
         )? {
-            self.load_choices(
-                db,
-                scope,
-                self.formula_editor.open,
-                self.routing_editor.open,
-            )
-            .await?;
+            if kind != "routing_open" {
+                self.load_choices(
+                    db,
+                    scope,
+                    self.formula_editor.open,
+                    self.routing_editor.open,
+                )
+                .await?;
+            }
             return Ok(());
         }
         Err(bilibi_database::Error::Invalid)

@@ -696,6 +696,7 @@ fn unit_picker(
         )
         .search_name("conversion[unit_query]")
         .open_on_focus()
+        .required()
         .form_choice(
             Field::in_form("conversion", "unit_id")
                 .id("conversion_unit_id-value")
