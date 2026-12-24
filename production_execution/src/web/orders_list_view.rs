@@ -108,7 +108,7 @@ impl OrdersList {
         let unit_choices: Vec<Choice> = self
             .units
             .iter()
-            .filter(|u| !u.retired)
+            .filter(|u| !u.retired || u.id.to_string() == self.draft.target_unit_id)
             .map(|u| Choice::new(&u.name, u.id.to_string()).detail(&u.code))
             .collect();
 

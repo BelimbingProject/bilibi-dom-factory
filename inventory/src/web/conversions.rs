@@ -577,7 +577,10 @@ impl Conversions {
         let units: Vec<bilibi_ui::Choice> = self
             .units
             .iter()
-            .filter(|unit| !unit.retired && unit.id != selected.native_unit.id)
+            .filter(|unit| {
+                unit.id != selected.native_unit.id
+                    && (!unit.retired || unit.id.to_string() == draft.unit_id)
+            })
             .map(|unit| {
                 bilibi_ui::Choice::new(
                     format!("{} ({})", unit.name, unit.code),
