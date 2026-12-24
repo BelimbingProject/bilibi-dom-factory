@@ -732,7 +732,9 @@ inventory::submit! { Module {
     migrations: &[("factory-production-execution-001-orders-executions",include_str!("../migrations/001-orders-executions.sql")),
         ("factory-production-execution-002-shop-floor-capture",include_str!("../migrations/002-shop-floor-capture.sql")),
         ("factory-production-execution-003-execution-range-index",include_str!("../migrations/003-execution-range-index.sql")),
+        ("factory-production-execution-004-traveller-before",include_str!("../migrations/003-traveller-before.sql")),
         ("factory-production-execution-004-traveller",include_str!("../migrations/003-traveller.sql")),
+        ("factory-production-execution-004-traveller-after",include_str!("../migrations/003-traveller-after.sql")),
         ("factory-production-execution-005-order-lifecycle",include_str!("../migrations/005-order-lifecycle.sql")),
         ("factory-production-execution-006-order-origin",include_str!("../migrations/006-order-origin.sql"))],
     services: &[Service { id:SERVICE, factory: |services| {

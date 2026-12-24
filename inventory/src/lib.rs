@@ -227,8 +227,16 @@ inventory::submit! {
                 include_str!("../migrations/009-warehouse-transfers.sql"),
             ),
             (
+                "factory-inventory-010-delivery-deduction-retry-before",
+                include_str!("../migrations/010-delivery-deduction-retry-before.sql"),
+            ),
+            (
                 "factory-inventory-010-delivery-deduction-retry",
                 include_str!("../migrations/010-delivery-deduction-retry.sql"),
+            ),
+            (
+                "factory-inventory-010-delivery-deduction-retry-after",
+                include_str!("../migrations/010-delivery-deduction-retry-after.sql"),
             ),
             (
                 "factory-inventory-011-sales-returns",
