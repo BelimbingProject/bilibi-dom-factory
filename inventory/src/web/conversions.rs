@@ -231,6 +231,7 @@ impl Conversions {
         material: Material,
     ) -> Result<()> {
         self.publish = None;
+        self.units.clear();
         self.load_versions(db, ctx, material).await
     }
 
@@ -269,7 +270,10 @@ impl Conversions {
                 self.refresh(db, ctx).await?;
             }
             "clear-flash" => self.notice.flash = None,
-            "close_publish" => self.publish = None,
+            "close_publish" => {
+                self.publish = None;
+                self.units.clear();
+            }
             "refresh_publish" => {
                 if let Some(draft) = self.publish.as_mut() {
                     if let Ok(posted) =
@@ -307,12 +311,14 @@ impl Conversions {
             "open_publish" => {
                 if !ctx.can_manage(db).await? {
                     self.publish = None;
+                    self.units.clear();
                     self.notice.denied("manage conversions");
                     return Ok(());
                 }
                 if self.selected.is_some() {
                     self.publish = Some(PublishDraft::default());
                     self.notice.error = None;
+                    self.load_units(db, ctx).await?;
                 } else {
                     self.notice.say("Select a material first.");
                 }
@@ -341,8 +347,14 @@ impl Conversions {
             .map_err(bilibi_database::Error::refused)?;
         let unit_id_raw = posted.get("unit_id").cloned().unwrap_or_default();
         let factor = posted.get("factor").cloned().unwrap_or_default();
+        let unit_query = posted
+            .get("unit_query")
+            .cloned()
+            .or_else(|| self.publish.as_ref().map(|draft| draft.unit_query.clone()))
+            .unwrap_or_default();
         let Some(material) = self.selected.clone() else {
             self.publish = None;
+            self.units.clear();
             self.notice.say("Select a material first.");
             return Ok(());
         };
@@ -356,11 +368,6 @@ impl Conversions {
             if factor_blank {
                 fields.insert("factor".into(), vec!["is required".into()]);
             }
-            let unit_query = self
-                .publish
-                .as_ref()
-                .map(|draft| draft.unit_query.clone())
-                .unwrap_or_default();
             self.publish = Some(PublishDraft {
                 unit_id: unit_id_raw,
                 unit_query,
@@ -370,6 +377,7 @@ impl Conversions {
                     fields,
                 },
             });
+            self.load_units(db, ctx).await?;
             return Ok(());
         }
         let unit_id = parsed_unit.expect("checked above");
@@ -389,21 +397,18 @@ impl Conversions {
             Ok(_) => {
                 self.select(db, ctx, material).await?;
                 self.publish = None;
+                self.units.clear();
                 self.notice.saved("Conversion version saved.");
             }
             Err(err) => {
                 let errors = conversion_modal_errors(err)?;
-                let unit_query = self
-                    .publish
-                    .as_ref()
-                    .map(|draft| draft.unit_query.clone())
-                    .unwrap_or_default();
                 self.publish = Some(PublishDraft {
                     unit_id: unit_id_raw,
                     unit_query,
                     factor,
                     errors,
                 });
+                self.load_units(db, ctx).await?;
             }
         }
         Ok(())

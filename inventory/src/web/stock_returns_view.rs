@@ -2,6 +2,7 @@
 use super::{
     action, buttons,
     posting::Catalog,
+    posting_view::search_picker,
     render,
     stock::page_sizes,
     stock_returns::{
@@ -13,12 +14,11 @@ use super::{
     Ctx, Pages,
 };
 use crate::{SalesReturn, SalesReturnStatus};
-use bilibi_database::{Db, Result};
+use bilibi_database::{Db, Error, Result};
 use bilibi_ui::{
     choices, list_state::PageCounts, status_badge, BadgeKind, Button, ButtonVariant, Card, Cell,
-    Choice, Combobox, EmptyState, Fact, Facts, Field, FilterToolbar, FlexRow, FlexTable, Form,
-    Html, IconButton, InputKind, ListState, Modal, ModalWidth, Pagination, RecordLink, TableEmpty,
-    ToolbarControl,
+    EmptyState, Fact, Facts, Field, FilterToolbar, FlexRow, FlexTable, Form, Html, IconButton,
+    InputKind, ListState, Modal, ModalWidth, Pagination, RecordLink, TableEmpty, ToolbarControl,
 };
 
 pub(super) async fn render_tab(
@@ -162,10 +162,10 @@ pub(super) async fn render_tab(
     })?);
 
     if let Some(modal) = &returns.location_modal {
-        out.push(&render_location_modal(modal, catalog)?);
+        out.push(&render_location_modal(modal)?);
     }
     if let Some(modal) = &returns.resolve_modal {
-        out.push(&render_resolve_modal(modal, catalog)?);
+        out.push(&render_resolve_modal(modal)?);
     }
     if let Some(modal) = &returns.acknowledge_modal {
         out.push(&render_acknowledge_modal(modal)?);
@@ -195,7 +195,7 @@ fn render_row(
 
     let item_title = row
         .resolved_item_id
-        .and_then(|id| catalog.materials.iter().find(|m| m.item_id == id))
+        .and_then(|id| catalog.material_labels.get(&id))
         .map(|m| m.sku.clone())
         .unwrap_or_else(|| row.description.clone());
     let qty_text = format!("{} {}", format_quantity(&row.quantity), row.unit_code);
@@ -267,32 +267,31 @@ fn render_row(
     Ok(flex)
 }
 
-fn render_location_modal(form: &ReturnLocationForm, catalog: &Catalog) -> Result<Html> {
+fn render_location_modal(form: &ReturnLocationForm) -> Result<Html> {
     let mut fields = form.errors.render_feedback(
         "return-location-error-summary",
         "return-location-error-alert",
         RETURN_LOCATION_FIELDS,
     )?;
-    let options: Vec<Choice> = catalog
-        .locations
-        .iter()
-        .map(|loc| Choice::new(loc.name.clone(), loc.code.clone()).detail(loc.code.clone()))
-        .collect();
-    fields.push(&render(
-        Combobox::new("return_location_code", "return_location[location_code]")
-            .label("Sales return location")
-            .value(&form.location_code)
-            .placeholder("Search locations")
-            .hint("Leave empty to hold returned goods as exceptions.")
-            .options(options)
-            .errors(
-                form.errors
-                    .field_errors("location_code", "Sales return location"),
-            ),
+    fields.push(&search_picker(
+        "return_location_code",
+        "return_location",
+        "location_code",
+        "location_query",
+        "Sales return location",
+        &form.location_code,
+        &form.location_query,
+        "Leave empty to hold returned goods as exceptions.",
+        form.locations.code_choices(),
+        form.locations.code_label(&form.location_code),
+        &form
+            .errors
+            .field_errors("location_code", "Sales return location"),
     )?);
-    let body = render(Form {
+    let body = Form {
         id: "return-location-form",
-        event: "save_return_location",
+        event: "refresh_return_location",
+        change: true,
         body: fields,
         actions: buttons(vec![
             render(Button {
@@ -311,7 +310,9 @@ fn render_location_modal(form: &ReturnLocationForm, catalog: &Catalog) -> Result
             )?,
         ])?,
         ..Form::default()
-    })?;
+    }
+    .submit_event("save_return_location")
+    .map_err(|_| Error::Internal)?;
     render(Modal {
         id: "return-location-modal",
         title: "Sales return location",
@@ -324,45 +325,50 @@ fn render_location_modal(form: &ReturnLocationForm, catalog: &Catalog) -> Result
     })
 }
 
-fn render_resolve_modal(form: &ResolveReturnForm, catalog: &Catalog) -> Result<Html> {
+fn render_resolve_modal(form: &ResolveReturnForm) -> Result<Html> {
     let mut fields = form.errors.render_feedback(
         "resolve-return-error-summary",
         "resolve-return-error-alert",
         RESOLVE_FIELDS,
     )?;
-    fields.push(&render(
-        Combobox::new("resolve_return_item_id", "resolve_return[item_id]")
-            .label("Material (optional override)")
-            .value(&form.item_id)
-            .placeholder("Search materials")
-            .hint("Leave blank to use the finished-yield material.")
-            .options(catalog.material_choices())
-            .errors(form.errors.field_errors("item_id", "Material")),
+    fields.push(&search_picker(
+        "resolve_return_item_id",
+        "resolve_return",
+        "item_id",
+        "item_query",
+        "Material (optional override)",
+        &form.item_id,
+        &form.item_query,
+        "Leave blank to use the finished-yield material.",
+        form.materials.choices(),
+        form.materials.label(&form.item_id),
+        &form.errors.field_errors("item_id", "Material"),
     )?);
-    fields.push(&render(
-        Combobox::new("resolve_return_location_id", "resolve_return[location_id]")
-            .label("Location")
-            .value(&form.location_id)
-            .placeholder("Search locations")
-            .options(catalog.location_choices())
-            .errors(form.errors.field_errors("location_id", "Location")),
+    fields.push(&search_picker(
+        "resolve_return_location_id",
+        "resolve_return",
+        "location_id",
+        "location_query",
+        "Location",
+        &form.location_id,
+        &form.location_query,
+        "",
+        form.locations.id_choices(),
+        form.locations.id_label(&form.location_id),
+        &form.errors.field_errors("location_id", "Location"),
     )?);
-    let unit_options: Vec<Choice> = catalog
-        .units
-        .iter()
-        .filter(|u| !u.retired)
-        .map(|u| {
-            Choice::new(format!("{} ({})", u.name, u.code), u.id.to_string()).detail(u.code.clone())
-        })
-        .collect();
-    fields.push(&render(
-        Combobox::new("resolve_return_unit_id", "resolve_return[unit_id]")
-            .label("Unit (optional override)")
-            .value(&form.unit_id)
-            .placeholder(format!("Use return unit ({})", form.unit_code))
-            .hint("Leave blank to match the return line unit.")
-            .options(unit_options)
-            .errors(form.errors.field_errors("unit_id", "Unit")),
+    fields.push(&search_picker(
+        "resolve_return_unit_id",
+        "resolve_return",
+        "unit_id",
+        "unit_query",
+        "Unit (optional override)",
+        &form.unit_id,
+        &form.unit_query,
+        &format!("Leave blank to use the return unit ({}).", form.unit_code),
+        form.units.choices(),
+        form.units.label(&form.unit_id),
+        &form.errors.field_errors("unit_id", "Unit"),
     )?);
     fields.push(&render(
         Field::in_form("resolve_return", "lot_code")
@@ -390,9 +396,10 @@ fn render_resolve_modal(form: &ResolveReturnForm, catalog: &Catalog) -> Result<H
         form.unit_code,
         form.exception_message
     );
-    let body = render(Form {
+    let body = Form {
         id: "resolve-return-form",
-        event: "resolve_sales_return",
+        event: "refresh_resolve_return",
+        change: true,
         body: fields,
         actions: buttons(vec![
             render(Button {
@@ -411,7 +418,9 @@ fn render_resolve_modal(form: &ResolveReturnForm, catalog: &Catalog) -> Result<H
             )?,
         ])?,
         ..Form::default()
-    })?;
+    }
+    .submit_event("resolve_sales_return")
+    .map_err(|_| Error::Internal)?;
     render(Modal {
         id: "resolve-return-modal",
         title: "Resolve sales return exception",

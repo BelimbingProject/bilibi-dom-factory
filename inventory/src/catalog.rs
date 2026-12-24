@@ -139,6 +139,30 @@ impl Inventory {
         })
     }
 
+    pub(crate) async fn search_location_choices(
+        &self,
+        db: &Db,
+        scope: &Scope,
+        company_id: i64,
+        search: &str,
+        selected: &[i64],
+        limit: i64,
+    ) -> Result<Vec<Location>> {
+        connection!(db, client);
+        locations::search_choices(client, scope, company_id, search, selected, limit).await
+    }
+
+    pub(crate) async fn get_location_by_code(
+        &self,
+        db: &Db,
+        scope: &Scope,
+        company_id: i64,
+        code: &str,
+    ) -> Result<Option<Location>> {
+        connection!(db, client);
+        locations::get_by_code(client, scope, company_id, code).await
+    }
+
     /// The company's stock locations ordered by code, at most `limit`
     /// (default 100, maximum 500).
     pub async fn list_locations(
@@ -503,6 +527,17 @@ impl Inventory {
     ) -> Result<Vec<materials::ListedMaterial>> {
         connection!(db, client);
         materials::by_item_ids_in(client, scope, companies, ids).await
+    }
+
+    pub(crate) async fn get_material_by_sku(
+        &self,
+        db: &Db,
+        scope: &Scope,
+        company_id: i64,
+        sku: &str,
+    ) -> Result<Option<Material>> {
+        connection!(db, client);
+        materials::get_by_sku(client, scope, company_id, sku).await
     }
 
     pub(crate) async fn search_material_choices(

@@ -4,8 +4,8 @@
 //! `ErrorSummary`, `Fold`, `Alert`).
 use super::shared::{
     self as s, errors_for, grid_field, hidden_row, icon_action, push_error, render, ButtonRow,
-    Grid2, ProcessConfigDraft, ProcessEvents, PropertyDraft, Result, RowBox, Stack, SubSection,
-    ToleranceDraft,
+    Grid2, PickerChoices, ProcessConfigDraft, ProcessEvents, PropertyDraft, Result, RowBox, Stack,
+    SubSection, ToleranceDraft,
 };
 use crate::{Definition, FormulaRevision, Resource, RoutingRevision};
 use bilibi_factory_inventory::Item;
@@ -243,6 +243,9 @@ impl RoutingEditor {
                 if let Some(idx) = posted.get("row").and_then(|v| v.parse::<usize>().ok()) {
                     if let Some(row) = self.process.hold_rules.get_mut(idx) {
                         row.item_id = s::pick(&posted, "item_id");
+                        if posted.contains_key("item_query") {
+                            row.item_query = s::pick(&posted, "item_query");
+                        }
                         row.hours = s::pick(&posted, "hours");
                     }
                 }
@@ -426,6 +429,7 @@ impl RoutingEditor {
         &self,
         definition: &Definition,
         items: &[Item],
+        hold_items: &PickerChoices<Item>,
         resources: &[Resource],
         latest_formula: Option<&FormulaRevision>,
     ) -> Result<Html> {
@@ -623,8 +627,7 @@ impl RoutingEditor {
 
         parts.push(self.process.render_process_fold(
             "routing",
-            items,
-            &self.item_query,
+            hold_items,
             ProcessEvents {
                 change_family: "routing_change_family",
                 add_tolerance: "routing_add_tol",

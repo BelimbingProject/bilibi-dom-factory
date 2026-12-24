@@ -293,6 +293,26 @@ pub(crate) async fn by_item_ids(
         .collect())
 }
 
+pub(crate) async fn get_by_sku(
+    client: &(impl GenericClient + Sync),
+    scope: &Scope,
+    company_id: i64,
+    sku: &str,
+) -> Result<Option<Material>, Error> {
+    readable(client, scope, company_id).await?;
+    let sku = sku.trim().to_uppercase();
+    if sku.is_empty() {
+        return Ok(None);
+    }
+    let sql = format!(
+        "SELECT {COLUMNS} FROM {FROM} WHERE m.tenant_id=$1 AND m.company_id=$2 AND i.sku=$3"
+    );
+    Ok(client
+        .query_opt(&sql, &[&scope.tenant(), &company_id, &sku])
+        .await?
+        .map(|row| read(&row).1))
+}
+
 pub(crate) async fn get(
     client: &(impl GenericClient + Sync),
     scope: &Scope,

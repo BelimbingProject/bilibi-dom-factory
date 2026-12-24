@@ -1,7 +1,10 @@
 //! Receiving exceptions tab state and contract submissions for `/factory/stock`.
 use super::{
     event, field, grid,
-    posting::Catalog,
+    posting_catalog::{
+        lookup_location_id, lookup_material_by_sku, lookup_material_lot_tracked, LocationChoices,
+        MaterialChoices, UnitChoices,
+    },
     record_id,
     valuation_shared::{contract_call, ModalErrors},
     Ctx, Notice,
@@ -44,11 +47,63 @@ pub(super) struct ResolveForm {
     pub(super) received_quantity: String,
     pub(super) exception_message: String,
     pub(super) item_id: String,
+    pub(super) item_query: String,
     pub(super) location_id: String,
+    pub(super) location_query: String,
     pub(super) unit_id: String,
+    pub(super) unit_query: String,
     pub(super) lot_code: String,
     pub(super) unit_cost: String,
+    pub(super) materials: MaterialChoices,
+    pub(super) locations: LocationChoices,
+    pub(super) units: UnitChoices,
     pub(super) errors: ModalErrors,
+}
+
+impl ResolveForm {
+    async fn load_choices(
+        &mut self,
+        db: &Db,
+        ctx: &Ctx<'_>,
+        company_id: i64,
+        notice: &mut Notice,
+    ) -> Result<()> {
+        let item_id = params::positive_id(Some(self.item_id.trim()));
+        let location_id = params::positive_id(Some(self.location_id.trim()));
+        let unit_id = params::positive_id(Some(self.unit_id.trim()));
+        self.materials
+            .load(db, ctx, company_id, &self.item_query, item_id, notice)
+            .await?;
+        self.locations
+            .load_by_id(
+                db,
+                ctx,
+                company_id,
+                &self.location_query,
+                location_id,
+                notice,
+            )
+            .await?;
+        self.units
+            .load(db, ctx, company_id, &self.unit_query, unit_id, notice)
+            .await
+    }
+
+    fn apply_form(&mut self, posted: &std::collections::HashMap<String, String>) {
+        let set = |slot: &mut String, key: &str| {
+            if let Some(value) = posted.get(key) {
+                *slot = value.clone();
+            }
+        };
+        set(&mut self.item_id, "item_id");
+        set(&mut self.item_query, "item_query");
+        set(&mut self.location_id, "location_id");
+        set(&mut self.location_query, "location_query");
+        set(&mut self.unit_id, "unit_id");
+        set(&mut self.unit_query, "unit_query");
+        set(&mut self.lot_code, "lot_code");
+        set(&mut self.unit_cost, "unit_cost");
+    }
 }
 
 #[derive(Clone, Debug)]
@@ -63,6 +118,8 @@ pub(super) struct AcknowledgeForm {
 #[derive(Clone, Debug)]
 pub(super) struct ReceivingLocationForm {
     pub(super) location_code: String,
+    pub(super) location_query: String,
+    pub(super) locations: LocationChoices,
     pub(super) errors: ModalErrors,
 }
 
@@ -171,6 +228,22 @@ impl ReceivingExceptions {
         self.total = total;
         self.rows = rows;
         let _ = self.columns.load(&self.rows, |row| row.id.to_string());
+        if let Some(modal) = self.resolve_modal.as_mut() {
+            modal.load_choices(db, ctx, company_id, notice).await?;
+        }
+        if let Some(modal) = self.location_modal.as_mut() {
+            modal
+                .locations
+                .load_by_code(
+                    db,
+                    ctx,
+                    company_id,
+                    &modal.location_query,
+                    &modal.location_code,
+                    notice,
+                )
+                .await?;
+        }
         Ok(())
     }
 
@@ -179,10 +252,12 @@ impl ReceivingExceptions {
             name,
             "exceptions_grid"
                 | "open_receiving_location"
+                | "refresh_receiving_location"
                 | "cancel_receiving_location"
                 | "save_receiving_location"
                 | "retry_purchase_receipt"
                 | "open_resolve_exception"
+                | "refresh_resolve_exception"
                 | "cancel_resolve_exception"
                 | "resolve_purchase_receipt"
                 | "open_acknowledge_exception"
@@ -195,7 +270,6 @@ impl ReceivingExceptions {
         &mut self,
         db: &mut Db,
         ctx: &Ctx<'_>,
-        catalog: &Catalog,
         notice: &mut Notice,
         credential: &str,
         value: &Value,
@@ -232,10 +306,50 @@ impl ReceivingExceptions {
 
         match name {
             "open_receiving_location" => {
-                self.location_modal = Some(ReceivingLocationForm {
+                let mut modal = ReceivingLocationForm {
                     location_code: self.default_location.clone().unwrap_or_default(),
+                    location_query: String::new(),
+                    locations: LocationChoices::default(),
                     errors: ModalErrors::default(),
-                });
+                };
+                modal
+                    .locations
+                    .load_by_code(
+                        db,
+                        ctx,
+                        company_id,
+                        &modal.location_query,
+                        &modal.location_code,
+                        notice,
+                    )
+                    .await?;
+                self.location_modal = Some(modal);
+                Ok(false)
+            }
+            "refresh_receiving_location" => {
+                let posted =
+                    params::form_values_checked(value, "receiving_location", params::FIELD_LIMIT)
+                        .map_err(Error::refused)?;
+                let Some(modal) = self.location_modal.as_mut() else {
+                    return Ok(false);
+                };
+                if let Some(code) = posted.get("location_code") {
+                    modal.location_code = code.trim().to_uppercase();
+                }
+                if let Some(query) = posted.get("location_query") {
+                    modal.location_query = query.clone();
+                }
+                modal
+                    .locations
+                    .load_by_code(
+                        db,
+                        ctx,
+                        company_id,
+                        &modal.location_query,
+                        &modal.location_code,
+                        notice,
+                    )
+                    .await?;
                 Ok(false)
             }
             "save_receiving_location" => {
@@ -250,6 +364,9 @@ impl ReceivingExceptions {
                     return Ok(false);
                 };
                 modal.location_code = code.clone().unwrap_or_default();
+                if let Some(query) = posted.get("location_query") {
+                    modal.location_query = query.clone();
+                }
                 let call = contract_call(
                     ctx.scope,
                     credential,
@@ -271,6 +388,17 @@ impl ReceivingExceptions {
                             RECEIVING_LOCATION_FIELDS,
                             "configure the receiving location",
                         )?;
+                        modal
+                            .locations
+                            .load_by_code(
+                                db,
+                                ctx,
+                                company_id,
+                                &modal.location_query,
+                                &modal.location_code,
+                                notice,
+                            )
+                            .await?;
                         self.location_modal = Some(modal);
                         Ok(false)
                     }
@@ -327,45 +455,53 @@ impl ReceivingExceptions {
                     notice.say("This receiving record is already settled.");
                     return Ok(false);
                 }
-                let default_loc_id = self
-                    .default_location
-                    .as_deref()
-                    .and_then(|code| catalog.locations.iter().find(|loc| loc.code == code))
-                    .map(|loc| loc.id);
-                let prefill_loc = row
-                    .resolved_location_id
-                    .or_else(|| {
-                        row.event_location_code.as_deref().and_then(|code| {
-                            catalog
-                                .locations
-                                .iter()
-                                .find(|loc| loc.code == code)
-                                .map(|loc| loc.id)
-                        })
-                    })
-                    .or(default_loc_id);
-                let prefill_item = row.resolved_item_id.or(row.event_item_id).or_else(|| {
-                    row.event_item_ref.as_deref().and_then(|sku| {
-                        let upper = sku.trim().to_uppercase();
-                        catalog
-                            .materials
-                            .iter()
-                            .find(|mat| mat.sku == upper)
-                            .map(|mat| mat.item_id)
-                    })
-                });
-                let prefill_lot_tracked = prefill_item.is_some_and(|item_id| {
-                    catalog
-                        .materials
-                        .iter()
-                        .find(|mat| mat.item_id == item_id)
-                        .is_some_and(|mat| mat.lot_tracked)
-                });
+                let prefill_loc = match row.resolved_location_id {
+                    Some(loc_id) => Some(loc_id),
+                    None => match lookup_location_id(
+                        db,
+                        ctx,
+                        company_id,
+                        row.event_location_code.as_deref(),
+                        notice,
+                    )
+                    .await?
+                    {
+                        Some(loc_id) => Some(loc_id),
+                        None => {
+                            lookup_location_id(
+                                db,
+                                ctx,
+                                company_id,
+                                self.default_location.as_deref(),
+                                notice,
+                            )
+                            .await?
+                        }
+                    },
+                };
+                let (prefill_item, prefill_lot_tracked) = if let Some(item_id) =
+                    row.resolved_item_id.or(row.event_item_id)
+                {
+                    let tracked = lookup_material_lot_tracked(db, ctx, company_id, item_id).await?;
+                    (Some(item_id), tracked)
+                } else if let Some(mat) = lookup_material_by_sku(
+                    db,
+                    ctx,
+                    company_id,
+                    row.event_item_ref.as_deref(),
+                    notice,
+                )
+                .await?
+                {
+                    (Some(mat.item_id), mat.lot_tracked)
+                } else {
+                    (None, false)
+                };
                 let lot_code = row
                     .resolved_lot_code
                     .or_else(|| prefill_lot_tracked.then_some(row.event_lot_code).flatten())
                     .unwrap_or_default();
-                self.resolve_modal = Some(ResolveForm {
+                let mut modal = ResolveForm {
                     id: row.id,
                     receipt_number: row.receipt_number,
                     line_number: row.line_number,
@@ -375,15 +511,33 @@ impl ReceivingExceptions {
                     received_quantity: row.received_quantity,
                     exception_message: row.exception_message.unwrap_or_default(),
                     item_id: prefill_item.map(|id| id.to_string()).unwrap_or_default(),
+                    item_query: String::new(),
                     location_id: prefill_loc.map(|id| id.to_string()).unwrap_or_default(),
+                    location_query: String::new(),
                     unit_id: row
                         .resolved_unit_id
                         .map(|id| id.to_string())
                         .unwrap_or_default(),
+                    unit_query: String::new(),
                     lot_code,
                     unit_cost: row.resolved_unit_cost.unwrap_or_default(),
+                    materials: MaterialChoices::default(),
+                    locations: LocationChoices::default(),
+                    units: UnitChoices::default(),
                     errors: ModalErrors::default(),
-                });
+                };
+                modal.load_choices(db, ctx, company_id, notice).await?;
+                self.resolve_modal = Some(modal);
+                Ok(false)
+            }
+            "refresh_resolve_exception" => {
+                let posted = params::form_values_checked(value, "resolve", params::FIELD_LIMIT)
+                    .map_err(Error::refused)?;
+                let Some(modal) = self.resolve_modal.as_mut() else {
+                    return Ok(false);
+                };
+                modal.apply_form(&posted);
+                modal.load_choices(db, ctx, company_id, notice).await?;
                 Ok(false)
             }
             "resolve_purchase_receipt" => {
@@ -392,12 +546,7 @@ impl ReceivingExceptions {
                 let Some(mut modal) = self.resolve_modal.take() else {
                     return Ok(false);
                 };
-                let get = |key: &str| posted.get(key).cloned().unwrap_or_default();
-                modal.item_id = get("item_id");
-                modal.location_id = get("location_id");
-                modal.unit_id = get("unit_id");
-                modal.lot_code = get("lot_code");
-                modal.unit_cost = get("unit_cost");
+                modal.apply_form(&posted);
 
                 let optional_id = |text: &str| params::positive_id(Some(text.trim()));
                 let call = contract_call(
@@ -436,6 +585,7 @@ impl ReceivingExceptions {
                             RESOLVE_FIELDS,
                             "resolve receiving exceptions",
                         )?;
+                        modal.load_choices(db, ctx, company_id, notice).await?;
                         self.resolve_modal = Some(modal);
                         Ok(false)
                     }

@@ -263,57 +263,81 @@ impl OrdersList {
                 self.definitions = defs;
             }
         } else {
-            let listed = bilibi_product::ProductQuery {
-                search: &query,
-                status: "",
-                category: "",
-                sort: "",
-                desc: false,
-                limit: CHOICE_PAGE,
-                offset: 0,
-            };
-            let found = {
-                let client = db.get().await?;
-                self.pages.products.list(&**client, scope, &listed).await
-            };
-            match found {
-                Ok((products, _)) => {
-                    let ids: Vec<i64> = products.iter().map(|product| product.id).collect();
-                    let names: Vec<(i64, String, String)> = products
-                        .iter()
-                        .map(|product| (product.id, product.code.clone(), product.name.clone()))
-                        .collect();
-                    if let Ok(defs) = os::refusal(
-                        self.pages
-                            .product_definition
-                            .list_definitions_by_ids(db, scope, company, &ids)
-                            .await
-                            .map_err(crate::Error::from),
-                    )? {
-                        self.definitions = defs;
-                        for (id, code, name) in names {
-                            if self
-                                .definitions
-                                .iter()
-                                .any(|definition| definition.product_id == id)
-                            {
-                                self.product_names.insert(id, (code, name));
+            const CORE_PAGE: i64 = 500;
+            let mut offset = 0i64;
+            while (self.definitions.len() as i64) < CHOICE_PAGE {
+                let listed = bilibi_product::ProductQuery {
+                    search: &query,
+                    status: "",
+                    category: "",
+                    sort: "",
+                    desc: false,
+                    limit: CORE_PAGE,
+                    offset,
+                };
+                let found = {
+                    let client = db.get().await?;
+                    self.pages.products.list(&**client, scope, &listed).await
+                };
+                match found {
+                    Ok((products, total)) => {
+                        let count = products.len() as i64;
+                        if count == 0 {
+                            break;
+                        }
+                        let ids: Vec<i64> = products.iter().map(|product| product.id).collect();
+                        let names: HashMap<i64, (String, String)> = products
+                            .into_iter()
+                            .map(|product| (product.id, (product.code, product.name)))
+                            .collect();
+                        match os::refusal(
+                            self.pages
+                                .product_definition
+                                .list_definitions_by_ids(db, scope, company, &ids)
+                                .await
+                                .map_err(crate::Error::from),
+                        )? {
+                            Ok(defs) => {
+                                for def in defs {
+                                    if !self
+                                        .definitions
+                                        .iter()
+                                        .any(|held| held.product_id == def.product_id)
+                                    {
+                                        if let Some(pair) = names.get(&def.product_id) {
+                                            self.product_names.insert(def.product_id, pair.clone());
+                                        }
+                                        self.definitions.push(def);
+                                        if (self.definitions.len() as i64) >= CHOICE_PAGE {
+                                            break;
+                                        }
+                                    }
+                                }
+                            }
+                            Err(message) => {
+                                self.error = Some(message);
+                                break;
                             }
                         }
+                        offset += count;
+                        if count < CORE_PAGE || offset >= total {
+                            break;
+                        }
                     }
-                }
-                Err(Error::Forbidden) => {
-                    if let Ok(defs) = os::refusal(
-                        self.pages
-                            .product_definition
-                            .list_definitions_after(db, scope, company, None, Some(CHOICE_PAGE))
-                            .await
-                            .map_err(crate::Error::from),
-                    )? {
-                        self.definitions = defs;
+                    Err(Error::Forbidden) => {
+                        if let Ok(defs) = os::refusal(
+                            self.pages
+                                .product_definition
+                                .list_definitions_after(db, scope, company, None, Some(CHOICE_PAGE))
+                                .await
+                                .map_err(crate::Error::from),
+                        )? {
+                            self.definitions = defs;
+                        }
+                        break;
                     }
+                    Err(error) => return Err(error),
                 }
-                Err(error) => return Err(error),
             }
         }
         if let Some(product_id) = selected {

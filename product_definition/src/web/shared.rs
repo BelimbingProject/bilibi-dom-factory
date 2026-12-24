@@ -11,6 +11,7 @@ use bilibi_agent_api::{
     Error as ContractError,
 };
 use bilibi_database::{Db, Error as DbError};
+use bilibi_factory_inventory::{Item, Unit};
 use bilibi_tenancy::Scope;
 use bilibi_ui::{
     Alert, BuiltinColumn, Choice, ColumnType, EmptyState, ErrorSummary, Field, FlashMap, FlexRow,
@@ -230,8 +231,67 @@ pub(super) fn grid_field(id: String, name: String, label: &str, value: &str) -> 
     field
 }
 
+#[derive(Clone, Debug, Default)]
+pub(super) struct PickerChoices<T> {
+    pub(super) by_query: HashMap<String, Vec<T>>,
+    pub(super) selected: Vec<T>,
+}
+
+impl<T> PickerChoices<T> {
+    pub(super) fn clear(&mut self) {
+        self.by_query.clear();
+        self.selected.clear();
+    }
+}
+
+pub(super) fn query_key(raw: &str) -> String {
+    raw.trim().to_lowercase()
+}
+
+impl PickerChoices<Item> {
+    pub(super) fn item_choices(&self, query: &str) -> Vec<Choice> {
+        self.by_query
+            .get(&query_key(query))
+            .into_iter()
+            .flatten()
+            .map(|item| Choice::new(&item.title, item.id.to_string()).detail(&item.sku))
+            .collect()
+    }
+
+    pub(super) fn item_label(&self, value: &str) -> Option<String> {
+        let id = value.trim().parse::<i64>().ok().filter(|id| *id > 0)?;
+        self.selected.iter().find(|item| item.id == id).map(|item| {
+            Choice::new(&item.title, item.id.to_string())
+                .detail(&item.sku)
+                .text()
+        })
+    }
+}
+
+impl PickerChoices<Unit> {
+    pub(super) fn unit_choices(&self, query: &str) -> Vec<Choice> {
+        self.by_query
+            .get(&query_key(query))
+            .into_iter()
+            .flatten()
+            .filter(|unit| !unit.retired)
+            .map(|unit| Choice::new(&unit.name, unit.id.to_string()).detail(&unit.code))
+            .collect()
+    }
+
+    pub(super) fn unit_label(&self, value: &str) -> Option<String> {
+        let id = value.trim().parse::<i64>().ok().filter(|id| *id > 0)?;
+        self.selected.iter().find(|unit| unit.id == id).map(|unit| {
+            Choice::new(&unit.name, unit.id.to_string())
+                .detail(&unit.code)
+                .text()
+        })
+    }
+}
+
 /// A searching chooser. `search_key` is the form field that reloads matches,
 /// and the selected value stays visible when it is outside the current page.
+#[allow(clippy::too_many_arguments)]
 pub(super) fn search_picker(
     id: &str,
     form: &str,
@@ -241,6 +301,7 @@ pub(super) fn search_picker(
     value: &str,
     query: &str,
     options: Vec<Choice>,
+    selected_label: Option<String>,
     errors: Vec<String>,
 ) -> Result<Html> {
     let selected = (!value.is_empty()).then(|| {
@@ -248,6 +309,7 @@ pub(super) fn search_picker(
             .iter()
             .find(|choice| choice.value == value)
             .map(Choice::text)
+            .or(selected_label)
             .unwrap_or_else(|| format!("{label} {value}"));
         (
             value,

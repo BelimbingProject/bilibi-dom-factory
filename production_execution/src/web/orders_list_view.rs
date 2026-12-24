@@ -221,6 +221,7 @@ impl OrdersList {
         })?;
         let plan_open = !self.draft.target_quantity.is_empty()
             || !self.draft.target_unit_id.is_empty()
+            || !self.draft.unit_query.is_empty()
             || !self.draft.due_on.is_empty()
             || self.draft.errors.contains_key("order-target-quantity")
             || self.draft.errors.contains_key("order-target-unit-id");
