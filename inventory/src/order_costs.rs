@@ -193,8 +193,7 @@ async fn query_order_costs(
     company_id: i64,
     order_code: &str,
 ) -> Result<Vec<OrderCostSummary>, Error> {
-    let trimmed = order_code.trim();
-    if trimmed.is_empty() {
+    if order_code.is_empty() {
         return Ok(Vec::new());
     }
     let money = StockMoney::load(client, &inventory.currencies, scope, company_id).await?;
@@ -203,7 +202,7 @@ async fn query_order_costs(
     let rows = client
         .query(
             ORDER_COST_SQL,
-            &[&scope.tenant(), &company_id, &trimmed, &fg, &scales],
+            &[&scope.tenant(), &company_id, &order_code, &fg, &scales],
         )
         .await?;
     Ok(rows

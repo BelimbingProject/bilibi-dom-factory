@@ -1113,6 +1113,23 @@ async fn main() -> Result<(), Error> {
         html_after_d1.contains("MYR 100.00") && html_after_d1.contains("MYR 140.00"),
     )?;
 
+    let viewer_get_relieved = registry
+        .read(
+            db,
+            &viewer.scope,
+            "factory.production_execution.order.get",
+            &json!({"company_id": 1, "order_id": mo_7_1_id}),
+        )
+        .await?;
+    verify(
+        "Cost privacy: floor viewer without Inventory view cannot read WIP relief rows",
+        viewer_get_relieved["result"]["wip_reliefs"].is_null()
+            && pe
+                .list_order_wip_reliefs(db, &viewer.scope, 1, mo_7_1_id)
+                .await
+                .is_err(),
+    )?;
+
     println!("== 6. Final delivery 2 (7 of 12 pcs) + End order -> exact remainder MYR 140.00, 0.00 remaining");
     publish_event(
         &boundary,

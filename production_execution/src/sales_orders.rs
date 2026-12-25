@@ -66,34 +66,16 @@ impl Subscribe for SalesSubscriber {
     }
 
     fn handoff(&self, _event: &Event, changes: &[Change]) -> Option<Handoff> {
-        if let Some(delivery_id) = changes.iter().find_map(|change| {
+        let delivery_id = changes.iter().find_map(|change| {
             (change.kind == STAGED_DELIVERY_KIND)
                 .then(|| change.new.get("sales_delivery_id").and_then(Value::as_i64))
                 .flatten()
                 .filter(|id| *id > 0)
-        }) {
-            return Some(Handoff {
-                worker: wip_relief::WORKER_ID,
-                principal: WIP_PRINCIPAL,
-                args: json!({ "sales_delivery_id": delivery_id }),
-            });
-        }
-        changes.iter().find_map(|change| {
-            if change.kind != STAGED_ORDER_KIND
-                || change.new.get("status").and_then(Value::as_str) != Some("cancelled")
-            {
-                return None;
-            }
-            let company_id = change.new.get("company_id").and_then(Value::as_i64)?;
-            let sales_order_id = change.new.get("sales_order_id").and_then(Value::as_i64)?;
-            (company_id > 0 && sales_order_id > 0).then(|| Handoff {
-                worker: wip_relief::WORKER_ID,
-                principal: WIP_PRINCIPAL,
-                args: json!({
-                    "company_id": company_id,
-                    "cancelled_sales_order_id": sales_order_id,
-                }),
-            })
+        })?;
+        Some(Handoff {
+            worker: wip_relief::WORKER_ID,
+            principal: WIP_PRINCIPAL,
+            args: json!({ "sales_delivery_id": delivery_id }),
         })
     }
 }
@@ -337,11 +319,7 @@ async fn accept_status_changed(
         kind: STAGED_ORDER_KIND.into(),
         id,
         old: json!({ "status": "confirmed" }),
-        new: json!({
-            "status": "cancelled",
-            "company_id": company_id,
-            "sales_order_id": sales_order_id,
-        }),
+        new: json!({ "status": "cancelled" }),
     }])
 }
 

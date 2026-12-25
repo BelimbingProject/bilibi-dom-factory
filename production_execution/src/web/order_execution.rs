@@ -359,15 +359,13 @@ impl ExecutionDraft {
                 "Enter a valid start date and time.",
             );
         }
-        let now = jiff::Timestamp::now();
         let completed = if self
             .opened_at
             .and_then(|t| time::input(display, t))
             .as_deref()
             == Some(self.completed_at.trim())
-            || time::input(display, now).as_deref() == Some(self.completed_at.trim())
         {
-            Some(now)
+            self.opened_at
         } else {
             time::parse(display, self.completed_at.trim())
         };

@@ -7,7 +7,7 @@
 //! `factory.production_execution.order.create` through `PageContracts`.
 use super::{
     order_shared::{self as os, Stack},
-    orders_sales_tab::suggest_sales_line_code,
+    orders_sales_tab::{linked_order_links, sales_line_description, suggest_sales_line_code},
     shared as s, Pages,
 };
 use crate::{contributions as caps, Order, StagedSalesOrderLine};
@@ -15,7 +15,7 @@ use bilibi_database::{Db, Error, Result};
 use bilibi_tenancy::Scope;
 use bilibi_ui::{
     Alert, BuiltinColumn, Button, ButtonVariant, Card, Cell, EmptyState, FlexRow, FlexTable, Html,
-    ListColumns, RecordLink, SectionHeading, StatusKind, TableEmpty, NO_FLASH,
+    ListColumns, SectionHeading, StatusKind, TableEmpty, NO_FLASH,
 };
 use serde_json::{json, Value};
 use std::collections::HashMap;
@@ -216,39 +216,14 @@ impl SalesOrderPanel {
         let mut rows = Vec::with_capacity(self.lines.len());
         for line in &self.lines {
             let line_key = line.line_number.to_string();
-            let desc = line
-                .description
-                .as_deref()
-                .filter(|d| !d.trim().is_empty())
-                .or(line.product_code.as_deref())
-                .unwrap_or("Custom line");
-            let mut order_links = Html::EMPTY;
-            let mut any_linked = false;
-            for order in self
+            let desc = sales_line_description(line);
+            let linked: Vec<&Order> = self
                 .linked_orders
                 .iter()
                 .filter(|o| o.sales_order_line_number == Some(line.line_number))
-            {
-                if any_linked {
-                    order_links.push(&Html::text(" · "));
-                }
-                any_linked = true;
-                let oid = order.id.to_string();
-                let href = format!("/factory/orders/{oid}");
-                order_links.push(&s::render(RecordLink {
-                    workspace: self.framed,
-                    kind: crate::records::ORDER_RECORD_KIND,
-                    record_id: &oid,
-                    href: &href,
-                    class: "font-medium text-link hover:underline",
-                    body: Html::text(&order.code),
-                })?);
-                order_links.push(&Html::text(" "));
-                order_links.push(&os::order_status_badge(order)?);
-            }
-            if !any_linked {
-                order_links = Html::text("None yet");
-            }
+                .collect();
+            let any_linked = !linked.is_empty();
+            let order_links = linked_order_links(self.framed, &linked)?;
             let mut row = FlexRow::new(&line_key)
                 .cell("line", Cell::text(format!("#{}", line.line_number)))
                 .cell("description", Cell::text(desc))

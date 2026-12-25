@@ -37,6 +37,39 @@ pub(super) fn suggest_sales_line_code(
     }
 }
 
+pub(super) fn sales_line_description(line: &StagedSalesOrderLine) -> &str {
+    line.description
+        .as_deref()
+        .filter(|d| !d.trim().is_empty())
+        .or(line.product_code.as_deref())
+        .unwrap_or("Custom line")
+}
+
+pub(super) fn linked_order_links(framed: bool, orders: &[&Order]) -> Result<Html> {
+    if orders.is_empty() {
+        return Ok(Html::text("None yet"));
+    }
+    let mut links = Html::EMPTY;
+    for (idx, order) in orders.iter().enumerate() {
+        if idx > 0 {
+            links.push(&Html::text(" · "));
+        }
+        let oid = order.id.to_string();
+        let href = format!("/factory/orders/{oid}");
+        links.push(&s::render(RecordLink {
+            workspace: framed,
+            kind: crate::records::ORDER_RECORD_KIND,
+            record_id: &oid,
+            href: &href,
+            class: "font-medium text-link hover:underline",
+            body: Html::text(&order.code),
+        })?);
+        links.push(&Html::text(" "));
+        links.push(&os::order_status_badge(order)?);
+    }
+    Ok(links)
+}
+
 pub(super) fn sales_line_key(sales_order_id: i64, line_number: i32) -> String {
     format!("{sales_order_id}:{line_number}")
 }
@@ -158,12 +191,7 @@ impl OrdersList {
                 class: "font-medium text-link hover:underline",
                 body: Html::text(&format!("#{}", line.sales_order_number)),
             })?;
-            let desc = line
-                .description
-                .as_deref()
-                .filter(|d| !d.trim().is_empty())
-                .or(line.product_code.as_deref())
-                .unwrap_or("Custom line");
+            let desc = sales_line_description(line);
             let linked: Vec<&Order> = self
                 .sales_linked_orders
                 .iter()
@@ -172,29 +200,7 @@ impl OrdersList {
                         && o.sales_order_line_number == Some(line.line_number)
                 })
                 .collect();
-            let linked_html = if linked.is_empty() {
-                Html::text("None yet")
-            } else {
-                let mut items_html = Html::EMPTY;
-                for (idx, ord) in linked.iter().enumerate() {
-                    if idx > 0 {
-                        items_html.push(&Html::text(" · "));
-                    }
-                    let oid = ord.id.to_string();
-                    let href = format!("/factory/orders/{oid}");
-                    items_html.push(&s::render(RecordLink {
-                        workspace: self.framed,
-                        kind: crate::records::ORDER_RECORD_KIND,
-                        record_id: &oid,
-                        href: &href,
-                        class: "font-medium text-link hover:underline",
-                        body: Html::text(&ord.code),
-                    })?);
-                    items_html.push(&Html::text(" "));
-                    items_html.push(&os::order_status_badge(ord)?);
-                }
-                items_html
-            };
+            let linked_html = linked_order_links(self.framed, &linked)?;
             let due_text = line.eta.as_deref().unwrap_or("—");
             let mut row = FlexRow::new(&key)
                 .slot("sales_order", so_link)

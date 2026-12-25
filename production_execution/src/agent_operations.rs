@@ -256,22 +256,6 @@ impl ReadHandler for Read {
                         .await
                         .map_err(refuse)?;
                     let mut val = order_json(&ord);
-                    let reliefs = owner
-                        .list_order_wip_reliefs_on(connection, scope, company, oid)
-                        .await
-                        .map_err(refuse)?;
-                    val["wip_reliefs"] = json!(reliefs
-                        .into_iter()
-                        .map(|r| json!({
-                            "id": r.id,
-                            "reason": r.reason,
-                            "currency_code": r.currency_code,
-                            "relieved_amount": r.relieved_amount,
-                            "effective_date": r.effective_date,
-                            "period": r.period,
-                            "recorded_at": instant(r.recorded_at),
-                        }))
-                        .collect::<Vec<_>>());
                     if let Ok(costs) = owner
                         .completer
                         .inventory
@@ -279,6 +263,22 @@ impl ReadHandler for Read {
                         .await
                     {
                         val["material_costs"] = json!(costs);
+                        let reliefs = owner
+                            .list_order_wip_reliefs_on(connection, scope, company, oid)
+                            .await
+                            .map_err(refuse)?;
+                        val["wip_reliefs"] = json!(reliefs
+                            .into_iter()
+                            .map(|r| json!({
+                                "id": r.id,
+                                "reason": r.reason,
+                                "currency_code": r.currency_code,
+                                "relieved_amount": r.relieved_amount,
+                                "effective_date": r.effective_date,
+                                "period": r.period,
+                                "recorded_at": instant(r.recorded_at),
+                            }))
+                            .collect::<Vec<_>>());
                     }
                     val
                 }

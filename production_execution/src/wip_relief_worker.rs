@@ -46,24 +46,12 @@ inventory::submit! {
 }
 
 fn validate_worker_args(args: Value) -> bilibi_database::Result<Value> {
-    let Some(obj) = args.as_object() else {
-        return Err(DbError::Invalid);
-    };
-    let delivery_ok = obj.len() == 1
-        && obj
+    let delivery_ok = args.as_object().is_some_and(|obj| obj.len() == 1)
+        && args
             .get("sales_delivery_id")
             .and_then(Value::as_i64)
             .is_some_and(|id| id > 0);
-    let cancel_ok = obj.len() == 2
-        && obj
-            .get("company_id")
-            .and_then(Value::as_i64)
-            .is_some_and(|id| id > 0)
-        && obj
-            .get("cancelled_sales_order_id")
-            .and_then(Value::as_i64)
-            .is_some_and(|id| id > 0);
-    if delivery_ok || cancel_ok {
+    if delivery_ok {
         Ok(args)
     } else {
         Err(DbError::Invalid)
@@ -102,25 +90,18 @@ impl Handler for WipWorker {
                 Err(DbError::Conflict) => return Outcome::Cancel("claim_lost"),
                 Err(_) => return Outcome::Retry("wip_relief_unavailable"),
             };
-            let outcome = if let Some(delivery_id) = args
+            let Some(delivery_id) = args
                 .get("sales_delivery_id")
                 .and_then(Value::as_i64)
                 .filter(|id| *id > 0)
-            {
-                self.0
-                    .settle_sales_delivery_on(&mut tx, scope, delivery_id)
-                    .await
-            } else if let (Some(company_id), Some(sales_order_id)) = (
-                args.get("company_id").and_then(Value::as_i64),
-                args.get("cancelled_sales_order_id").and_then(Value::as_i64),
-            ) {
-                self.0
-                    .settle_cancelled_sales_order_on(&mut tx, scope, company_id, sales_order_id)
-                    .await
-            } else {
+            else {
                 let _ = tx.rollback().await;
                 return Outcome::Cancel("invalid_arguments");
             };
+            let outcome = self
+                .0
+                .settle_sales_delivery_on(&mut tx, scope, delivery_id)
+                .await;
             match outcome {
                 Ok(()) => match tx.commit().await {
                     Ok(()) => Outcome::Completed,
@@ -220,45 +201,6 @@ impl ProductionExecution {
         Ok(())
     }
 
-    async fn settle_cancelled_sales_order_on(
-        &self,
-        tx: &mut MutationTransaction<'_>,
-        scope: &Scope,
-        company_id: i64,
-        sales_order_id: i64,
-    ) -> Result<()> {
-        bilibi_company::authorize_work_target(tx.sql(), scope, company_id, MANAGE).await?;
-        bilibi_company::require_writable(tx.sql(), scope, company_id, true).await?;
-        let line_rows = tx
-            .sql()
-            .query(
-                "SELECT DISTINCT sales_order_line_number
-                 FROM factory_production_orders
-                 WHERE tenant_id = $1 AND company_id = $2
-                   AND sales_order_id = $3 AND sales_order_line_number IS NOT NULL
-                 ORDER BY sales_order_line_number ASC",
-                &[&scope.tenant(), &company_id, &sales_order_id],
-            )
-            .await?;
-        let lines: Vec<i32> = line_rows.into_iter().map(|r| r.get(0)).collect();
-        for line_number in lines {
-            reconcile_sales_line_on(
-                tx,
-                &self.completer.inventory,
-                &self.completer.events,
-                &self.completer.currencies,
-                scope,
-                company_id,
-                sales_order_id,
-                line_number,
-                "order_cancelled",
-                None,
-            )
-            .await?;
-        }
-        Ok(())
-    }
-
     /// Per-currency material cost and unabsorbed Work in Progress for `order_id`.
     /// Requires `factory.production-execution.floor.view`,
     /// `factory.inventory.configuration.view`, and a live company.
@@ -291,7 +233,8 @@ impl ProductionExecution {
     }
 
     /// Immutable Work in Progress relief entries recorded for `order_id`,
-    /// oldest first. Requires `floor.view` and a live company.
+    /// oldest first. Requires `floor.view`,
+    /// `factory.inventory.configuration.view`, and a live company.
     pub async fn list_order_wip_reliefs(
         &self,
         db: &Db,
@@ -312,6 +255,13 @@ impl ProductionExecution {
         order_id: i64,
     ) -> Result<Vec<WipRelief>> {
         bilibi_company::authorize_work_target(client, scope, company_id, FLOOR_VIEW).await?;
+        bilibi_company::authorize_work_target(
+            client,
+            scope,
+            company_id,
+            "factory.inventory.configuration.view",
+        )
+        .await?;
         bilibi_company::require_live(client, scope, company_id).await?;
         orders::get_order(client, scope, company_id, order_id).await?;
         let rows = client

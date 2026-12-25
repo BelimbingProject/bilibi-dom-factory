@@ -7,8 +7,7 @@
 //!   completes ordered quantity taking the exact remainder via
 //!   [`bilibi_currency::Places::rest`], Platform ADR 48), and
 //! - completely on `end_order` (including standalone custom jobs, cancelled
-//!   customer orders or lines, and custom jobs closed short of full delivery)
-//!   so no custom job can strand Work in Progress.
+//!   customer orders or lines, and custom jobs closed short of full delivery).
 use crate::{
     model::{Order, OrderStatus},
     orders, Result, AUTHORITY,
@@ -56,6 +55,9 @@ async fn is_eligible_custom_order(
 ) -> Result<bool> {
     if !order.is_custom() {
         return Ok(false);
+    }
+    if order.status == OrderStatus::Ended {
+        return Ok(true);
     }
     if let Some(product_id) = order.product_id {
         if inventory
@@ -214,7 +216,6 @@ async fn append_wip_relief(
             None,
             match reason {
                 "order_ended" => format!("Production order {} ended", order.code),
-                "order_cancelled" => format!("Customer order cancelled for {}", order.code),
                 _ => format!("Work in progress adjustment for {}", order.code),
             },
         ),
