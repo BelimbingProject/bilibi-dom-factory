@@ -1,10 +1,9 @@
-//! Stock leaving when a tracked finished good is delivered.
+//! Stock leaving when stocked goods are delivered.
 //!
 //! Commerce records `commerce/sales.delivery_delivered` versions 1 and 2, one
 //! event per line. This module subscribes by that name. It does not name Commerce's
-//! crate or read Commerce's tables. Product Definition records which item a
-//! product yields; a delivery of any other product is acknowledged and does
-//! not move stock.
+//! crate or read Commerce's tables. Manufactured and bought-in goods
+//! share the same lot selection, posting and retry path.
 use crate::{
     access, agent_operations, contributions, ledger, Decimal, Error, FieldError, Inventory,
 };
@@ -76,7 +75,7 @@ impl Subscribe for DeliveryIssues {
             let inventory =
                 agent_operations::inventory().map_err(|_| bilibi_database::Error::Internal)?;
             inventory
-                .accept_event(tx, scope.tenant(), &event.payload, &event.key)
+                .accept_event(tx, scope, &event.payload, &event.key)
                 .await
                 .map_err(database_error)
         })
@@ -239,7 +238,7 @@ impl Inventory {
         }
     }
 
-    /// Lists recorded finished-goods delivery deductions (newest first).
+    /// Lists recorded delivery deductions (newest first).
     pub async fn list_delivery_deductions(
         &self,
         db: &Db,
@@ -303,14 +302,14 @@ impl Inventory {
     async fn accept_event(
         &self,
         tx: &Transaction<'_>,
-        tenant: i64,
+        scope: &SystemScope,
         payload: &Value,
         event_key: &str,
     ) -> Result<Vec<Change>, Error> {
-        let Some(accepted) = self.prepare(tx, tenant, payload, event_key).await? else {
+        let Some(accepted) = self.prepare(tx, scope, payload, event_key).await? else {
             return Ok(Vec::new());
         };
-        Ok(insert_row(tx, tenant, &accepted)
+        Ok(insert_row(tx, scope.tenant(), &accepted)
             .await?
             .into_iter()
             .collect())
@@ -319,7 +318,7 @@ impl Inventory {
     async fn prepare(
         &self,
         sql: &Transaction<'_>,
-        tenant: i64,
+        scope: &SystemScope,
         payload: &Value,
         event_key: &str,
     ) -> Result<Option<Accepted>, Error> {
@@ -344,26 +343,19 @@ impl Inventory {
         let delivery_id = required_id(payload.get("delivery_id"), "delivery_id")?;
         let line_number = i32::try_from(required_id(line.get("line_number"), "line_number")?)
             .map_err(|_| invalid("line_number", "is too large"))?;
-        let yield_item: Option<i64> = sql
-            .query_opt(
-                "SELECT item_id FROM factory_inventory_finished_yields WHERE tenant_id=$1 AND company_id=$2 AND product_id=$3",
-                &[&tenant, &company_id, &product_id],
+        let Some(material) = self
+            .sales_material(
+                sql,
+                scope,
+                company_id,
+                product_id,
+                line.get("product_code").and_then(Value::as_str),
             )
             .await?
-            .map(|row| row.get(0));
-        let Some(item_id) = yield_item else {
+        else {
             return Ok(None);
         };
-        let material = sql
-            .query_opt(
-                "SELECT id, retired_at IS NOT NULL AS retired FROM factory_inventory_materials WHERE tenant_id=$1 AND company_id=$2 AND item_id=$3",
-                &[&tenant, &company_id, &item_id],
-            )
-            .await?;
-        let Some(material) = material else {
-            return Ok(None);
-        };
-        if material.get::<_, bool>("retired") {
+        if material.retired {
             return Ok(None);
         }
         let quantity = line
@@ -382,14 +374,14 @@ impl Inventory {
             return Err(invalid("unit", "should be at most 32 character(s)"));
         }
         let lots = lots::parse_event_lots(line, quantity)?;
-        bilibi_company::require_writable_in(sql, tenant, company_id, true).await?;
+        bilibi_company::require_writable_in(sql, scope.tenant(), company_id, true).await?;
         Ok(Some(Accepted {
             company_id,
             delivery_id,
             line_number,
             event_key: event_key.to_owned(),
             product_id,
-            item_id,
+            item_id: material.item_id,
             quantity,
             unit_code: unit_code.to_owned(),
             delivery_number: label(payload.get("delivery_number")),
@@ -425,7 +417,7 @@ impl Inventory {
         else {
             return Err(invalid(
                 "delivery_location",
-                "is not set. Choose the location finished goods leave from, then deliver again",
+                "must be set in Settings under Finished goods issue location",
             ));
         };
         sql.query_opt(
@@ -434,7 +426,7 @@ impl Inventory {
         )
         .await?
         .map(|row| row.get(0))
-        .ok_or_else(|| invalid("delivery_location", "does not match a location"))
+        .ok_or_else(|| invalid("delivery_location", "must match an existing stock location code"))
     }
 
     async fn insert_yield(
@@ -757,7 +749,7 @@ async fn insert_row(
         kind: DEDUCTION.into(),
         id,
         old: if inserted {
-            Value::Null
+            json!({})
         } else {
             json!({ "transaction_id": null })
         },

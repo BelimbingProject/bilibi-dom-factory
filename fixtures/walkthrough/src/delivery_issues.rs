@@ -1,8 +1,6 @@
-//! Finished-goods delivery deduction. Exits nonzero when a check fails.
-//! Run on a freshly migrated disposable database. Commerce is not mounted:
-//! this binary publishes `commerce/sales.delivery_delivered` version 2, and
-//! the events worker runs the subscriber and its handoff. It also opens the
-//! finished-goods issue location setting and the stock page.
+//! Delivery deductions for manufactured and bought-in goods.
+//! On a fresh disposable database, publish delivery events (v2) and run the
+//! subscriber and its worker without mounting Commerce.
 use bilibi_authz::{
     grants::Grants, CapabilityDefinition, RoleDefinition, VocabularyContribution, VOCABULARY,
 };
@@ -44,6 +42,7 @@ bilibi_walkthrough_fixture::inventory::submit! {
 
 #[path = "core_products.rs"]
 mod core_products;
+mod retail_delivery;
 
 bilibi_walkthrough_fixture::walkthrough_vocabulary!();
 bilibi_walkthrough_fixture::walkthrough_module_roles!();
@@ -586,6 +585,7 @@ async fn main() -> Result<(), Error> {
             .same_quantity(db, &manager, 1, &still.quantity, "6")
             .await?,
     )?;
+    retail_delivery::run(db, &app, &manager, unit_id, location).await?;
     let unknown = "delivery:2:revision:1:delivered:line:1";
     publish(
         &boundary,
@@ -599,8 +599,8 @@ async fn main() -> Result<(), Error> {
     .await?;
     wait_ack(db, unknown).await?;
     check(
-        "a product this company does not make is left unchanged",
-        posted_transaction(db, unknown).await?.is_none(),
+        "an unknown product cannot claim another product's finished stock",
+        deduction_error(db, unknown).await?.is_none(),
     )?;
     let untracked = "delivery:3:revision:1:delivered:line:1";
     publish(
@@ -616,7 +616,7 @@ async fn main() -> Result<(), Error> {
     wait_ack(db, untracked).await?;
     check(
         "a line with no product is left unchanged",
-        posted_transaction(db, untracked).await?.is_none(),
+        deduction_error(db, untracked).await?.is_none(),
     )?;
     let spare = inventory
         .create_material(
@@ -672,7 +672,7 @@ async fn main() -> Result<(), Error> {
     wait_ack(db, retired).await?;
     check(
         "a retired material is left unchanged",
-        posted_transaction(db, retired).await?.is_none(),
+        deduction_error(db, retired).await?.is_none(),
     )?;
     let bad_unit = "delivery:5:revision:1:delivered:line:1";
     publish(

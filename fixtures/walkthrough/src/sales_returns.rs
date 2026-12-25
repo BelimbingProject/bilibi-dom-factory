@@ -449,17 +449,7 @@ async fn main() -> Result<(), Error> {
         (p1, p2)
     };
     db.release();
-    definitions
-        .create_definition(
-            db,
-            &manager,
-            1,
-            &NewDefinition {
-                product_id: prod_plain,
-                item_id: plain_item,
-            },
-        )
-        .await?;
+    // Only the lot item is manufactured. The shop buys the plain item for resale.
     definitions
         .create_definition(
             db,
@@ -588,7 +578,7 @@ async fn main() -> Result<(), Error> {
     )
     .await?;
     let del_tx = wait_delivery_posted(db, del_key).await?;
-    check("delivery deducted 4 FG-PLAIN", del_tx > 0)?;
+    check("delivery deducted 4 bought-in goods by SKU", del_tx > 0)?;
 
     // 1. Return without return_location_code -> held as exception (never goes to MAIN).
     let ret1_key = "return:601:revision:1:received:line:1";
@@ -607,7 +597,7 @@ async fn main() -> Result<(), Error> {
             "SO-501",
             Some(prod_plain),
             "2",
-            json!({}),
+            json!({"product_code": "FG-PLAIN"}),
         ),
     )
     .await?;
@@ -694,7 +684,7 @@ async fn main() -> Result<(), Error> {
             "SO-501",
             Some(prod_plain),
             "2",
-            json!({}),
+            json!({"product_code": "FG-PLAIN"}),
         ),
     )
     .await?;
@@ -964,7 +954,7 @@ async fn main() -> Result<(), Error> {
             "SO-501",
             Some(prod_plain),
             "1",
-            json!({"damaged": true}),
+            json!({"product_code": "FG-PLAIN", "damaged": true}),
         ),
     )
     .await?;

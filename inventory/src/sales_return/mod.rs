@@ -2,8 +2,8 @@
 //!
 //! Commerce records `commerce/sales.return_received` (versions 1 and 2) when a sales
 //! return is marked received, one event per line. This module subscribes by
-//! event name without depending on Commerce crates or tables, and stocks
-//! tracked finished goods into the company's configured Sales return location.
+//! event name without depending on Commerce crates or tables, and puts
+//! returned goods in the company's configured Sales return location.
 use crate::{
     access, agent_operations, contributions, settings, Decimal, Error, FieldError, Inventory,
 };
@@ -144,8 +144,7 @@ impl Subscribe for SalesReturns {
         Box::pin(async move {
             let inventory =
                 agent_operations::inventory().map_err(|_| bilibi_database::Error::Internal)?;
-            inventory
-                .accept_sales_return_event(tx, scope.tenant(), event)
+            accept::accept_event(inventory, tx, scope, event)
                 .await
                 .map_err(database_error)
         })
@@ -317,15 +316,6 @@ pub(crate) fn invalid(field: &'static str, message: impl Into<String>) -> Error 
 }
 
 impl Inventory {
-    async fn accept_sales_return_event(
-        &self,
-        tx: &Transaction<'_>,
-        tenant: i64,
-        event: &Event,
-    ) -> Result<Vec<Change>, Error> {
-        accept::accept_event(tx, tenant, event).await
-    }
-
     pub async fn return_location(
         &self,
         db: &Db,

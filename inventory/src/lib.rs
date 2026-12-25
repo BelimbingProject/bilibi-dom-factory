@@ -64,6 +64,7 @@ mod property;
 mod receiving;
 mod revaluation;
 mod sales_return;
+mod sales_stock;
 mod settings;
 mod transfer;
 mod units;
@@ -139,6 +140,8 @@ pub(crate) fn needle(raw: &str) -> String {
 pub struct Inventory {
     pub(crate) mutations: Arc<MutationBoundary>,
     pub(crate) settings: Arc<Settings>,
+    authentication: Arc<bilibi_tenancy::Authentication>,
+    products: Arc<bilibi_product::Products>,
     pub(crate) currencies: Arc<bilibi_currency::Currencies>,
     pub(crate) ports: Arc<bilibi_ports::Ports>,
     pub(crate) events: accounting_events::CostOutbox,
@@ -189,7 +192,7 @@ inventory::submit! {
             "base/agent_api", "base/authz", "base/database", "base/datetime", "base/events",
             "base/locale", "base/menu", "base/module_registry", "base/party_ids", "base/ports",
             "base/queue", "base/settings", "base/tenancy", "base/ui", "core/company",
-            "core/currency",
+            "core/currency", "core/product",
         ],
         migrations: &[
             (
@@ -272,6 +275,8 @@ inventory::submit! {
                 let inventory = Arc::new(Inventory {
                     mutations: services.get("base/database.mutations")?,
                     settings: services.get("base/settings.store")?,
+                    authentication: services.get("base/tenancy.authentication")?,
+                    products: services.get(bilibi_product::SERVICE)?,
                     currencies: services.get(bilibi_currency::SERVICE)?,
                     ports: services.get(bilibi_ports::SERVICE)?,
                     events: accounting_events::CostOutbox {
