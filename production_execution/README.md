@@ -273,7 +273,7 @@ The `production-execution` walkthrough now exercises additions through both comp
 
 ### Pre-upgrade production events held in Finance
 
-Earlier versions sent the numeric resource ID as `work_centre` (`cost_center` in accounting events). Because Inventory transactions and staged Finance accounting event payloads are immutable, there is no translation layer; new completions and wastage records send the resource code, and wastage corrections copy the root posting's `work_centre`. To release already-held events from before the upgrade, create an active `cost_center` analytical dimension value in Finance whose code matches the held numeric resource ID (for example `"1"`), run inventory posting (`Post inventory journals` or the scheduled sweep) so those events post, and optionally deactivate the temporary numeric value afterward so future manual journals cannot select it.
+Earlier versions sent the numeric resource ID as `work_centre` (`cost_center` in accounting events). Because Inventory transactions and staged Finance accounting event payloads are immutable, there is no translation layer; new completions and wastage records send the resource code, and wastage corrections copy the root posting's `work_centre`. To release already-held events from before the upgrade, create an active `cost_center` analytical dimension value in Finance whose code matches the held numeric resource ID (for example `"1"`), run inventory posting (`Post inventory journals` or the scheduled sweep) so those events post. Keep that value active: wastage corrections and later cost events (period adjustment, cost basis, revaluation, landed cost) on pre-upgrade transactions still send the number, and are held again if it is deactivated.
 
 ### Execution range read
 
