@@ -189,3 +189,23 @@ pub(crate) async fn retire(
     row.retired = true;
     store::update(tx, scope, company, Kind::Resource, id, json!(row)).await
 }
+
+impl ProductDefinition {
+    /// Reads a resource for a sibling Factory module inside an already-authorized
+    /// write (such as recording wastage), verified by its registered posting
+    /// authority without requiring `factory.product-definition.configuration.view`.
+    pub async fn get_execution_resource_on(
+        &self,
+        client: &(impl tokio_postgres::GenericClient + Sync),
+        scope: &Scope,
+        company: i64,
+        id: i64,
+        authority: &'static bilibi_factory_inventory::PostingAuthority,
+    ) -> Result<Resource> {
+        if !self.inventory.posting_authority_registered(authority) {
+            return Err(bilibi_factory_inventory::Error::UnregisteredPostingAuthority.into());
+        }
+        bilibi_company::require_live(client, scope, company).await?;
+        store::fetch(client, scope, company, Kind::Resource, id).await
+    }
+}

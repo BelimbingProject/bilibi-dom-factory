@@ -4,6 +4,7 @@
 use bilibi_audit::RequestInfo;
 use bilibi_authz::grants::Grants;
 use bilibi_factory_inventory::{Decimal, Inventory, StockLine};
+use bilibi_factory_product_definition::{ProductDefinition, ResourceUpdate};
 use bilibi_factory_production_execution::{Completion, ProductionExecution, Source};
 use bilibi_tenancy::Scope;
 use serde_json::{json, Value};
@@ -1102,6 +1103,95 @@ async fn main() -> Result<(), Error> {
         "the wastage report operation returns the grouped row",
         read["result"][0]["quantity"] == "1" && read["result"][0]["reason_id"] == id(&reason),
     )?;
+    // Recording wastage must not require Product Definition view, and correcting
+    // wastage copies the root posting's work_centre even if the resource code changes.
+    let pd = app
+        .services
+        .get::<ProductDefinition>(bilibi_factory_product_definition::SERVICE)?;
+    grants
+        .set_direct(
+            db,
+            &admin,
+            manager.user(),
+            "factory.product-definition.configuration.view",
+            Some(bilibi_authz::grants::Direct::Deny),
+        )
+        .await?;
+    let no_pd_waste = pe
+        .record_wastage(db, &manager, 1, run, &waste("xp2-no-pd-view", "1"))
+        .await?;
+    let no_pd_tx = inv
+        .get_transaction(
+            db,
+            &admin,
+            1,
+            no_pd_waste["inventory_transaction_id"].as_i64().unwrap(),
+        )
+        .await?;
+    verify(
+        "wastage records resource code without product-definition view",
+        no_pd_tx.context.get("work_centre").map(String::as_str) == Some("R1"),
+    )?;
+    pd.update_resource(
+        db,
+        &admin,
+        1,
+        execution.resource_id,
+        &ResourceUpdate {
+            code: Some("R1-RENAMED".into()),
+            ..Default::default()
+        },
+    )
+    .await?;
+    grants
+        .set_direct(
+            db,
+            &admin,
+            manager.user(),
+            "factory.inventory.configuration.view",
+            Some(bilibi_authz::grants::Direct::Deny),
+        )
+        .await?;
+    let corr_renamed = pe
+        .correct_wastage(
+            db,
+            &manager,
+            1,
+            id(&no_pd_waste),
+            &json!({"request_id":"xp2-no-pd-view-corr","quantity":"0.5","extended_cost":"0","correction_reason":"after rename"}),
+        )
+        .await?;
+    let corr_tx = inv
+        .get_transaction(
+            db,
+            &admin,
+            1,
+            corr_renamed["inventory_transaction_id"].as_i64().unwrap(),
+        )
+        .await?;
+    verify(
+        "wastage correction copies root work_centre without view grants",
+        corr_tx.context.get("work_centre").map(String::as_str) == Some("R1"),
+    )?;
+    pd.update_resource(
+        db,
+        &admin,
+        1,
+        execution.resource_id,
+        &ResourceUpdate {
+            code: Some("R1".into()),
+            ..Default::default()
+        },
+    )
+    .await?;
+    for key in [
+        "factory.product-definition.configuration.view",
+        "factory.inventory.configuration.view",
+    ] {
+        grants
+            .set_direct(db, &admin, manager.user(), key, None)
+            .await?;
+    }
     println!("== authorization tenant boundaries and storage guards");
     refusal(
         "capture without grant",

@@ -94,7 +94,9 @@ still applies company and idempotency checks and the applicable ordinary or impo
 transaction `request_id` is `pe:<request_id>` and carries the run's context
 (`operation_execution` = the request ID, `order_or_batch` = the order code,
 `work_centre` = the resource code). The company row lock serializes concurrent
-retries.
+retries. Recording wastage reads the resource code inside the authorized
+capture write without requiring `factory.product-definition.configuration.view`,
+and wastage corrections copy `work_centre` from the root posting they correct.
 
 ## Material holds
 
@@ -268,6 +270,10 @@ Extension owners can replace an existing-lot refusal such as SBG's `output_lot_e
 Do not resubmit an absolute replacement's full quantities as an addition. Reductions and reversals remain Factory-owner work through Inventory's existing signed `record_production_correction`/`record_production_correction_on` seam, with a private registered posting authority, the original transaction ID, a reason and the [cost of each correction line](../inventory/README.md#inventory-valuation-and-monthly-closing). An Extension cannot obtain that authority; registrations outside Factory are refused. `complete_operation` continues to require positive line quantities; this change does not introduce a replacement-completion API. SBG is unchanged here and must retain its refusal until its own correction workflow implements the appropriate adjustments.
 
 The `production-execution` walkthrough now exercises additions through both completion shapes, concurrent retries, trace links, immutable identities, duplicate-code and mismatched-identity refusals, live reuse refusal, hold age measured from a lot's latest addition, stock limits, import authorization, audit capture and rollback when the execution insert fails after posting.
+
+### Pre-upgrade production events held in Finance
+
+Earlier versions sent the numeric resource ID as `work_centre` (`cost_center` in accounting events). Because Inventory transactions and staged Finance accounting event payloads are immutable, there is no translation layer; new completions and wastage records send the resource code, and wastage corrections copy the root posting's `work_centre`. To release already-held events from before the upgrade, create an active `cost_center` analytical dimension value in Finance whose code matches the held numeric resource ID (for example `"1"`), run inventory posting (`Post inventory journals` or the scheduled sweep) so those events post, and optionally deactivate the temporary numeric value afterward so future manual journals cannot select it.
 
 ### Execution range read
 
