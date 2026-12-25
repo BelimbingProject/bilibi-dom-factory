@@ -263,6 +263,31 @@ async fn wait_event_ack(db: &mut bilibi_database::Db, key: &str) -> Result<(), E
     Err(format!("sales return event {key} not acked").into())
 }
 
+fn delivery_payload(delivery_id: i64, order_id: i64, product_id: i64, quantity: &str) -> Value {
+    json!({
+        "company_id": 1,
+        "delivery_id": delivery_id,
+        "delivery_number": format!("DEL-{delivery_id}"),
+        "revision": 1,
+        "status": "delivered",
+        "order_id": order_id,
+        "order_number": format!("SO-{order_id}"),
+        "order_revision": 1,
+        "part_index": 1,
+        "part_count": 1,
+        "lines": [{
+            "line_number": 1,
+            "order_line_number": 1,
+            "product_id": product_id,
+            "product_code": "FG-PLAIN",
+            "description": "Plain finished good",
+            "unit": "each",
+            "ordered_quantity": quantity,
+            "quantity": quantity
+        }]
+    })
+}
+
 fn return_payload(
     return_id: i64,
     return_number: &str,
@@ -1046,28 +1071,7 @@ async fn main() -> Result<(), Error> {
             "commerce/sales.delivery_delivered",
             &format!("delivery:{delivery_id}"),
             &key,
-            &json!({
-                "company_id": 1,
-                "delivery_id": delivery_id,
-                "delivery_number": format!("DEL-{delivery_id}"),
-                "revision": 1,
-                "status": "delivered",
-                "order_id": 506,
-                "order_number": "SO-506",
-                "order_revision": 1,
-                "part_index": 1,
-                "part_count": 1,
-                "lines": [{
-                    "line_number": 1,
-                    "order_line_number": 1,
-                    "product_id": prod_plain,
-                    "product_code": "FG-PLAIN",
-                    "description": "Plain finished good",
-                    "unit": "each",
-                    "ordered_quantity": "101",
-                    "quantity": quantity
-                }]
-            }),
+            &delivery_payload(delivery_id, 506, prod_plain, quantity),
         )
         .await?;
         if quantity == "1" {
@@ -1133,6 +1137,119 @@ async fn main() -> Result<(), Error> {
         inventory
             .same_quantity(db, &manager, 1, &ret_pos.quantity, "3")
             .await?,
+    )?;
+
+    // 6c. One order delivered two items for a product: the reviewer is told which.
+    let defined_item = inventory
+        .create_material(
+            db,
+            &manager,
+            1,
+            &NewItem {
+                sku: "FG-DEFINED".into(),
+                title: "Defined finished good".into(),
+                status: Some("active".into()),
+                currency_code: Some("MYR".into()),
+                ..NewItem::default()
+            },
+            unit_id,
+            &MaterialTyping::default(),
+        )
+        .await?
+        .item_id;
+    inventory
+        .record_receipt(
+            db,
+            &manager,
+            1,
+            &PostingRequest {
+                request_id: "seed-defined".into(),
+                evidence: "Seed defined".into(),
+                lines: vec![StockLine {
+                    item_id: defined_item,
+                    location_id: Some(main_loc),
+                    quantity: Decimal::from(1),
+                    unit_cost: Some(Decimal::from(20)),
+                    observation: bilibi_factory_inventory::Observation::Declared,
+                    ..StockLine::default()
+                }],
+                ..PostingRequest::default()
+            },
+        )
+        .await?;
+    for delivery_id in [508, 509] {
+        if delivery_id == 509 {
+            definitions
+                .create_definition(
+                    db,
+                    &manager,
+                    1,
+                    &NewDefinition {
+                        product_id: prod_plain,
+                        item_id: defined_item,
+                    },
+                )
+                .await?;
+        }
+        let key = format!("delivery:{delivery_id}:revision:1:delivered:line:1");
+        publish(
+            &boundary,
+            db,
+            &events,
+            &admin,
+            "commerce/sales.delivery_delivered",
+            &format!("delivery:{delivery_id}"),
+            &key,
+            &delivery_payload(delivery_id, 508, prod_plain, "1"),
+        )
+        .await?;
+        wait_delivery_posted(db, &key).await?;
+    }
+    let two_key = "return:613:revision:1:received:line:1";
+    publish(
+        &boundary,
+        db,
+        &events,
+        &admin,
+        "commerce/sales.return_received",
+        "return:613",
+        two_key,
+        &return_payload(
+            613,
+            "RET-613",
+            508,
+            "SO-508",
+            Some(prod_plain),
+            "1",
+            json!({"product_code": "FG-PLAIN"}),
+        ),
+    )
+    .await?;
+    let (two_id, _, _) = wait_return_settled(db, two_key).await?;
+    let two = inventory.get_sales_return(db, &manager, 1, two_id).await?;
+    check(
+        "two delivered items are named for the reviewer",
+        two.exception_code.as_deref() == Some("item_unresolved")
+            && two
+                .exception_message
+                .as_deref()
+                .is_some_and(|m| m.contains("FG-DEFINED, FG-PLAIN")),
+    )?;
+    let chosen = inventory
+        .retry_sales_return(
+            db,
+            &manager,
+            1,
+            two_id,
+            &ResolveSalesReturn {
+                item_id: Some(defined_item),
+                ..ResolveSalesReturn::default()
+            },
+        )
+        .await?;
+    check(
+        "reviewer chooses a delivered item",
+        chosen.resolved_item_id == Some(defined_item) && chosen.transaction_id.is_some(),
     )?;
 
     // 7. Page /factory/stock?tab=return_exceptions renders cleanly.

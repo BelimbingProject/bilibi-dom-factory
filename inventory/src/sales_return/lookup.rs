@@ -75,12 +75,24 @@ pub(super) async fn resolve_material(
         (Some(id), _) if deducted.contains(&id) => id,
         (None, [id]) => *id,
         _ => {
+            let skus: Vec<String> = tx
+                .sql()
+                .query(
+                    "SELECT sku FROM commerce_inventory_items \
+                     WHERE tenant_id=$1 AND company_id=$2 AND id = ANY($3) ORDER BY sku",
+                    &[&scope.tenant(), &company_id, &deducted],
+                )
+                .await?
+                .iter()
+                .map(|row| row.get(0))
+                .collect();
             return Err(Blocker::Exception {
                 code: "item_unresolved",
                 field: "item_id",
                 message: format!(
-                    "Choose an item that order {} deducted for this product.",
-                    row.order_number
+                    "Choose an item delivered on order {}: {}.",
+                    row.order_number,
+                    skus.join(", ")
                 ),
             });
         }

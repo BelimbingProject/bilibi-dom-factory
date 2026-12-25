@@ -690,7 +690,7 @@ fn deduction_evidence(
     let order_label = order_id
         .map(|id| id.to_string())
         .unwrap_or_else(|| "none".into());
-    format!("Delivered finished goods. Delivery {delivery} ({delivery_id}), line {line_number}, order {order} ({order_label}).")
+    format!("Delivered goods. Delivery {delivery} ({delivery_id}), line {line_number}, order {order} ({order_label}).")
 }
 
 async fn insert_row(
