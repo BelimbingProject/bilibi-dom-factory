@@ -1,6 +1,7 @@
 //! Parsing and idempotent acceptance of Commerce sales return events.
-use super::{invalid, EVENT, TABLE};
-use crate::{Decimal, Error};
+use super::{invalid, lookup::lookup_deducted, EVENT, TABLE};
+use crate::{Decimal, Error, Inventory};
+use bilibi_authz::SystemScope;
 use bilibi_database::Change;
 use bilibi_events::Event;
 use rust_decimal::prelude::FromStr;
@@ -9,8 +10,9 @@ use std::time::SystemTime;
 use tokio_postgres::Transaction;
 
 pub(crate) async fn accept_event(
+    inventory: &Inventory,
     sql: &Transaction<'_>,
-    tenant: i64,
+    scope: &SystemScope,
     event: &Event,
 ) -> Result<Vec<Change>, Error> {
     if event.name != EVENT || !matches!(event.version, 1 | 2) {
@@ -19,6 +21,7 @@ pub(crate) async fn accept_event(
     if event.key.is_empty() || event.key.len() > 200 || event.key.chars().any(char::is_control) {
         return Err(invalid("event_key", "is not a sales return event key"));
     }
+    let tenant = scope.tenant();
     let payload = &event.payload;
     if payload.get("status").and_then(Value::as_str) != Some("received") {
         return Err(invalid("status", "must be received"));
@@ -51,27 +54,25 @@ pub(crate) async fn accept_event(
     )?)
     .map_err(|_| invalid("order_line_number", "is too large"))?;
 
-    // Only track goods that this company manufactures / maps via Product Definition.
-    let yield_item: Option<i64> = sql
-        .query_opt(
-            "SELECT item_id FROM factory_inventory_finished_yields WHERE tenant_id=$1 AND company_id=$2 AND product_id=$3",
-            &[&tenant, &company_id, &product_id],
-        )
-        .await?
-        .map(|row| row.get(0));
-    let Some(item_id) = yield_item else {
-        return Ok(Vec::new());
-    };
-    let has_material = sql
-        .query_opt(
-            "SELECT 1 FROM factory_inventory_materials WHERE tenant_id=$1 AND company_id=$2 AND item_id=$3",
-            &[&tenant, &company_id, &item_id],
-        )
-        .await?
-        .is_some();
-    if !has_material {
+    let deducted = lookup_deducted(sql, tenant, company_id, order_id, product_id).await?;
+    if !deducted.recorded
+        && inventory
+            .sales_material(
+                sql,
+                scope,
+                company_id,
+                product_id,
+                line.get("product_code").and_then(Value::as_str),
+            )
+            .await?
+            .is_none()
+    {
         return Ok(Vec::new());
     }
+    let item_id = match deducted.items.as_slice() {
+        [id] => Some(*id),
+        _ => None,
+    };
 
     let quantity = positive_decimal(line.get("quantity"), "quantity")?;
     let unit_code = required_text(line.get("unit"), "unit", 32)?;
@@ -102,12 +103,12 @@ pub(crate) async fn accept_event(
                 tenant_id,company_id,event_key,event_name,occurred_at,\
                 return_id,return_number,revision,line_number,order_id,order_number,order_line_number,\
                 product_id,reference,reason,description,unit_code,quantity,\
-                event_location_code,event_lot_code,event_condition\
+                event_location_code,event_lot_code,event_condition,resolved_item_id\
              ) VALUES(\
                 $1,$2,$3,$4,$5,\
                 $6,$7,$8,$9,$10,$11,$12,\
                 $13,$14,$15,$16,$17,$18::text::numeric,\
-                $19,$20,$21\
+                $19,$20,$21,$22\
              ) ON CONFLICT DO NOTHING RETURNING id",
             &[
                 &tenant,
@@ -131,6 +132,7 @@ pub(crate) async fn accept_event(
                 &event_location_code,
                 &event_lot_code,
                 &event_condition,
+                &item_id,
             ],
         )
         .await?;
@@ -141,11 +143,12 @@ pub(crate) async fn accept_event(
     Ok(vec![Change {
         kind: TABLE.into(),
         id,
-        old: Value::Null,
+        old: json!({}),
         new: json!({
             "sales_return_id": id,
             "company_id": company_id,
             "return_id": return_id,
+            "resolved_item_id": item_id,
             "line_number": line_number,
             "event_key": event.key,
         }),

@@ -8,8 +8,8 @@ use bilibi_authz::{
 use bilibi_events::Recorded;
 use bilibi_factory_inventory::{
     Decimal, IdentityKind, Inventory, MaterialTyping, NewIdentity, NewItem, NewLocation, NewUnit,
-    PostingRequest, StockLine, DELIVERY_SUBSCRIBER, DELIVERY_WORKER, SALES_RETURN_SUBSCRIBER,
-    SALES_RETURN_WORKER,
+    PostingRequest, ResolveSalesReturn, StockLine, DELIVERY_SUBSCRIBER, DELIVERY_WORKER,
+    SALES_RETURN_SUBSCRIBER, SALES_RETURN_WORKER,
 };
 use bilibi_factory_product_definition::{NewDefinition, ProductDefinition};
 use bilibi_tenancy::{ProofFuture, Scope};
@@ -195,6 +195,27 @@ async fn wait_delivery_posted(db: &mut bilibi_database::Db, key: &str) -> Result
     Err(format!("delivery {key} not posted").into())
 }
 
+async fn wait_delivery_refused(db: &mut bilibi_database::Db, key: &str) -> Result<(), Error> {
+    for _ in 0..80 {
+        let refused = {
+            let client = db.get().await?;
+            client
+                .query_opt(
+                    "SELECT 1 FROM factory_inventory_delivery_deductions WHERE event_key=$1 AND last_error='insufficient_stock'",
+                    &[&key],
+                )
+                .await?
+                .is_some()
+        };
+        db.release();
+        if refused {
+            return Ok(());
+        }
+        tokio::time::sleep(Duration::from_millis(200)).await;
+    }
+    Err(format!("delivery {key} was not refused for stock").into())
+}
+
 async fn wait_return_settled(
     db: &mut bilibi_database::Db,
     key: &str,
@@ -240,6 +261,31 @@ async fn wait_event_ack(db: &mut bilibi_database::Db, key: &str) -> Result<(), E
         tokio::time::sleep(Duration::from_millis(200)).await;
     }
     Err(format!("sales return event {key} not acked").into())
+}
+
+fn delivery_payload(delivery_id: i64, order_id: i64, product_id: i64, quantity: &str) -> Value {
+    json!({
+        "company_id": 1,
+        "delivery_id": delivery_id,
+        "delivery_number": format!("DEL-{delivery_id}"),
+        "revision": 1,
+        "status": "delivered",
+        "order_id": order_id,
+        "order_number": format!("SO-{order_id}"),
+        "order_revision": 1,
+        "part_index": 1,
+        "part_count": 1,
+        "lines": [{
+            "line_number": 1,
+            "order_line_number": 1,
+            "product_id": product_id,
+            "product_code": "FG-PLAIN",
+            "description": "Plain finished good",
+            "unit": "each",
+            "ordered_quantity": quantity,
+            "quantity": quantity
+        }]
+    })
 }
 
 fn return_payload(
@@ -449,17 +495,7 @@ async fn main() -> Result<(), Error> {
         (p1, p2)
     };
     db.release();
-    definitions
-        .create_definition(
-            db,
-            &manager,
-            1,
-            &NewDefinition {
-                product_id: prod_plain,
-                item_id: plain_item,
-            },
-        )
-        .await?;
+    // Only the lot item is manufactured. The shop buys the plain item for resale.
     definitions
         .create_definition(
             db,
@@ -588,7 +624,7 @@ async fn main() -> Result<(), Error> {
     )
     .await?;
     let del_tx = wait_delivery_posted(db, del_key).await?;
-    check("delivery deducted 4 FG-PLAIN", del_tx > 0)?;
+    check("delivery deducted 4 bought-in goods by SKU", del_tx > 0)?;
 
     // 1. Return without return_location_code -> held as exception (never goes to MAIN).
     let ret1_key = "return:601:revision:1:received:line:1";
@@ -607,7 +643,7 @@ async fn main() -> Result<(), Error> {
             "SO-501",
             Some(prod_plain),
             "2",
-            json!({}),
+            json!({"product_code": "FG-PLAIN"}),
         ),
     )
     .await?;
@@ -694,7 +730,7 @@ async fn main() -> Result<(), Error> {
             "SO-501",
             Some(prod_plain),
             "2",
-            json!({}),
+            json!({"product_code": "FG-PLAIN"}),
         ),
     )
     .await?;
@@ -725,8 +761,12 @@ async fn main() -> Result<(), Error> {
     wait_event_ack(db, svc_key).await?;
     check("service return line acknowledged", true)?;
 
-    // 5. Lot-tracked material without delivery deduction -> generates RET-RET-603-1 at WACD 25.00.
-    let lot_key = "return:603:revision:1:received:line:1";
+    // 5. A bought-in sale from before this upgrade has no deduction: its return
+    // is held, and neither retry nor location choice restocks it or posts COGS.
+    let old_key = "return:603:revision:1:received:line:1";
+    let cost_entries = "SELECT count(*) FROM factory_inventory_cost_entries";
+    let before: i64 = db.get().await?.query_one(cost_entries, &[]).await?.get(0);
+    db.release();
     publish(
         &boundary,
         db,
@@ -734,40 +774,68 @@ async fn main() -> Result<(), Error> {
         &admin,
         "commerce/sales.return_received",
         "return:603",
-        lot_key,
+        old_key,
         &return_payload(
             603,
             "RET-603",
             502,
             "SO-502",
-            Some(prod_lot),
+            Some(prod_plain),
             "1",
-            json!({}),
+            json!({"product_code": "FG-PLAIN"}),
         ),
     )
     .await?;
-    let (_, lot_status, lot_tx) = wait_return_settled(db, lot_key).await?;
+    let (old_id, old_status, old_tx) = wait_return_settled(db, old_key).await?;
+    let held = inventory.get_sales_return(db, &manager, 1, old_id).await?;
     check(
-        "lot-tracked return auto-posted",
-        lot_status == "posted" && lot_tx.is_some(),
+        "return of a never-deducted sale is held with what to do",
+        old_status == "exception"
+            && old_tx.is_none()
+            && held.exception_code.as_deref() == Some("not_deducted")
+            && held
+                .exception_message
+                .as_deref()
+                .is_some_and(|m| m.contains("dismiss this return")),
     )?;
-    {
-        let c = db.get().await?;
-        let r = c
-            .query_one(
-                "SELECT sr.resolved_lot_code, ce.unit_cost::text FROM factory_inventory_sales_returns sr \
-                 JOIN factory_inventory_cost_entries ce ON ce.transaction_id = sr.transaction_id \
-                 WHERE sr.event_key=$1",
-                &[&lot_key],
-            )
-            .await?;
-        check(
-            "lot code RET-RET-603-1 and WACD 25.00",
-            r.get::<_, Option<String>>(0).as_deref() == Some("RET-RET-603-1")
-                && r.get::<_, String>(1).starts_with("25"),
-        )?;
-    }
+    let forced = inventory
+        .retry_sales_return(
+            db,
+            &manager,
+            1,
+            old_id,
+            &ResolveSalesReturn {
+                item_id: Some(plain_item),
+                location_id: Some(return_loc),
+                ..ResolveSalesReturn::default()
+            },
+        )
+        .await;
+    check(
+        "retry cannot restock a never-deducted sale",
+        forced.is_err(),
+    )?;
+    let after: i64 = db.get().await?.query_one(cost_entries, &[]).await?.get(0);
     db.release();
+    let main_pos = inventory
+        .get_stock_position(db, &manager, 1, plain_item, main_loc)
+        .await?;
+    let ret_pos = inventory
+        .get_stock_position(db, &manager, 1, plain_item, return_loc)
+        .await?;
+    check(
+        "never-deducted return leaves stock and COGS unchanged",
+        before == after
+            && inventory
+                .same_quantity(db, &manager, 1, &main_pos.quantity, "6")
+                .await?
+            && inventory
+                .same_quantity(db, &manager, 1, &ret_pos.quantity, "2")
+                .await?,
+    )?;
+    inventory
+        .acknowledge_sales_return(db, &manager, 1, old_id, "Sold before stock was deducted")
+        .await?;
 
     // 5b. Lot-tracked material WITH delivery deduction (LOT-A deducted automatically) -> return reverses into LOT-A!
     let lot_del_key = "delivery:503:revision:1:delivered:line:1";
@@ -906,9 +974,9 @@ async fn main() -> Result<(), Error> {
     .await?;
     wait_delivery_posted(db, mixed_del_key).await?;
     for (return_id, number, quantity, lot) in [
-        (606, "RET-606", "3", "RET-RET-606-1"),
-        (607, "RET-607", "2", "LOT-A"),
-        (608, "RET-608", "1", "RET-RET-608-1"),
+        (606, "RET-606", "1", "LOT-A"),
+        (607, "RET-607", "2", "RET-RET-607-1"),
+        (608, "RET-608", "1", "LOT-A"),
     ] {
         let key = format!("return:{return_id}:revision:1:received:line:1");
         publish(
@@ -964,7 +1032,7 @@ async fn main() -> Result<(), Error> {
             "SO-501",
             Some(prod_plain),
             "1",
-            json!({"damaged": true}),
+            json!({"product_code": "FG-PLAIN", "damaged": true}),
         ),
     )
     .await?;
@@ -990,6 +1058,198 @@ async fn main() -> Result<(), Error> {
         inventory
             .same_quantity(db, &manager, 1, &scrap_pos.quantity, "1")
             .await?,
+    )?;
+
+    // 6b. Order 506 has 1 posted and 100 still unposted: only 1 may come back.
+    for (delivery_id, quantity) in [(506, "1"), (507, "100")] {
+        let key = format!("delivery:{delivery_id}:revision:1:delivered:line:1");
+        publish(
+            &boundary,
+            db,
+            &events,
+            &admin,
+            "commerce/sales.delivery_delivered",
+            &format!("delivery:{delivery_id}"),
+            &key,
+            &delivery_payload(delivery_id, 506, prod_plain, quantity),
+        )
+        .await?;
+        if quantity == "1" {
+            wait_delivery_posted(db, &key).await?;
+        } else {
+            wait_delivery_refused(db, &key).await?;
+        }
+    }
+    let mut partial = Vec::new();
+    for (return_id, quantity, expected) in [
+        (610, "2", "exception"),
+        (611, "1", "posted"),
+        (612, "1", "exception"),
+    ] {
+        let key = format!("return:{return_id}:revision:1:received:line:1");
+        publish(
+            &boundary,
+            db,
+            &events,
+            &admin,
+            "commerce/sales.return_received",
+            &format!("return:{return_id}"),
+            &key,
+            &return_payload(
+                return_id,
+                &format!("RET-{return_id}"),
+                506,
+                "SO-506",
+                Some(prod_plain),
+                quantity,
+                json!({"product_code": "FG-PLAIN"}),
+            ),
+        )
+        .await?;
+        let (id, status, _) = wait_return_settled(db, &key).await?;
+        check(
+            &format!("partly deducted order: return of {quantity} is {expected}"),
+            status == expected,
+        )?;
+        partial.push(id);
+    }
+    let other_item = inventory
+        .retry_sales_return(
+            db,
+            &manager,
+            1,
+            partial[2],
+            &ResolveSalesReturn {
+                item_id: Some(lot_item),
+                ..ResolveSalesReturn::default()
+            },
+        )
+        .await;
+    check(
+        "reviewer cannot choose an item not deducted",
+        other_item.is_err(),
+    )?;
+    let ret_pos = inventory
+        .get_stock_position(db, &manager, 1, plain_item, return_loc)
+        .await?;
+    check(
+        "RETURNS gained only the deducted unit",
+        inventory
+            .same_quantity(db, &manager, 1, &ret_pos.quantity, "3")
+            .await?,
+    )?;
+
+    // 6c. One order delivered two items for a product: the reviewer is told which.
+    let defined_item = inventory
+        .create_material(
+            db,
+            &manager,
+            1,
+            &NewItem {
+                sku: "FG-DEFINED".into(),
+                title: "Defined finished good".into(),
+                status: Some("active".into()),
+                currency_code: Some("MYR".into()),
+                ..NewItem::default()
+            },
+            unit_id,
+            &MaterialTyping::default(),
+        )
+        .await?
+        .item_id;
+    inventory
+        .record_receipt(
+            db,
+            &manager,
+            1,
+            &PostingRequest {
+                request_id: "seed-defined".into(),
+                evidence: "Seed defined".into(),
+                lines: vec![StockLine {
+                    item_id: defined_item,
+                    location_id: Some(main_loc),
+                    quantity: Decimal::from(1),
+                    unit_cost: Some(Decimal::from(20)),
+                    observation: bilibi_factory_inventory::Observation::Declared,
+                    ..StockLine::default()
+                }],
+                ..PostingRequest::default()
+            },
+        )
+        .await?;
+    for delivery_id in [508, 509] {
+        if delivery_id == 509 {
+            definitions
+                .create_definition(
+                    db,
+                    &manager,
+                    1,
+                    &NewDefinition {
+                        product_id: prod_plain,
+                        item_id: defined_item,
+                    },
+                )
+                .await?;
+        }
+        let key = format!("delivery:{delivery_id}:revision:1:delivered:line:1");
+        publish(
+            &boundary,
+            db,
+            &events,
+            &admin,
+            "commerce/sales.delivery_delivered",
+            &format!("delivery:{delivery_id}"),
+            &key,
+            &delivery_payload(delivery_id, 508, prod_plain, "1"),
+        )
+        .await?;
+        wait_delivery_posted(db, &key).await?;
+    }
+    let two_key = "return:613:revision:1:received:line:1";
+    publish(
+        &boundary,
+        db,
+        &events,
+        &admin,
+        "commerce/sales.return_received",
+        "return:613",
+        two_key,
+        &return_payload(
+            613,
+            "RET-613",
+            508,
+            "SO-508",
+            Some(prod_plain),
+            "1",
+            json!({"product_code": "FG-PLAIN"}),
+        ),
+    )
+    .await?;
+    let (two_id, _, _) = wait_return_settled(db, two_key).await?;
+    let two = inventory.get_sales_return(db, &manager, 1, two_id).await?;
+    check(
+        "two delivered items are named for the reviewer",
+        two.exception_code.as_deref() == Some("item_unresolved")
+            && two
+                .exception_message
+                .as_deref()
+                .is_some_and(|m| m.contains("FG-DEFINED, FG-PLAIN")),
+    )?;
+    let chosen = inventory
+        .retry_sales_return(
+            db,
+            &manager,
+            1,
+            two_id,
+            &ResolveSalesReturn {
+                item_id: Some(defined_item),
+                ..ResolveSalesReturn::default()
+            },
+        )
+        .await?;
+    check(
+        "reviewer chooses a delivered item",
+        chosen.resolved_item_id == Some(defined_item) && chosen.transaction_id.is_some(),
     )?;
 
     // 7. Page /factory/stock?tab=return_exceptions renders cleanly.

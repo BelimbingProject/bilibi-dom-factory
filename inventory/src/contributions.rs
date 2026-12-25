@@ -36,7 +36,7 @@ const CAPABILITIES: [&str; 7] = [
 /// currency are a company's configuration, never Inventory's.
 pub(crate) const ITEM_STATUSES_KEY: &str = "factory.inventory.item_statuses";
 pub(crate) const DEFAULT_CURRENCY_KEY: &str = "factory.inventory.default_currency_code";
-/// Location code stock leaves when a tracked finished good is delivered.
+/// Location code stock leaves when stocked goods are delivered.
 pub(crate) const DELIVERY_LOCATION_KEY: &str = "factory.inventory.delivery_location_code";
 /// Default location code where received purchase order goods are stocked.
 pub(crate) const RECEIVING_LOCATION_KEY: &str = "factory.inventory.receiving_location_code";
@@ -61,7 +61,7 @@ inventory::submit! { Contribution::new(VOCABULARY, "factory/inventory", provenan
     verbs: &[],
     capabilities: &[C::tenant(ITEM_CREATE), C::tenant(ITEM_LIST), C::tenant(ITEM_UPDATE), C::tenant(ITEM_VIEW), C::tenant(MANAGE_ALL), C::tenant(CONFIGURATION_VIEW), C::tenant(CONFIGURATION_MANAGE)],
     roles: &[RoleDefinition { code: "tenant_owner", name: "Tenant Owner", description: "Contributed system role; reconciled explicitly", grant_all: false, capabilities: &CAPABILITIES }, RoleDefinition::staff(&CAPABILITIES)],
-    system_principals: &[SystemPrincipalDefinition { name: DELIVERY_PRINCIPAL, capabilities: &[CONFIGURATION_MANAGE] }],
+    system_principals: &[SystemPrincipalDefinition { name: DELIVERY_PRINCIPAL, capabilities: &[CONFIGURATION_MANAGE, bilibi_product::VIEW] }],
 }) }
 inventory::submit! { Contribution::new(OPTIONAL_CAPABILITIES, "factory-inventory:supply_chain_purchasing", provenance!(), &OptionalCapabilities {
     principal: DELIVERY_PRINCIPAL,
