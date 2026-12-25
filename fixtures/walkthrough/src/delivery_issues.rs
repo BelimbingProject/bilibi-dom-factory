@@ -1,6 +1,6 @@
 //! Finished-goods delivery deduction. Exits nonzero when a check fails.
 //! Run on a freshly migrated disposable database. Commerce is not mounted:
-//! this binary publishes `commerce/sales.delivery_delivered` version 1, and
+//! this binary publishes `commerce/sales.delivery_delivered` version 2, and
 //! the events worker runs the subscriber and its handoff. It also opens the
 //! finished-goods issue location setting and the stock page.
 use bilibi_authz::{
@@ -38,7 +38,7 @@ bilibi_walkthrough_fixture::inventory::submit! {
             source: file!(),
             line: line!(),
         },
-        &bilibi_events::EventType { version: 1 },
+        &bilibi_events::EventType { version: 2 },
     )
 }
 
@@ -1237,6 +1237,8 @@ async fn main() -> Result<(), Error> {
         )
         .await?;
     let d10_first = "delivery:10:revision:1:delivered:line:1";
+    let mut d10_payload = delivered(10, "DO-10", 1, Some(product), "1", "each");
+    d10_payload["lines"][0]["lots"] = json!([{ "lot_code": "LOT-FG-2", "quantity": "0.5" }]);
     publish(
         &boundary,
         db,
@@ -1244,7 +1246,7 @@ async fn main() -> Result<(), Error> {
         &manager,
         "delivery:10",
         d10_first,
-        &delivered(10, "DO-10", 1, Some(product), "1", "each"),
+        &d10_payload,
     )
     .await?;
     let (shutdown, running) = spawn_jobs(&app, &pool);
@@ -1275,6 +1277,15 @@ async fn main() -> Result<(), Error> {
         "manual retry posts cancelled delivery deduction",
         retried_tx.kind == "consumption"
             && posted_transaction(db, d10_first).await? == Some(retried_tx.id),
+    )?;
+    check(
+        "a partly named lot drawn again posts one stock entry",
+        retried_tx
+            .entries
+            .iter()
+            .filter(|e| e.role == "stock")
+            .count()
+            == 1,
     )?;
     check(
         "pending delivery deductions list is empty after retry",

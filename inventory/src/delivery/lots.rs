@@ -229,37 +229,36 @@ pub(super) async fn resolve_stock_lines(
                       factor
                FROM params
              ),
+             claimed AS (
+               SELECT (x->>'identity_id')::bigint AS identity_id,
+                      sum(round((x->>'quantity')::numeric * (SELECT factor FROM need), 12)) AS native
+               FROM jsonb_array_elements($6::jsonb) AS x
+               GROUP BY 1
+             ),
              avail AS (
                SELECT i.id AS identity_id,
                       st.effective_at,
                       i.source_transaction_id,
-                      sum(e.native_quantity)
-                        - COALESCE((
-                            SELECT sum(round((x->>'quantity')::numeric * (SELECT factor FROM need), 12))
-                            FROM jsonb_array_elements($6::jsonb) AS x
-                            WHERE (x->>'identity_id')::bigint = i.id
-                          ), 0) AS available_native
+                      COALESCE(c.native, 0) AS claimed_native,
+                      sum(e.native_quantity) - COALESCE(c.native, 0) AS available_native
                FROM factory_inventory_identities i
                JOIN factory_inventory_transactions st
                  ON st.company_id = i.company_id AND st.id = i.source_transaction_id
                JOIN factory_inventory_transaction_entries e
                  ON e.company_id = i.company_id AND e.identity_id = i.id AND e.role = 'stock'
+               LEFT JOIN claimed c ON c.identity_id = i.id
                WHERE (SELECT needed_native FROM need) > 0
                  AND i.tenant_id = $1
                  AND i.company_id = $2
                  AND i.material_id = $3
                  AND i.kind = 'lot'
                  AND e.location_id = $4
-               GROUP BY i.id, st.effective_at, i.source_transaction_id
-               HAVING sum(e.native_quantity)
-                        - COALESCE((
-                            SELECT sum(round((x->>'quantity')::numeric * (SELECT factor FROM need), 12))
-                            FROM jsonb_array_elements($6::jsonb) AS x
-                            WHERE (x->>'identity_id')::bigint = i.id
-                          ), 0) > 0
+               GROUP BY i.id, st.effective_at, i.source_transaction_id, c.native
+               HAVING sum(e.native_quantity) - COALESCE(c.native, 0) > 0
              ),
              ranked AS (
                SELECT a.identity_id,
+                      a.claimed_native,
                       a.available_native,
                       COALESCE(
                         sum(a.available_native) OVER (
@@ -276,7 +275,8 @@ pub(super) async fn resolve_stock_lines(
              picks AS (
                SELECT r.ord,
                       r.identity_id,
-                      LEAST(r.available_native, (SELECT needed_native FROM need) - r.prior_native) AS take_native
+                      r.claimed_native
+                        + LEAST(r.available_native, (SELECT needed_native FROM need) - r.prior_native) AS take_native
                FROM ranked r
                WHERE r.prior_native < (SELECT needed_native FROM need)
                UNION ALL
@@ -317,6 +317,9 @@ pub(super) async fn resolve_stock_lines(
     for row in rows {
         let identity_id: Option<i64> = row.get("identity_id");
         let lot_count: i64 = row.get("lot_count");
+        if identity_id.is_some() {
+            lines.retain(|line| line.identity_id != identity_id);
+        }
         if identity_id.is_none() && lot_count == 0 {
             let rem_qty = parse_decimal(row.get::<_, String>("rem_unit_qty").trim())?;
             lines.push(build_line(item_id, location_id, rem_qty, unit_id, None));

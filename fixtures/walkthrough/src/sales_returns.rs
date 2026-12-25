@@ -48,7 +48,7 @@ bilibi_walkthrough_fixture::inventory::submit! {
             source: file!(),
             line: line!(),
         },
-        &bilibi_events::EventType { version: 1 },
+        &bilibi_events::EventType { version: 2 },
     )
 }
 

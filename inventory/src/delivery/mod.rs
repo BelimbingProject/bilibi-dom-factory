@@ -1,7 +1,7 @@
 //! Stock leaving when a tracked finished good is delivered.
 //!
-//! Commerce records `commerce/sales.delivery_delivered` version 1, one event
-//! per line. This module subscribes by that name. It does not name Commerce's
+//! Commerce records `commerce/sales.delivery_delivered` versions 1 and 2, one
+//! event per line. This module subscribes by that name. It does not name Commerce's
 //! crate or read Commerce's tables. Product Definition records which item a
 //! product yields; a delivery of any other product is acknowledged and does
 //! not move stock.
@@ -38,7 +38,7 @@ const YIELD: &str = "factory_inventory_finished_yields";
 const DEFINITION_MANAGE: &str = "factory.product-definition.configuration.manage";
 
 inventory::submit! { Contribution::new(SUBSCRIBERS, SUBSCRIBER, Provenance { module: "factory/inventory", source: file!(), line: line!() }, &Subscriber {
-    events: &[On { event: EVENT, versions: &[1] }],
+    events: &[On { event: EVENT, versions: &[1, 2] }],
     handler: &DeliveryIssues,
 }) }
 inventory::submit! { Contribution::new(WORKERS, WORKER_ID, Provenance { module: "factory/inventory", source: file!(), line: line!() }, &QueueWorker {

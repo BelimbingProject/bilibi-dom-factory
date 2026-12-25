@@ -13,7 +13,7 @@ pub(crate) async fn accept_event(
     tenant: i64,
     event: &Event,
 ) -> Result<Vec<Change>, Error> {
-    if event.name != EVENT || event.version != 1 {
+    if event.name != EVENT || !matches!(event.version, 1 | 2) {
         return Err(invalid("event", "is not a sales return received event"));
     }
     if event.key.is_empty() || event.key.len() > 200 || event.key.chars().any(char::is_control) {

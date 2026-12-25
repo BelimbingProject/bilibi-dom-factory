@@ -258,7 +258,7 @@ behaviour.
 
 ## Delivery issues
 
-Commerce records `commerce/sales.delivery_delivered` (version 1) when a delivery becomes delivered, one event per line. Inventory subscribes as `factory/inventory.delivery_issues`. It does not read Commerce tables and does not name the Commerce crate.
+Commerce records `commerce/sales.delivery_delivered` (versions 1 and 2) when a delivery becomes delivered, one event per line. Inventory subscribes as `factory/inventory.delivery_issues`. It does not read Commerce tables and does not name the Commerce crate.
 
 A line deducts stock only when the product is one this company makes, the item is an active material, the quantity is a positive decimal, the finished-goods issue location is set to a real location, and the line unit code equals the stored code of an active unit that is the native unit of the material or one of the conversions for that material. Product Definition records the product-to-item link when you create a definition. A service, a product with no definition, an item that is not a material, or a retired material is acknowledged and left unchanged. When the event line carries `lots` (`[{lot_code, quantity}]`) or `lot_code`, Inventory deducts the cited lot or unit identity(ies) first; any remaining or unspecified quantity draws oldest available `lot` identities (`kind = 'lot'`) first at the issue location (ordered by lot source transaction effective time, transaction id and identity id) before drawing unidentified stock (`identity_id IS NULL`). Serialized `unit` identities (`kind = 'unit'`) are never drawn unless explicitly named on the event line.
 

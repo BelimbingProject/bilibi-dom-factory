@@ -24,7 +24,7 @@ confirmations verbatim.
   Cross-domain async flows use Base domain events (`apps/base/events/README.md`)
   and optional synchronous reads when mounted use Base ports (`apps/base/ports/README.md`,
   handling `Unavailable`). Factory Inventory subscribes to
-  `commerce/sales.delivery_delivered` version 1 (`inventory/README.md`, Delivery issues),
+  `commerce/sales.delivery_delivered` versions 1 and 2 (`inventory/README.md`, Delivery issues),
   `supply_chain/receiving.goods_received` / `receipt_reversed` / `landed_cost_posted` /
   `landed_cost_reversed` version 1 (`inventory/README.md`, Purchase receiving & Landed costs),
   and `supply_chain/warehouse.shipment_shipped` / `receipt_received` / `order_closed`
