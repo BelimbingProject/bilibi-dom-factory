@@ -43,11 +43,7 @@ pub(super) fn parse_event_lots(
     line_quantity: Decimal,
 ) -> Result<Vec<DeliveryLot>, Error> {
     let line_qty = line_quantity.normalize();
-    let raw_single = match line.get("lot_code") {
-        None | Some(Value::Null) => line.get("batch_code"),
-        Some(value) => Some(value),
-    };
-    let single_lot_code = match raw_single {
+    let single_lot_code = match line.get("lot_code") {
         None | Some(Value::Null) => None,
         Some(Value::String(text)) if text.trim().is_empty() => None,
         Some(Value::String(text)) => Some(validate_lot_code(text)?),
@@ -76,11 +72,8 @@ pub(super) fn parse_event_lots(
                 let obj = item
                     .as_object()
                     .ok_or_else(|| invalid("lots", "each entry must be an object"))?;
-                let raw_code = match obj.get("lot_code") {
-                    None | Some(Value::Null) => obj.get("batch_code"),
-                    Some(value) => Some(value),
-                };
-                let code = raw_code
+                let code = obj
+                    .get("lot_code")
                     .and_then(Value::as_str)
                     .map(str::trim)
                     .filter(|code| !code.is_empty())

@@ -423,6 +423,8 @@ pub(super) async fn resolve_posting_plan(
     row: &SalesReturn,
     resolution: &ResolveSalesReturn,
     delivery_facts: &[DeliveryFact],
+    item_id: i64,
+    unit_id: Option<i64>,
 ) -> std::result::Result<PostingPlan, Blocker> {
     let explicit_override = resolution
         .lot_code
@@ -510,13 +512,51 @@ pub(super) async fn resolve_posting_plan(
             }
         }
     }
-    if distinct_lots.len() == 1 {
-        let (lot_id, lot_code, delivery_tx_id) = distinct_lots.into_iter().next().expect("one lot");
-        return Ok(PostingPlan::Correction {
-            delivery_tx_id,
-            identity_id: Some(lot_id),
-            resolved_lot_code: Some(lot_code),
-        });
+    if let [(lot_id, lot_code, delivery_tx_id)] = distinct_lots.as_slice() {
+        let taken: Vec<String> = delivery_facts
+            .iter()
+            .filter(|f| f.identity_id == Some(*lot_id))
+            .map(|f| f.native_quantity.clone())
+            .collect();
+        let covered: bool = tx
+            .sql()
+            .query_one(
+                "SELECT round($6::text::numeric * COALESCE((
+                          SELECT factor FROM factory_inventory_unit_conversions
+                          WHERE tenant_id=$1 AND company_id=$2 AND material_id=$3 AND unit_id=$7
+                          ORDER BY version DESC LIMIT 1
+                        ), 1), 12)
+                        <= (SELECT sum(abs(q::numeric)) FROM unnest($8::text[]) AS q)
+                         - COALESCE((
+                             SELECT sum(te.native_quantity)
+                             FROM factory_inventory_sales_returns sr
+                             JOIN factory_inventory_transaction_entries te
+                               ON te.tenant_id = sr.tenant_id AND te.company_id = sr.company_id
+                              AND te.transaction_id = sr.transaction_id AND te.role = 'stock'
+                             WHERE sr.tenant_id=$1 AND sr.company_id=$2 AND sr.order_id=$4
+                               AND sr.resolved_item_id=$5 AND te.identity_id=$9
+                           ), 0)",
+                &[
+                    &tenant,
+                    &company_id,
+                    &material_id,
+                    &row.order_id,
+                    &item_id,
+                    &row.quantity.trim(),
+                    &unit_id,
+                    &taken,
+                    lot_id,
+                ],
+            )
+            .await?
+            .get(0);
+        if covered {
+            return Ok(PostingPlan::Correction {
+                delivery_tx_id: *delivery_tx_id,
+                identity_id: Some(*lot_id),
+                resolved_lot_code: Some(lot_code.clone()),
+            });
+        }
     }
 
     let clean_num: String = row

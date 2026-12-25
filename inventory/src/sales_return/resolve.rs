@@ -287,6 +287,8 @@ async fn try_settle(
         row,
         resolution,
         &delivery_facts,
+        item_id,
+        unit_id,
     )
     .await?;
 

@@ -850,6 +850,103 @@ async fn main() -> Result<(), Error> {
     }
     db.release();
 
+    // 5c. Delivery mixing LOT-A and unidentified stock -> LOT-A never takes back more than it gave.
+    inventory
+        .record_receipt(
+            db,
+            &manager,
+            1,
+            &PostingRequest {
+                request_id: "seed-lot-unidentified".into(),
+                evidence: "Seed unidentified".into(),
+                lines: vec![StockLine {
+                    item_id: lot_item,
+                    location_id: Some(main_loc),
+                    quantity: Decimal::from(5),
+                    unit_cost: Some(Decimal::from(25)),
+                    observation: bilibi_factory_inventory::Observation::Declared,
+                    ..StockLine::default()
+                }],
+                ..PostingRequest::default()
+            },
+        )
+        .await?;
+    let mixed_del_key = "delivery:504:revision:1:delivered:line:1";
+    publish(
+        &boundary,
+        db,
+        &events,
+        &admin,
+        "commerce/sales.delivery_delivered",
+        "delivery:504",
+        mixed_del_key,
+        &json!({
+            "company_id": 1,
+            "delivery_id": 504,
+            "delivery_number": "DEL-504",
+            "revision": 1,
+            "status": "delivered",
+            "order_id": 504,
+            "order_number": "SO-504",
+            "order_revision": 1,
+            "part_index": 1,
+            "part_count": 1,
+            "lines": [{
+                "line_number": 1,
+                "order_line_number": 1,
+                "product_id": prod_lot,
+                "product_code": "FG-LOT",
+                "description": "Lot finished good",
+                "unit": "each",
+                "ordered_quantity": "4",
+                "quantity": "4"
+            }]
+        }),
+    )
+    .await?;
+    wait_delivery_posted(db, mixed_del_key).await?;
+    for (return_id, number, quantity, lot) in [
+        (606, "RET-606", "3", "RET-RET-606-1"),
+        (607, "RET-607", "2", "LOT-A"),
+        (608, "RET-608", "1", "RET-RET-608-1"),
+    ] {
+        let key = format!("return:{return_id}:revision:1:received:line:1");
+        publish(
+            &boundary,
+            db,
+            &events,
+            &admin,
+            "commerce/sales.return_received",
+            &format!("return:{return_id}"),
+            &key,
+            &return_payload(
+                return_id,
+                number,
+                504,
+                "SO-504",
+                Some(prod_lot),
+                quantity,
+                json!({}),
+            ),
+        )
+        .await?;
+        let (_, status, _) = wait_return_settled(db, &key).await?;
+        let resolved: Option<String> = db
+            .get()
+            .await?
+            .query_one(
+                "SELECT resolved_lot_code FROM factory_inventory_sales_returns WHERE event_key=$1",
+                &[&key],
+            )
+            .await?
+            .get(0);
+        db.release();
+        check(
+            &format!("mixed delivery return of {quantity} goes to {lot}"),
+            status == "posted" && resolved.as_deref() == Some(lot),
+        )?;
+    }
+
     // 6. Damaged goods flag holds as exception, then resolves into SCRAP.
     let dmg_key = "return:604:revision:1:received:line:1";
     publish(
