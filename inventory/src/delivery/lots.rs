@@ -1,5 +1,4 @@
-//! Lot parsing and oldest-lot-first stock resolution for finished-goods
-//! delivery deductions.
+//! Lot parsing and oldest-lot-first stock resolution for delivery deductions.
 use super::invalid;
 use crate::{Decimal, Error, Observation, StockLine};
 use rust_decimal::prelude::FromStr;
