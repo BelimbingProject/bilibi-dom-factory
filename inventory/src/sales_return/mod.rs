@@ -1,6 +1,6 @@
-//! Stock receipts from Commerce sales returns (`commerce/sales.return_received` v1).
+//! Stock receipts from Commerce sales returns (`commerce/sales.return_received` v1 and v2).
 //!
-//! Commerce records `commerce/sales.return_received` version 1 when a sales
+//! Commerce records `commerce/sales.return_received` (versions 1 and 2) when a sales
 //! return is marked received, one event per line. This module subscribes by
 //! event name without depending on Commerce crates or tables, and stocks
 //! tracked finished goods into the company's configured Sales return location.
@@ -31,7 +31,7 @@ pub(crate) const WORKER_SERVICE: &str = "factory/inventory.sales_return";
 pub(crate) const TABLE: &str = "factory_inventory_sales_returns";
 
 inventory::submit! { Contribution::new(SUBSCRIBERS, SUBSCRIBER, Provenance { module: "factory/inventory", source: file!(), line: line!() }, &Subscriber {
-    events: &[On { event: EVENT, versions: &[1] }],
+    events: &[On { event: EVENT, versions: &[1, 2] }],
     handler: &SalesReturns,
 }) }
 inventory::submit! { Contribution::new(WORKERS, WORKER_ID, Provenance { module: "factory/inventory", source: file!(), line: line!() }, &QueueWorker {
