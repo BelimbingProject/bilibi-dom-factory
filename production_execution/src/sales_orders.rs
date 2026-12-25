@@ -219,6 +219,9 @@ async fn accept_confirmed(
              ON CONFLICT (tenant_id, company_id, sales_order_id) DO UPDATE SET
                sales_order_number = EXCLUDED.sales_order_number,
                sales_order_revision = GREATEST(factory_production_sales_orders.sales_order_revision, EXCLUDED.sales_order_revision),
+               customer_kind = COALESCE(EXCLUDED.customer_kind, factory_production_sales_orders.customer_kind),
+               customer_id = COALESCE(EXCLUDED.customer_id, factory_production_sales_orders.customer_id),
+               customer_code = COALESCE(EXCLUDED.customer_code, factory_production_sales_orders.customer_code),
                currency_code = COALESCE(EXCLUDED.currency_code, factory_production_sales_orders.currency_code),
                eta = COALESCE(EXCLUDED.eta, factory_production_sales_orders.eta),
                part_count = GREATEST(factory_production_sales_orders.part_count, EXCLUDED.part_count),
@@ -314,27 +317,37 @@ async fn accept_status_changed(
     }
     let company_id = req_i64(p.get("company_id"))?;
     let sales_order_id = req_i64(p.get("order_id"))?;
+    let sales_order_number = req_str(p.get("order_number"), 64)?;
     bilibi_company::require_writable_in(sql, tenant, company_id, true)
         .await
         .map_err(|_| DbError::Conflict)?;
 
-    let updated = sql
+    let cancelled = sql
         .query_opt(
-            "UPDATE factory_production_sales_orders
-             SET status = 'cancelled', cancelled_at = COALESCE(cancelled_at, now()), updated_at = now()
-             WHERE tenant_id = $1 AND company_id = $2 AND sales_order_id = $3 AND status <> 'cancelled'
-             RETURNING id",
-            &[&tenant, &company_id, &sales_order_id],
+            "INSERT INTO factory_production_sales_orders
+             (tenant_id, company_id, sales_order_id, sales_order_number, sales_order_revision,
+              status, part_count, cancelled_at)
+             VALUES ($1, $2, $3, $4, 1, 'cancelled', 1, now())
+             ON CONFLICT (tenant_id, company_id, sales_order_id) DO UPDATE SET
+               status = 'cancelled', cancelled_at = now(), updated_at = now()
+             WHERE factory_production_sales_orders.status <> 'cancelled'
+             RETURNING id, (xmax = 0) AS inserted",
+            &[&tenant, &company_id, &sales_order_id, &sales_order_number],
         )
         .await?;
-    let Some(row) = updated else {
+    let Some(row) = cancelled else {
         return Ok(Vec::new());
     };
     let id: i64 = row.try_get(0)?;
+    let inserted: bool = row.try_get(1)?;
     Ok(vec![Change {
         kind: STAGED_ORDER_KIND.into(),
         id,
-        old: json!({ "status": "confirmed" }),
+        old: if inserted {
+            json!({})
+        } else {
+            json!({ "status": "confirmed" })
+        },
         new: json!({ "status": "cancelled" }),
     }])
 }

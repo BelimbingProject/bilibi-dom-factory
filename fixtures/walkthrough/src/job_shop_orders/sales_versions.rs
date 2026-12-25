@@ -562,6 +562,69 @@ pub(crate) async fn run(
             && mo_22_amounts.iter().copied().sum::<Decimal>() == dec("-80.00"),
     )?;
 
+    let late_confirm_id = insert_missed_event(
+        db,
+        "commerce/sales.order_confirmed",
+        2,
+        "order:23",
+        "order:23:revision:1:confirmed:line:1",
+        json!({
+            "company_id": 1,
+            "order_id": 23,
+            "order_number": "23",
+            "revision": 1,
+            "customer_kind": "company",
+            "customer_id": 1,
+            "customer_code": "CUST-23",
+            "currency_code": "MYR",
+            "part_index": 1,
+            "part_count": 1,
+            "lines": [{"line_number": 1, "unit": "pcs", "quantity": "10"}]
+        }),
+    )
+    .await?;
+    publish_event(
+        &boundary,
+        db,
+        &events,
+        &manager.scope,
+        "commerce/sales.order_status_changed",
+        "order:23",
+        "order:23:revision:2:status:line:1",
+        json!({
+            "company_id": 1,
+            "order_id": 23,
+            "order_number": "23",
+            "revision": 2,
+            "order_status": "cancelled"
+        }),
+    )
+    .await?;
+    wait_event_ack(db, "order:23:revision:2:status:line:1").await?;
+    events
+        .replay(
+            db,
+            &admin.scope,
+            SALES_ORDER_SUBSCRIBER,
+            ReplayFrom::Event(late_confirm_id),
+            100,
+        )
+        .await?;
+    wait_event_ack(db, "order:23:revision:1:confirmed:line:1").await?;
+    let all_23 = pe
+        .list_staged_sales_order_lines(db, &manager.scope, 1, Some(23), None, true, Some(10))
+        .await?;
+    let open_23 = pe
+        .list_staged_sales_order_lines(db, &manager.scope, 1, Some(23), None, false, Some(10))
+        .await?;
+    verify(
+        "Cancellation received before its replayed order_confirmed keeps order #23 cancelled",
+        all_23.len() == 1
+            && all_23[0].sales_order_status == "cancelled"
+            && all_23[0].customer_code.as_deref() == Some("CUST-23")
+            && open_23.is_empty(),
+    )?;
+
     // Part C: Unsupported version 3 is refused with unsupported_event_version
     let v3_id = insert_missed_event(
         db,
