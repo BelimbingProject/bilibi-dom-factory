@@ -4,7 +4,7 @@ use super::{
     fetch_on, invalid,
     lookup::{
         lookup_deducted, lookup_delivery_facts, resolve_cost, resolve_location, resolve_material,
-        resolve_posting_plan, resolve_unit, PostingPlan,
+        resolve_posting_plan, resolve_unit, within_deducted, PostingPlan,
     },
     ResolveSalesReturn, SalesReturn, TABLE,
 };
@@ -230,25 +230,8 @@ async fn try_settle(
 
     let deducted =
         lookup_deducted(tx.sql(), tenant, company_id, row.order_id, row.product_id).await?;
-    if deducted.pending {
-        return Err(Blocker::Exception {
-            code: "not_deducted",
-            field: "sales_return",
-            message: format!(
-                "The delivery stock deduction for this product on order {} has not posted, so nothing is restocked. Fix the stock, unit or Finished goods issue location the delivery is waiting for, then retry this return once it has posted.",
-                row.order_number
-            ),
-        });
-    }
     if deducted.items.is_empty() {
-        return Err(Blocker::Exception {
-            code: "not_deducted",
-            field: "sales_return",
-            message: format!(
-                "No stock was deducted for this product on order {}, so nothing is restocked. Dismiss this return. If the goods are back on the shelf, record a count.",
-                row.order_number
-            ),
-        });
+        return Err(not_deducted(row));
     }
 
     if resolution.location_id.is_none() && row.resolved_location_id.is_none() {
@@ -286,8 +269,29 @@ async fn try_settle(
     )
     .await?;
 
-    let delivery_facts =
-        lookup_delivery_facts(tx, tenant, company_id, row.order_id, item_id).await?;
+    let delivery_facts = lookup_delivery_facts(
+        tx,
+        tenant,
+        company_id,
+        row.order_id,
+        row.product_id,
+        item_id,
+    )
+    .await?;
+    if !within_deducted(
+        tx,
+        row,
+        material_id,
+        item_id,
+        unit_id,
+        &delivery_facts,
+        None,
+        tenant,
+    )
+    .await?
+    {
+        return Err(not_deducted(row));
+    }
     let effective_at = row.occurred_at.min(SystemTime::now());
     let unit_cost = resolve_cost(
         tx,
@@ -465,6 +469,17 @@ async fn try_settle(
     fetch_on(tx.sql(), tenant, company_id, id, false)
         .await
         .map_err(Blocker::Fatal)
+}
+
+fn not_deducted(row: &SalesReturn) -> Blocker {
+    Blocker::Exception {
+        code: "not_deducted",
+        field: "sales_return",
+        message: format!(
+            "This return is more than what is left of the stock deducted for this product on order {}, so nothing is restocked. If a delivery of this order has not posted yet, fix it and retry after it posts. If not, dismiss this return, and record a count if the goods are back on the shelf.",
+            row.order_number
+        ),
+    }
 }
 
 fn shipment_ref(row: &SalesReturn) -> String {

@@ -34,7 +34,6 @@ pub(super) enum PostingPlan {
 
 pub(super) struct Deducted {
     pub(super) recorded: bool,
-    pub(super) pending: bool,
     pub(super) items: Vec<i64>,
 }
 
@@ -47,8 +46,7 @@ pub(super) async fn lookup_deducted(
 ) -> std::result::Result<Deducted, tokio_postgres::Error> {
     let rows = sql
         .query(
-            "SELECT item_id, bool_or(transaction_id IS NULL) AS pending, \
-                    bool_or(transaction_id IS NOT NULL) AS posted \
+            "SELECT item_id, bool_or(transaction_id IS NOT NULL) AS posted \
              FROM factory_inventory_delivery_deductions \
              WHERE tenant_id=$1 AND company_id=$2 AND order_id=$3 AND product_id=$4 \
              GROUP BY item_id",
@@ -57,7 +55,6 @@ pub(super) async fn lookup_deducted(
         .await?;
     Ok(Deducted {
         recorded: !rows.is_empty(),
-        pending: rows.iter().any(|row| row.get("pending")),
         items: rows
             .iter()
             .filter(|row| row.get("posted"))
@@ -73,34 +70,16 @@ pub(super) async fn resolve_material(
     resolution: &ResolveSalesReturn,
     deducted: &[i64],
 ) -> std::result::Result<(i64, String, i64, Material), Blocker> {
-    let tenant = scope.tenant();
     let company_id = row.company_id;
     let item_id = match (resolution.item_id, deducted) {
-        (Some(id), _) => {
-            if tx
-                .sql()
-                .query_opt(
-                    "SELECT 1 FROM commerce_inventory_items WHERE tenant_id=$1 AND company_id=$2 AND id=$3",
-                    &[&tenant, &company_id, &id],
-                )
-                .await?
-                .is_none()
-            {
-                return Err(Blocker::Exception {
-                    code: "item_unresolved",
-                    field: "item_id",
-                    message: format!("Item #{id} does not exist in this company."),
-                });
-            }
-            id
-        }
+        (Some(id), _) if deducted.contains(&id) => id,
         (None, [id]) => *id,
-        (None, _) => {
+        _ => {
             return Err(Blocker::Exception {
                 code: "item_unresolved",
                 field: "item_id",
                 message: format!(
-                    "Order {} deducted more than one item for this product. Choose the item that came back.",
+                    "Choose an item that order {} deducted for this product.",
                     row.order_number
                 ),
             });
@@ -318,6 +297,7 @@ pub(super) async fn lookup_delivery_facts(
     tenant: i64,
     company_id: i64,
     order_id: i64,
+    product_id: i64,
     item_id: i64,
 ) -> std::result::Result<Vec<DeliveryFact>, tokio_postgres::Error> {
     let rows = tx
@@ -336,10 +316,10 @@ pub(super) async fn lookup_delivery_facts(
              LEFT JOIN factory_inventory_identities iden \
                ON iden.company_id = te.company_id AND iden.id = te.identity_id \
              WHERE dd.tenant_id = $1 AND dd.company_id = $2 \
-               AND dd.order_id = $3 AND dd.item_id = $4 \
+               AND dd.order_id = $3 AND dd.item_id = $4 AND dd.product_id = $5 \
                AND dd.transaction_id IS NOT NULL \
              ORDER BY dd.id ASC, te.id ASC",
-            &[&tenant, &company_id, &order_id, &item_id],
+            &[&tenant, &company_id, &order_id, &item_id, &product_id],
         )
         .await?;
     Ok(rows
@@ -541,43 +521,17 @@ pub(super) async fn resolve_posting_plan(
         }
     }
     if let [(lot_id, lot_code, delivery_tx_id)] = distinct_lots.as_slice() {
-        let taken: Vec<String> = delivery_facts
-            .iter()
-            .filter(|f| f.identity_id == Some(*lot_id))
-            .map(|f| f.native_quantity.clone())
-            .collect();
-        let covered: bool = tx
-            .sql()
-            .query_one(
-                "SELECT round($6::text::numeric * COALESCE((
-                          SELECT factor FROM factory_inventory_unit_conversions
-                          WHERE tenant_id=$1 AND company_id=$2 AND material_id=$3 AND unit_id=$7
-                          ORDER BY version DESC LIMIT 1
-                        ), 1), 12)
-                        <= (SELECT sum(abs(q::numeric)) FROM unnest($8::text[]) AS q)
-                         - COALESCE((
-                             SELECT sum(te.native_quantity)
-                             FROM factory_inventory_sales_returns sr
-                             JOIN factory_inventory_transaction_entries te
-                               ON te.tenant_id = sr.tenant_id AND te.company_id = sr.company_id
-                              AND te.transaction_id = sr.transaction_id AND te.role = 'stock'
-                             WHERE sr.tenant_id=$1 AND sr.company_id=$2 AND sr.order_id=$4
-                               AND sr.resolved_item_id=$5 AND te.identity_id=$9
-                           ), 0)",
-                &[
-                    &tenant,
-                    &company_id,
-                    &material_id,
-                    &row.order_id,
-                    &item_id,
-                    &row.quantity.trim(),
-                    &unit_id,
-                    &taken,
-                    lot_id,
-                ],
-            )
-            .await?
-            .get(0);
+        let covered = within_deducted(
+            tx,
+            row,
+            material_id,
+            item_id,
+            unit_id,
+            delivery_facts,
+            Some(*lot_id),
+            tenant,
+        )
+        .await?;
         if covered {
             return Ok(PostingPlan::Correction {
                 delivery_tx_id: *delivery_tx_id,
@@ -618,6 +572,58 @@ pub(super) async fn resolve_posting_plan(
         }),
         resolved_lot_code: Some(code),
     })
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(super) async fn within_deducted(
+    tx: &MutationTransaction<'_>,
+    row: &SalesReturn,
+    material_id: i64,
+    item_id: i64,
+    unit_id: Option<i64>,
+    delivery_facts: &[DeliveryFact],
+    identity_id: Option<i64>,
+    tenant: i64,
+) -> std::result::Result<bool, tokio_postgres::Error> {
+    let taken: Vec<String> = delivery_facts
+        .iter()
+        .filter(|f| identity_id.is_none() || f.identity_id == identity_id)
+        .map(|f| f.native_quantity.clone())
+        .collect();
+    Ok(tx
+        .sql()
+        .query_one(
+            "SELECT round($6::text::numeric * COALESCE((
+                      SELECT factor FROM factory_inventory_unit_conversions
+                      WHERE company_id=$2 AND material_id=$3 AND unit_id=$7 AND tenant_id=$1
+                      ORDER BY version DESC LIMIT 1
+                    ), 1), 12)
+                    <= COALESCE((SELECT sum(abs(q::numeric)) FROM unnest($8::text[]) AS q), 0)
+                     - COALESCE((
+                         SELECT sum(te.native_quantity)
+                         FROM factory_inventory_sales_returns sr
+                         JOIN factory_inventory_transaction_entries te
+                           ON te.tenant_id = sr.tenant_id AND te.company_id = sr.company_id
+                          AND te.transaction_id = sr.transaction_id AND te.role = 'stock'
+                         WHERE sr.tenant_id=$1 AND sr.company_id=$2 AND sr.order_id=$4
+                           AND sr.resolved_item_id=$5 AND sr.product_id=$10
+                           AND ($9::bigint IS NULL OR te.identity_id=$9)
+                       ), 0)",
+            &[
+                &tenant,
+                &row.company_id,
+                &material_id,
+                &row.order_id,
+                &item_id,
+                &row.quantity.trim(),
+                &unit_id,
+                &taken,
+                &identity_id,
+                &row.product_id,
+            ],
+        )
+        .await?
+        .get(0))
 }
 
 async fn find_lot_id(

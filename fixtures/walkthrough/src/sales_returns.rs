@@ -195,6 +195,27 @@ async fn wait_delivery_posted(db: &mut bilibi_database::Db, key: &str) -> Result
     Err(format!("delivery {key} not posted").into())
 }
 
+async fn wait_delivery_refused(db: &mut bilibi_database::Db, key: &str) -> Result<(), Error> {
+    for _ in 0..80 {
+        let refused = {
+            let client = db.get().await?;
+            client
+                .query_opt(
+                    "SELECT 1 FROM factory_inventory_delivery_deductions WHERE event_key=$1 AND last_error='insufficient_stock'",
+                    &[&key],
+                )
+                .await?
+                .is_some()
+        };
+        db.release();
+        if refused {
+            return Ok(());
+        }
+        tokio::time::sleep(Duration::from_millis(200)).await;
+    }
+    Err(format!("delivery {key} was not refused for stock").into())
+}
+
 async fn wait_return_settled(
     db: &mut bilibi_database::Db,
     key: &str,
@@ -750,7 +771,7 @@ async fn main() -> Result<(), Error> {
             && held
                 .exception_message
                 .as_deref()
-                .is_some_and(|m| m.contains("Dismiss this return")),
+                .is_some_and(|m| m.contains("dismiss this return")),
     )?;
     let forced = inventory
         .retry_sales_return(
@@ -928,9 +949,9 @@ async fn main() -> Result<(), Error> {
     .await?;
     wait_delivery_posted(db, mixed_del_key).await?;
     for (return_id, number, quantity, lot) in [
-        (606, "RET-606", "3", "RET-RET-606-1"),
-        (607, "RET-607", "2", "LOT-A"),
-        (608, "RET-608", "1", "RET-RET-608-1"),
+        (606, "RET-606", "1", "LOT-A"),
+        (607, "RET-607", "2", "RET-RET-607-1"),
+        (608, "RET-608", "1", "LOT-A"),
     ] {
         let key = format!("return:{return_id}:revision:1:received:line:1");
         publish(
@@ -1011,6 +1032,106 @@ async fn main() -> Result<(), Error> {
         "SCRAP stock is 1",
         inventory
             .same_quantity(db, &manager, 1, &scrap_pos.quantity, "1")
+            .await?,
+    )?;
+
+    // 6b. Order 506 has 1 posted and 100 still unposted: only 1 may come back.
+    for (delivery_id, quantity) in [(506, "1"), (507, "100")] {
+        let key = format!("delivery:{delivery_id}:revision:1:delivered:line:1");
+        publish(
+            &boundary,
+            db,
+            &events,
+            &admin,
+            "commerce/sales.delivery_delivered",
+            &format!("delivery:{delivery_id}"),
+            &key,
+            &json!({
+                "company_id": 1,
+                "delivery_id": delivery_id,
+                "delivery_number": format!("DEL-{delivery_id}"),
+                "revision": 1,
+                "status": "delivered",
+                "order_id": 506,
+                "order_number": "SO-506",
+                "order_revision": 1,
+                "part_index": 1,
+                "part_count": 1,
+                "lines": [{
+                    "line_number": 1,
+                    "order_line_number": 1,
+                    "product_id": prod_plain,
+                    "product_code": "FG-PLAIN",
+                    "description": "Plain finished good",
+                    "unit": "each",
+                    "ordered_quantity": "101",
+                    "quantity": quantity
+                }]
+            }),
+        )
+        .await?;
+        if quantity == "1" {
+            wait_delivery_posted(db, &key).await?;
+        } else {
+            wait_delivery_refused(db, &key).await?;
+        }
+    }
+    let mut partial = Vec::new();
+    for (return_id, quantity, expected) in [
+        (610, "2", "exception"),
+        (611, "1", "posted"),
+        (612, "1", "exception"),
+    ] {
+        let key = format!("return:{return_id}:revision:1:received:line:1");
+        publish(
+            &boundary,
+            db,
+            &events,
+            &admin,
+            "commerce/sales.return_received",
+            &format!("return:{return_id}"),
+            &key,
+            &return_payload(
+                return_id,
+                &format!("RET-{return_id}"),
+                506,
+                "SO-506",
+                Some(prod_plain),
+                quantity,
+                json!({"product_code": "FG-PLAIN"}),
+            ),
+        )
+        .await?;
+        let (id, status, _) = wait_return_settled(db, &key).await?;
+        check(
+            &format!("partly deducted order: return of {quantity} is {expected}"),
+            status == expected,
+        )?;
+        partial.push(id);
+    }
+    let other_item = inventory
+        .retry_sales_return(
+            db,
+            &manager,
+            1,
+            partial[2],
+            &ResolveSalesReturn {
+                item_id: Some(lot_item),
+                ..ResolveSalesReturn::default()
+            },
+        )
+        .await;
+    check(
+        "reviewer cannot choose an item not deducted",
+        other_item.is_err(),
+    )?;
+    let ret_pos = inventory
+        .get_stock_position(db, &manager, 1, plain_item, return_loc)
+        .await?;
+    check(
+        "RETURNS gained only the deducted unit",
+        inventory
+            .same_quantity(db, &manager, 1, &ret_pos.quantity, "3")
             .await?,
     )?;
 
