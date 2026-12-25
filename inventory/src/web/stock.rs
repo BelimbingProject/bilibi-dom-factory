@@ -660,63 +660,22 @@ pub(super) fn page_sizes() -> &'static [u64] {
     &PAGE_SIZES
 }
 
+/// The companies the person may list stock in, by name. A customer or supplier
+/// is never one of them, so the directory's size costs nothing here.
+/// `work_companies` also names a company reached only by a role bound to it,
+/// which this capability does not count (`access::require_listed_companies`).
 pub(super) async fn allowed_companies(
     db: &Db,
     scope: &bilibi_tenancy::Scope,
 ) -> Result<Vec<(i64, String)>> {
+    const VIEW: &[&str] = &[crate::contributions::CONFIGURATION_VIEW];
     let client = db.get().await?;
-    let rows = client
-        .query(
-            "SELECT id, name FROM companies WHERE tenant_id=$1 AND deleted_at IS NULL AND id > 0 ORDER BY name, id",
-            &[&scope.tenant()],
-        )
-        .await?;
-    let mut companies = Vec::new();
-    for row in rows {
-        let id: i64 = row.get(0);
-        if id < 1 {
-            continue;
-        }
-        if holds_view(&**client, scope, id).await? {
-            companies.push((id, row.get(1)));
-        }
-    }
-    Ok(companies)
-}
-
-async fn holds_view(
-    client: &(impl tokio_postgres::GenericClient + Sync),
-    scope: &bilibi_tenancy::Scope,
-    company: i64,
-) -> Result<bool> {
-    if company < 1 {
-        return Ok(false);
-    }
-    let effective = if let Some(principal) = scope.principal() {
-        bilibi_authz::effective_system(client, scope.tenant(), principal).await?
-    } else {
-        let mut effective = bilibi_authz::effective_capabilities_in_company(
-            client,
-            scope,
-            scope.user(),
-            Some(company),
-        )
-        .await?;
-        if let Some(impersonator) = scope.impersonator() {
-            let operator = bilibi_authz::effective_capabilities_in_company(
-                client,
-                scope,
-                impersonator.user(),
-                Some(company),
-            )
-            .await?;
-            effective
-                .allowed
-                .retain(|key| operator.reach_of(key) == Some(bilibi_authz::Reach::All));
-        }
-        effective
-    };
-    Ok(effective
-        .allowed
-        .contains(crate::contributions::CONFIGURATION_VIEW))
+    let companies = bilibi_company::work_companies(&**client, scope, VIEW).await?;
+    let ids: Vec<i64> = companies.iter().map(|company| company.id.get()).collect();
+    let held = bilibi_authz::companies_holding_any(&**client, scope, &ids, VIEW).await?;
+    Ok(companies
+        .into_iter()
+        .map(|company| (company.id.get(), company.name))
+        .filter(|(id, _)| held.contains(id))
+        .collect())
 }

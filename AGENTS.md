@@ -127,6 +127,10 @@ confirmations verbatim.
   because `live.js` reserves that name and nests its values under `edit`; a
   retirement waits on `ConfirmDialog`, never `data-confirm`, which the
   Platform does not run.
+- Ask which companies a person may see in one question
+  (`bilibi_authz::companies_holding_any` over the whole list, as
+  `inventory/src/access.rs` does), never one permission check per company: a
+  tenant's companies include every customer and supplier.
 - Lists are `FlexTable` with `ListColumns`, and a page composes Platform
   components only (`bilibi_ui`); a Domain owns no CSS or JavaScript, so a class
   the Platform stylesheet lacks is a Platform change.
