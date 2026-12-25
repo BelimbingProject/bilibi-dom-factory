@@ -1,30 +1,26 @@
-//! `/factory/orders`: Production Orders list state, filtering, and Create Order
-//! contract submission (`factory.production_execution.order.create`).
-use super::{
-    order_shared::{self as os, push_error},
-    shared as s, Pages,
+//! `/factory/orders`: Production Orders list state, Confirmed sales orders tab,
+//! and filtering. Create-order modal state lives in `orders_create`.
+use super::{order_shared as os, orders_create::CreateDraft, shared as s, Pages};
+use crate::{
+    contributions as caps, Order, OrderKind, OrderListFilter, OrderStatus, StagedSalesOrderLine,
 };
-use crate::{contributions as caps, Order, OrderKind, OrderListFilter, OrderStatus};
 use bilibi_database::{Db, Error, Result};
 use bilibi_factory_inventory::Unit;
 use bilibi_factory_product_definition::{Definition, FormulaRevision, RoutingRevision};
 use bilibi_tenancy::Scope;
-use bilibi_ui::{
-    BuiltinColumn, ErrorSummary, Filter, ListColumns, ListSpec, ListState, StatusKind,
-};
-use serde_json::{json, Value};
+use bilibi_ui::{BuiltinColumn, Filter, ListColumns, ListSpec, ListState, StatusKind};
+use serde_json::Value;
 use std::{
-    collections::HashMap,
+    collections::{BTreeSet, HashMap},
     sync::{Arc, LazyLock},
 };
 
 pub(super) const PAGE_SIZES: [u64; 3] = [25, 50, 100];
-const CHOICE_PAGE: i64 = 50;
-const CORE_SCAN_CAP: i64 = 2_000;
 static SPEC: LazyLock<Arc<ListSpec>> = LazyLock::new(|| {
     ListSpec {
         page_sizes: PAGE_SIZES.to_vec(),
         filters: [
+            ("tab".into(), Filter::one_of(&["", "sales_orders"], "")),
             (
                 "status".into(),
                 Filter::one_of(&["", "created", "released", "started", "ended"], ""),
@@ -40,53 +36,16 @@ static SPEC: LazyLock<Arc<ListSpec>> = LazyLock::new(|| {
     .expect("production orders list spec")
 });
 
-#[derive(Clone, Debug, Default)]
-pub(super) struct CreateDraft {
-    pub(super) open: bool,
-    pub(super) code: String,
-    pub(super) kind: String,
-    pub(super) product_id: String,
-    pub(super) product_query: String,
-    pub(super) formula_version: String,
-    pub(super) routing_version: String,
-    pub(super) demand_ref: String,
-    pub(super) target_quantity: String,
-    pub(super) target_unit_id: String,
-    pub(super) unit_query: String,
-    pub(super) due_on: String,
-    pub(super) errors: HashMap<String, Vec<String>>,
-    pub(super) summary: ErrorSummary,
-}
-
-impl CreateDraft {
-    fn reset(&mut self) {
-        self.code.clear();
-        self.kind = "order".into();
-        self.product_id.clear();
-        self.product_query.clear();
-        self.formula_version.clear();
-        self.routing_version.clear();
-        self.demand_ref.clear();
-        self.target_quantity.clear();
-        self.target_unit_id.clear();
-        self.unit_query.clear();
-        self.due_on.clear();
-        self.clear_errors();
-    }
-
-    fn clear_errors(&mut self) {
-        self.errors.clear();
-        self.summary = ErrorSummary::new("create-order-errors");
-    }
-}
-
 pub(super) struct OrdersList {
     pub(super) pages: Pages,
     pub(super) framed: bool,
     pub(super) list: ListState,
     pub(super) columns: ListColumns,
+    pub(super) sales_columns: ListColumns,
     pub(super) orders: Vec<Order>,
     pub(super) total: u64,
+    pub(super) staged_lines: Vec<StagedSalesOrderLine>,
+    pub(super) sales_linked_orders: Vec<Order>,
     pub(super) product_names: HashMap<i64, (String, String)>,
     pub(super) definitions: Vec<Definition>,
     pub(super) definition_names: HashMap<i64, (String, String)>,
@@ -113,9 +72,22 @@ impl OrdersList {
                 BuiltinColumn::new("code", "Order"),
                 BuiltinColumn::new("kind", "Kind"),
                 BuiltinColumn::new("status", "Status"),
-                BuiltinColumn::new("product", "Product"),
+                BuiltinColumn::new("product", "Item or description"),
                 BuiltinColumn::new("revisions", "Revisions"),
                 BuiltinColumn::new("demand_ref", "Demand ref"),
+            ],
+        )
+        .map_err(|_| Error::Internal)?;
+        let sales_columns = ListColumns::mount(
+            "confirmed-sales-lines-table",
+            vec![
+                BuiltinColumn::new("sales_order", "Sales order"),
+                BuiltinColumn::new("line", "Line"),
+                BuiltinColumn::new("customer", "Customer"),
+                BuiltinColumn::new("description", "Item or description"),
+                BuiltinColumn::new("quantity", "Ordered"),
+                BuiltinColumn::new("eta", "Due"),
+                BuiltinColumn::new("production_orders", "Production orders"),
             ],
         )
         .map_err(|_| Error::Internal)?;
@@ -124,8 +96,11 @@ impl OrdersList {
             framed,
             list: ListState::parse(query, SPEC.clone()).map_err(|_| Error::Invalid)?,
             columns,
+            sales_columns,
             orders: Vec::new(),
             total: 0,
+            staged_lines: Vec::new(),
+            sales_linked_orders: Vec::new(),
             product_names: HashMap::new(),
             definitions: Vec::new(),
             definition_names: HashMap::new(),
@@ -135,6 +110,7 @@ impl OrdersList {
             selected_unit: None,
             can_manage: false,
             draft: CreateDraft {
+                mode: "custom".into(),
                 kind: "order".into(),
                 ..CreateDraft::default()
             },
@@ -142,6 +118,13 @@ impl OrdersList {
             redirect: None,
             redirect_flash: None,
         })
+    }
+
+    pub(super) fn active_tab(&self) -> &str {
+        match self.list.filters.get("tab").map(String::as_str) {
+            Some("sales_orders") => "sales_orders",
+            _ => "orders",
+        }
     }
 
     pub(super) fn query(&self) -> HashMap<String, String> {
@@ -158,21 +141,12 @@ impl OrdersList {
         self.load(db, scope).await
     }
 
-    fn clear_create_state(&mut self) {
-        self.draft.open = false;
-        self.draft.clear_errors();
-        self.definitions.clear();
-        self.definition_names.clear();
-        self.formulas.clear();
-        self.routings.clear();
-        self.units.clear();
-        self.selected_unit = None;
-    }
-
     pub(super) async fn load(&mut self, db: &Db, scope: &Scope) -> Result<()> {
         self.error = None;
         self.orders.clear();
         self.total = 0;
+        self.staged_lines.clear();
+        self.sales_linked_orders.clear();
         self.product_names.clear();
         self.can_manage = s::can(db, scope, caps::MANAGE).await?;
         if !self.can_manage {
@@ -189,7 +163,13 @@ impl OrdersList {
             .get("company")
             .and_then(|value| value.parse::<i64>().ok())
             .filter(|id| companies.contains(id));
-        let listed: Vec<i64> = posted.map(|id| vec![id]).unwrap_or(companies);
+        let listed: Vec<i64> = posted
+            .map(|id| vec![id])
+            .unwrap_or_else(|| companies.clone());
+        let search = {
+            let text = self.list.search.trim();
+            (!text.is_empty()).then(|| text.to_owned())
+        };
         let status = OrderStatus::parse(
             self.list
                 .filters
@@ -204,16 +184,12 @@ impl OrdersList {
                 .map(String::as_str)
                 .unwrap_or(""),
         );
-        let search = {
-            let text = self.list.search.trim();
-            (!text.is_empty()).then(|| text.to_owned())
-        };
         let limit = self.list.page_size as i64;
         let offset = ((self.list.page.saturating_sub(1)) * self.list.page_size) as i64;
         let filter = OrderListFilter {
             status,
             kind,
-            search,
+            search: search.clone(),
             limit: Some(limit),
             offset,
         };
@@ -227,7 +203,7 @@ impl OrdersList {
                 self.orders = page.orders;
                 self.total = page.total.max(0) as u64;
                 self.columns.load(&self.orders, |o| o.id.to_string());
-                let ids: Vec<i64> = self.orders.iter().map(|o| o.product_id).collect();
+                let ids: Vec<i64> = self.orders.iter().filter_map(|o| o.product_id).collect();
                 self.product_names =
                     os::load_product_names_for(db, &self.pages.products, scope, &ids).await?;
             }
@@ -240,262 +216,45 @@ impl OrdersList {
                 return Ok(());
             }
         }
-        Ok(())
-    }
 
-    async fn load_create_choices(
-        &mut self,
-        db: &Db,
-        scope: &Scope,
-        company: i64,
-        refresh_products: bool,
-        refresh_units: bool,
-    ) -> Result<()> {
-        if refresh_products {
-            self.definitions.clear();
-            self.definition_names.clear();
-        }
-        if refresh_units {
-            self.units.clear();
-        }
-        let selected = self
-            .draft
-            .product_id
-            .trim()
-            .parse::<i64>()
-            .ok()
-            .filter(|id| *id > 0);
-        let query = self.draft.product_query.trim().to_owned();
-        if refresh_products && query.is_empty() {
-            if let Ok(defs) = os::refusal(
+        if let Some(company) = s::one_company(scope, &companies) {
+            let line_search = (self.active_tab() == "sales_orders")
+                .then_some(search.as_deref())
+                .flatten();
+            if let Ok(lines) = os::refusal(
                 self.pages
-                    .product_definition
-                    .list_definitions_after(db, scope, company, None, Some(CHOICE_PAGE))
-                    .await
-                    .map_err(crate::Error::from),
+                    .execution
+                    .list_staged_sales_order_lines(
+                        db,
+                        scope,
+                        company,
+                        None,
+                        line_search,
+                        false,
+                        Some(200),
+                    )
+                    .await,
             )? {
-                self.definitions = defs;
-            }
-        } else if refresh_products {
-            const CORE_PAGE: i64 = 500;
-            let mut offset = 0i64;
-            while (self.definitions.len() as i64) < CHOICE_PAGE && offset < CORE_SCAN_CAP {
-                let listed = bilibi_product::ProductQuery {
-                    search: &query,
-                    status: "",
-                    category: "",
-                    sort: "",
-                    desc: false,
-                    limit: CORE_PAGE,
-                    offset,
-                };
-                let found = {
-                    let client = db.get().await?;
-                    self.pages.products.list(&**client, scope, &listed).await
-                };
-                match found {
-                    Ok((products, total)) => {
-                        let count = products.len() as i64;
-                        if count == 0 {
-                            break;
-                        }
-                        let ids: Vec<i64> = products.iter().map(|product| product.id).collect();
-                        let names: HashMap<i64, (String, String)> = products
-                            .into_iter()
-                            .map(|product| (product.id, (product.code, product.name)))
-                            .collect();
-                        match os::refusal(
-                            self.pages
-                                .product_definition
-                                .list_definitions_by_ids(db, scope, company, &ids)
-                                .await
-                                .map_err(crate::Error::from),
-                        )? {
-                            Ok(defs) => {
-                                for def in defs {
-                                    if !self
-                                        .definitions
-                                        .iter()
-                                        .any(|held| held.product_id == def.product_id)
-                                    {
-                                        if let Some(pair) = names.get(&def.product_id) {
-                                            self.definition_names
-                                                .insert(def.product_id, pair.clone());
-                                        }
-                                        self.definitions.push(def);
-                                        if (self.definitions.len() as i64) >= CHOICE_PAGE {
-                                            break;
-                                        }
-                                    }
-                                }
-                            }
-                            Err(message) => {
-                                self.error = Some(message);
-                                break;
-                            }
-                        }
-                        offset += count;
-                        if count < CORE_PAGE || offset >= total {
-                            break;
-                        }
-                    }
-                    Err(Error::Forbidden) => {
-                        if let Ok(defs) = os::refusal(
-                            self.pages
-                                .product_definition
-                                .list_definitions_after(db, scope, company, None, Some(CHOICE_PAGE))
-                                .await
-                                .map_err(crate::Error::from),
-                        )? {
-                            self.definitions = defs;
-                        }
-                        break;
-                    }
-                    Err(error) => return Err(error),
-                }
-            }
-        }
-        if refresh_products {
-            let mut missing = Vec::new();
-            if let Some(product_id) = selected {
-                if !self
-                    .definitions
+                let so_ids: Vec<i64> = lines
                     .iter()
-                    .any(|definition| definition.product_id == product_id)
-                    && !self.definition_names.contains_key(&product_id)
-                {
-                    match self
-                        .pages
-                        .product_definition
-                        .get_definition(db, scope, company, product_id)
-                        .await
-                    {
-                        Ok(_) => missing.push(product_id),
-                        Err(bilibi_factory_product_definition::Error::DefinitionNotFound) => {}
-                        Err(error) => {
-                            if let Err(message) = os::refusal::<()>(Err(crate::Error::from(error)))?
-                            {
-                                self.error = Some(message);
-                            }
-                        }
+                    .map(|l| l.sales_order_id)
+                    .collect::<BTreeSet<_>>()
+                    .into_iter()
+                    .collect();
+                for so_id in so_ids {
+                    if let Ok(ords) = os::refusal(
+                        self.pages
+                            .execution
+                            .list_orders_for_sales_order(db, scope, company, so_id)
+                            .await,
+                    )? {
+                        self.sales_linked_orders.extend(ords);
                     }
                 }
-            }
-            for definition in &self.definitions {
-                let id = definition.product_id;
-                if self.definition_names.contains_key(&id) {
-                    continue;
-                }
-                if let Some(pair) = self.product_names.get(&id) {
-                    self.definition_names.insert(id, pair.clone());
-                } else {
-                    missing.push(id);
-                }
-            }
-            let extra =
-                os::load_product_names_for(db, &self.pages.products, scope, &missing).await?;
-            self.definition_names.extend(extra);
-        }
-        if refresh_units {
-            self.selected_unit = None;
-            let selected_unit = self
-                .draft
-                .target_unit_id
-                .trim()
-                .parse::<i64>()
-                .ok()
-                .filter(|id| *id > 0);
-            let unit_query = self.draft.unit_query.clone();
-            if let Ok(units) = os::refusal(
-                self.pages
-                    .inventory
-                    .search_unit_choices(db, scope, company, &unit_query, &[], CHOICE_PAGE)
-                    .await
-                    .map_err(crate::Error::from),
-            )? {
-                self.units = units;
-            }
-            if let Some(id) =
-                selected_unit.filter(|id| !self.units.iter().any(|unit| unit.id == *id))
-            {
-                match self.pages.inventory.get_unit(db, scope, company, id).await {
-                    Ok(unit) => self.selected_unit = Some(unit),
-                    Err(bilibi_factory_inventory::Error::UnitNotFound) => {}
-                    Err(error) => {
-                        if let Err(message) = os::refusal::<()>(Err(crate::Error::from(error)))? {
-                            self.error = Some(message);
-                        }
-                    }
-                }
-            }
-        }
-        if refresh_products {
-            self.load_revisions_for_selected_product(db, scope, company)
-                .await?;
-        }
-        Ok(())
-    }
-
-    async fn load_revisions_for_selected_product(
-        &mut self,
-        db: &Db,
-        scope: &Scope,
-        company: i64,
-    ) -> Result<()> {
-        self.formulas.clear();
-        self.routings.clear();
-        let Some(product_id) = self
-            .draft
-            .product_id
-            .trim()
-            .parse::<i64>()
-            .ok()
-            .filter(|id| *id > 0)
-        else {
-            self.draft.formula_version.clear();
-            self.draft.routing_version.clear();
-            return Ok(());
-        };
-        if let Ok(formulas) = os::refusal(
-            self.pages
-                .product_definition
-                .list_latest_formula_revisions(db, scope, company, product_id, Some(500))
-                .await
-                .map_err(crate::Error::from),
-        )? {
-            self.formulas = formulas;
-            if self.draft.formula_version.is_empty()
-                || !self
-                    .formulas
-                    .iter()
-                    .any(|f| f.version.to_string() == self.draft.formula_version)
-            {
-                self.draft.formula_version = self
-                    .formulas
-                    .last()
-                    .map(|f| f.version.to_string())
-                    .unwrap_or_default();
-            }
-        }
-        if let Ok(routings) = os::refusal(
-            self.pages
-                .product_definition
-                .list_latest_routing_revisions(db, scope, company, product_id, Some(500))
-                .await
-                .map_err(crate::Error::from),
-        )? {
-            self.routings = routings;
-            if self.draft.routing_version.is_empty()
-                || !self
-                    .routings
-                    .iter()
-                    .any(|r| r.version.to_string() == self.draft.routing_version)
-            {
-                self.draft.routing_version = self
-                    .routings
-                    .last()
-                    .map(|r| r.version.to_string())
-                    .unwrap_or_default();
+                self.sales_columns.load(&lines, |l| {
+                    format!("{}:{}", l.sales_order_id, l.line_number)
+                });
+                self.staged_lines = lines;
             }
         }
         Ok(())
@@ -523,8 +282,31 @@ impl OrdersList {
                 );
                 return Ok(());
             }
+            "sales_grid" => {
+                let _ = self.sales_columns.handle(
+                    &bilibi_ui::params::string_values_checked(
+                        payload,
+                        bilibi_ui::params::FIELD_LIMIT,
+                    )
+                    .map_err(Error::refused)?,
+                );
+                return Ok(());
+            }
+            "switch_tab" => {
+                let tab = match s::text(payload, "value") {
+                    "sales_orders" => "sales_orders",
+                    _ => "",
+                };
+                let mut filters = HashMap::new();
+                filters.insert("tab".into(), tab.into());
+                self.list.apply_filters(&filters);
+                return self.load(db, scope).await;
+            }
             "filters" => {
-                let values = s::form(payload, "filters")?;
+                let mut values = s::form(payload, "filters")?;
+                if !values.contains_key("tab") && self.active_tab() == "sales_orders" {
+                    values.insert("tab".into(), "sales_orders".into());
+                }
                 self.list.apply_filters(&values);
                 return self.load(db, scope).await;
             }
@@ -540,7 +322,7 @@ impl OrdersList {
                 self.clear_create_state();
                 return Ok(());
             }
-            "open_create" | "change_create" | "create_order" => {}
+            "open_create" | "change_create" | "create_order" | "open_sales_line_order" => {}
             _ => return Err(Error::Invalid),
         }
         if !s::can(db, scope, caps::MANAGE).await? {
@@ -551,23 +333,37 @@ impl OrdersList {
         }
         let companies = s::companies(db, scope, caps::MANAGE).await?;
         let Some(company) = s::one_company(scope, &companies) else {
-            // TODO(copy): several reachable companies and no single company to file the order under.
             self.error = Some("Choose a company first.".into());
             return Ok(());
         };
         match kind {
+            "open_sales_line_order" => {
+                let key = s::text(payload, "sales_line").to_owned();
+                self.open_from_sales_line_key(db, scope, credential, company, &key)
+                    .await?;
+            }
             "open_create" => {
-                self.draft.reset();
+                self.draft.reset("custom");
                 self.draft.open = true;
                 self.load_create_choices(db, scope, company, true, true)
                     .await?;
+                if !self.definitions.is_empty() && self.active_tab() != "sales_orders" {
+                    self.draft.mode = "defined".into();
+                }
             }
             "change_create" => {
                 let posted = s::form(payload, "order")?;
                 let prev_product = self.draft.product_id.clone();
                 let prev_query = self.draft.product_query.clone();
                 let prev_unit = self.draft.unit_query.clone();
+                let prev_sales_line = self.draft.sales_line.clone();
                 self.apply_create_form(&posted);
+                if self.draft.sales_line != prev_sales_line {
+                    if self.draft.sales_line.is_empty() {
+                        self.draft.target_unit_code.clear();
+                    }
+                    self.prefill_from_selected_sales_line();
+                }
                 if self.draft.product_id != prev_product {
                     self.draft.formula_version.clear();
                     self.draft.routing_version.clear();
@@ -590,197 +386,6 @@ impl OrdersList {
                 }
             }
             _ => {}
-        }
-        Ok(())
-    }
-
-    fn apply_create_form(&mut self, posted: &HashMap<String, String>) {
-        if let Some(v) = posted.get("code") {
-            self.draft.code = v.clone();
-        }
-        if let Some(v) = posted.get("kind") {
-            self.draft.kind = v.clone();
-        }
-        if let Some(v) = posted.get("product_id") {
-            self.draft.product_id = v.clone();
-        }
-        if let Some(v) = posted.get("product_query") {
-            self.draft.product_query = v.clone();
-        }
-        if let Some(v) = posted.get("formula_version") {
-            self.draft.formula_version = v.clone();
-        }
-        if let Some(v) = posted.get("routing_version") {
-            self.draft.routing_version = v.clone();
-        }
-        if let Some(v) = posted.get("demand_ref") {
-            self.draft.demand_ref = v.clone();
-        }
-        if let Some(v) = posted.get("target_quantity") {
-            self.draft.target_quantity = v.clone();
-        }
-        if let Some(v) = posted.get("target_unit_id") {
-            self.draft.target_unit_id = v.clone();
-        }
-        if let Some(v) = posted.get("unit_query") {
-            self.draft.unit_query = v.clone();
-        }
-        if let Some(v) = posted.get("due_on") {
-            self.draft.due_on = v.clone();
-        }
-    }
-
-    async fn submit_create(
-        &mut self,
-        db: &mut Db,
-        scope: &Scope,
-        credential: &str,
-        company: i64,
-    ) -> Result<()> {
-        self.draft.clear_errors();
-        let code = self.draft.code.trim().to_owned();
-        if code.is_empty() {
-            push_error(
-                &mut self.draft.summary,
-                &mut self.draft.errors,
-                "order-code",
-                "Order code cannot be blank.",
-            );
-        }
-        let kind = if self.draft.kind == "batch" {
-            "batch"
-        } else {
-            "order"
-        };
-        let product_id = self
-            .draft
-            .product_id
-            .trim()
-            .parse::<i64>()
-            .ok()
-            .filter(|v| *v > 0);
-        if product_id.is_none() {
-            push_error(
-                &mut self.draft.summary,
-                &mut self.draft.errors,
-                "order-product-id",
-                "Choose a product with a manufacturing definition.",
-            );
-        }
-        let formula_version = self
-            .draft
-            .formula_version
-            .trim()
-            .parse::<i32>()
-            .ok()
-            .filter(|v| *v > 0);
-        if formula_version.is_none() {
-            push_error(
-                &mut self.draft.summary,
-                &mut self.draft.errors,
-                "order-formula-version",
-                "Choose a published formula revision.",
-            );
-        }
-        let routing_version = self
-            .draft
-            .routing_version
-            .trim()
-            .parse::<i32>()
-            .ok()
-            .filter(|v| *v > 0);
-        if routing_version.is_none() {
-            push_error(
-                &mut self.draft.summary,
-                &mut self.draft.errors,
-                "order-routing-version",
-                "Choose a published routing revision.",
-            );
-        }
-        let target_qty = self.draft.target_quantity.trim();
-        let target_unit = self
-            .draft
-            .target_unit_id
-            .trim()
-            .parse::<i64>()
-            .ok()
-            .filter(|v| *v > 0);
-        if !target_qty.is_empty() && target_unit.is_none() {
-            push_error(
-                &mut self.draft.summary,
-                &mut self.draft.errors,
-                "order-target-unit-id",
-                "Choose a target unit when a target quantity is entered.",
-            );
-        } else if target_qty.is_empty() && target_unit.is_some() {
-            push_error(
-                &mut self.draft.summary,
-                &mut self.draft.errors,
-                "order-target-quantity",
-                "Enter a target quantity when a target unit is chosen.",
-            );
-        }
-        if !self.draft.summary.items.is_empty() {
-            return Ok(());
-        }
-        let mut input = json!({
-            "company_id": company,
-            "code": code,
-            "kind": kind,
-            "product_id": product_id.unwrap(),
-            "formula_version": formula_version.unwrap(),
-            "routing_version": routing_version.unwrap(),
-        });
-        let demand = self.draft.demand_ref.trim();
-        if !demand.is_empty() {
-            input["demand_ref"] = json!(demand);
-        }
-        let mut work_plan = serde_json::Map::new();
-        if !target_qty.is_empty() {
-            work_plan.insert("target_quantity".into(), json!(target_qty));
-        }
-        if let Some(unit_id) = target_unit {
-            work_plan.insert("target_unit_id".into(), json!(unit_id));
-        }
-        let due_on = self.draft.due_on.trim();
-        if !due_on.is_empty() {
-            work_plan.insert("due_on".into(), json!(due_on));
-        }
-        if !work_plan.is_empty() {
-            input["work_plan"] = Value::Object(work_plan);
-        }
-        match os::submit_contract(
-            &self.pages.contracts,
-            db,
-            scope,
-            credential,
-            "create_order",
-            "factory.production_execution.order.create",
-            &input,
-        )
-        .await?
-        {
-            Ok(result) => {
-                let order_id = result["result"]["order"]["id"]
-                    .as_i64()
-                    .or_else(|| result["order"]["id"].as_i64());
-                self.draft.open = false;
-                if let Some(id) = order_id {
-                    self.redirect = Some(format!("/factory/orders/{id}"));
-                    self.redirect_flash =
-                        Some((StatusKind::Success, "Production order created.".into()));
-                } else {
-                    self.load(db, scope).await?;
-                }
-            }
-            Err(message) => {
-                push_error(
-                    &mut self.draft.summary,
-                    &mut self.draft.errors,
-                    "order-code",
-                    message,
-                );
-            }
         }
         Ok(())
     }

@@ -61,11 +61,11 @@ pub(crate) async fn prove_fixes_49(
             &NewOrder {
                 code: "PO-F1-GATE".into(),
                 kind: OrderKind::Order,
-                product_id: ids.product_id,
-                formula_version: 2,
-                routing_version: 2,
+                product_id: Some(ids.product_id),
+                formula_version: Some(2),
+                routing_version: Some(2),
                 demand_ref: Some("F1".into()),
-                work_plan: Default::default(),
+                ..Default::default()
             },
         )
         .await?;
@@ -643,11 +643,10 @@ pub(crate) async fn prove_fixes_49(
             &NewOrder {
                 code: "PO-BEYOND-500".into(),
                 kind: OrderKind::Order,
-                product_id: p506_id,
-                formula_version: 105,
-                routing_version: 105,
-                demand_ref: None,
-                work_plan: Default::default(),
+                product_id: Some(p506_id),
+                formula_version: Some(105),
+                routing_version: Some(105),
+                ..Default::default()
             },
         )
         .await?;

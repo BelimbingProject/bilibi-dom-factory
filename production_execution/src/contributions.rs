@@ -1,7 +1,13 @@
 //! Bilimbi.Factory.ProductionExecution.Contributions vocabulary. Menu,
 //! Production Orders, shop-floor and configuration pages.
-use bilibi_authz::{CapabilityDefinition as C, RoleDefinition, VocabularyContribution, VOCABULARY};
-use bilibi_module_registry::{Contribution, Provenance};
+use bilibi_authz::{
+    CapabilityDefinition as C, RoleDefinition, SystemPrincipalDefinition, VocabularyContribution,
+    VOCABULARY,
+};
+use bilibi_module_registry::{
+    contributions::{Access, Embed, EmbedContext, EMBEDS},
+    Contribution, Provenance,
+};
 
 /// Reads of orders, executions and hold overrides (Bilimbi's shop floor view).
 pub(crate) const FLOOR_VIEW: &str = "factory.production-execution.floor.view";
@@ -19,6 +25,8 @@ pub(crate) const LABOUR_RECORD: &str = "factory.production-execution.labour.reco
 pub(crate) const LABOUR_MANAGE: &str = "factory.production-execution.labour.manage";
 pub(crate) const MEASUREMENT_RECORD: &str = "factory.production-execution.measurement.record";
 pub(crate) const MEASUREMENT_CORRECT: &str = "factory.production-execution.measurement.correct";
+/// System principal settling custom-job delivery WIP relief jobs.
+pub(crate) const WIP_PRINCIPAL: &str = "factory-production-execution";
 
 // `tenant_owner` and Staff receive every key: none opens a page under
 // Administration. (Bilimbi's role map left import and override to an
@@ -43,7 +51,7 @@ inventory::submit! { Contribution::new(VOCABULARY,"factory/production_execution"
     capabilities:&[C::tenant(IMPORT),C::tenant(HOLD_OVERRIDE),C::tenant(FLOOR_VIEW),C::tenant(VIEW),C::tenant(MANAGE),
         C::tenant(WASTAGE_RECORD),C::tenant(WASTAGE_CORRECT),C::tenant(LABOUR_RECORD),C::tenant(LABOUR_MANAGE),C::tenant(MEASUREMENT_RECORD),C::tenant(MEASUREMENT_CORRECT)],
     roles:&[RoleDefinition {code:"tenant_owner",name:"Tenant Owner",description:"Contributed system role; reconciled explicitly",grant_all:false,capabilities:EVERYDAY},RoleDefinition::staff(EVERYDAY)],
-    system_principals:&[],
+    system_principals:&[SystemPrincipalDefinition {name:WIP_PRINCIPAL,capabilities:&[MANAGE]}],
 }) }
 
 bilibi_menu::contribute!(
@@ -161,6 +169,20 @@ inventory::submit! { Contribution::new(
     }
 ) }
 
+// Factory's panel on a Commerce Sales Order page: shows linked production
+// orders per line and opens a custom job in one click.
+inventory::submit! { Contribution::new(
+    EMBEDS, "factory/production_execution.sales_order_jobs",
+    Provenance {module:"factory/production_execution",source:file!(),line:line!()},
+    &Embed {
+        slot:"record.sales_order.production",
+        context:EmbedContext::Record {kind:"commerce/sales.order"},
+        service:crate::PAGES,
+        operation:"sales-order-panel",
+        access:Access::Capability(FLOOR_VIEW),
+    }
+) }
+
 // Every Production Execution write event calls its shared operation. A page
 // event that names several contracts picks the one that matches the record.
 inventory::submit! { Contribution::new(
@@ -170,6 +192,7 @@ inventory::submit! { Contribution::new(
         service:crate::PAGES,
         contracts:&[
             ("create_order", "factory.production_execution.order.create"),
+            ("open_sales_line_order", "factory.production_execution.order.create"),
             ("confirm_release", "factory.production_execution.order.release"),
             ("confirm_start", "factory.production_execution.order.start"),
             ("confirm_end", "factory.production_execution.order.end"),

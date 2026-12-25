@@ -1,11 +1,14 @@
 //! `/factory/orders/{id}`: Production Order document state, loading,
-//! lifecycle transition contracts (`release`, `start`, `end`), and operation
-//! execution submission (`operation.complete`).
-use super::{order_execution::ExecutionDraft, order_shared as os, shared as s, Pages};
-use crate::{contributions as caps, traveller::Traveller, Execution, Order};
+//! lifecycle transition contracts (`release`, `start`, `end`), operation
+//! execution submission (`operation.complete`), material cost summaries, and
+//! inline worker time logging.
+use super::{
+    order_execution::ExecutionDraft, order_shared as os, order_time::OrderTime, shared as s, Pages,
+};
+use crate::{contributions as caps, traveller::Traveller, Execution, Order, WipRelief};
 use bilibi_database::{Db, Error, Result};
 use bilibi_datetime::DisplayContext;
-use bilibi_factory_inventory::{Item, Location, Material, Unit};
+use bilibi_factory_inventory::{Item, Location, Material, OrderCostSummary, Unit};
 use bilibi_factory_product_definition::{Resource, SelectedRevisions};
 use bilibi_module_registry::contributions::Viewer;
 use bilibi_principal_directory::{PrincipalKind, PrincipalRef, Query};
@@ -32,6 +35,7 @@ pub(super) enum PendingTransition {
 
 pub(super) struct OrderDetail {
     pub(super) pages: Pages,
+    pub(super) framed: bool,
     pub(super) order_id: i64,
     pub(super) order: Option<Order>,
     pub(super) traveller: Option<Traveller>,
@@ -45,9 +49,14 @@ pub(super) struct OrderDetail {
     pub(super) units: Vec<Unit>,
     pub(super) locations: Vec<Location>,
     pub(super) resources: Vec<Resource>,
+    pub(super) cost_summaries: Option<Vec<OrderCostSummary>>,
+    pub(super) default_currency: Option<String>,
+    pub(super) wip_reliefs: Vec<WipRelief>,
     pub(super) exec_columns: ListColumns,
     pub(super) routing_columns: ListColumns,
     pub(super) formula_columns: ListColumns,
+    pub(super) custom_step_columns: ListColumns,
+    pub(super) time: OrderTime,
     pub(super) panels: Vec<OrderPanel>,
     pub(super) can_manage: bool,
     pub(super) can_override: bool,
@@ -56,12 +65,11 @@ pub(super) struct OrderDetail {
     pub(super) execution_draft: ExecutionDraft,
     pub(super) error: Option<String>,
     pub(super) success: Option<String>,
-    /// Company that owns the order, once it is reachable. A desk is not required.
     company: Option<i64>,
 }
 
 impl OrderDetail {
-    pub(super) fn new(pages: &Pages, order_id: i64) -> Result<Self> {
+    pub(super) fn new(pages: &Pages, order_id: i64, framed: bool) -> Result<Self> {
         let mount = |id, cols: Vec<(&str, &str)>| {
             ListColumns::mount(
                 id,
@@ -73,6 +81,7 @@ impl OrderDetail {
         };
         Ok(Self {
             pages: pages.clone(),
+            framed,
             order_id,
             order: None,
             traveller: None,
@@ -86,6 +95,9 @@ impl OrderDetail {
             units: Vec::new(),
             locations: Vec::new(),
             resources: Vec::new(),
+            cost_summaries: None,
+            default_currency: None,
+            wip_reliefs: Vec::new(),
             exec_columns: mount(
                 "order-executions-table",
                 vec![
@@ -120,6 +132,16 @@ impl OrderDetail {
                     ("details", "Details"),
                 ],
             )?,
+            custom_step_columns: mount(
+                "order-custom-steps-table",
+                vec![
+                    ("sequence", "Seq"),
+                    ("code", "Operation"),
+                    ("runs", "Runs"),
+                    ("instructions", "Instructions"),
+                ],
+            )?,
+            time: OrderTime::new()?,
             panels: Vec::new(),
             can_manage: false,
             can_override: false,
@@ -130,6 +152,10 @@ impl OrderDetail {
             success: None,
             company: None,
         })
+    }
+
+    pub(super) fn company_id(&self) -> Option<i64> {
+        self.company
     }
 
     pub(super) fn panel_specs(&self) -> Vec<PanelSpec> {
@@ -154,6 +180,9 @@ impl OrderDetail {
         self.units.clear();
         self.locations.clear();
         self.resources.clear();
+        self.cost_summaries = None;
+        self.default_currency = None;
+        self.wip_reliefs.clear();
         self.panels.clear();
         self.can_manage = s::can(db, scope, caps::MANAGE).await?;
         self.can_override = s::can(db, scope, caps::HOLD_OVERRIDE).await?;
@@ -180,7 +209,7 @@ impl OrderDetail {
             return Err(Error::NotFound);
         };
         self.company = Some(company);
-        let (locale_resolved, held, is_operator, is_owner) = {
+        let (held, is_operator, is_owner) = {
             let c = db.get().await?;
             let locale = self.pages.locales.resolve(&**c, scope, None).await?.locale;
             self.display = self
@@ -199,9 +228,8 @@ impl OrderDetail {
                 Err(Error::Forbidden) => false,
                 Err(error) => return Err(error),
             };
-            (locale, held, is_operator, is_owner)
+            (held, is_operator, is_owner)
         };
-        let _ = locale_resolved;
         let (order, traveller) = match self
             .pages
             .execution
@@ -224,24 +252,25 @@ impl OrderDetail {
             self.execution_draft.open = false;
             self.execution_draft.clear_errors();
         }
-        self.product_names =
-            os::load_product_names_for(db, &self.pages.products, scope, &[order.product_id])
-                .await?;
-        self.selected = os::refusal(
-            self.pages
-                .product_definition
-                .select_revisions(
-                    db,
-                    scope,
-                    company,
-                    order.product_id,
-                    order.formula_version,
-                    order.routing_version,
-                )
-                .await
-                .map_err(crate::Error::from),
-        )?
-        .ok();
+        if let Some(pid) = order.product_id {
+            self.product_names =
+                os::load_product_names_for(db, &self.pages.products, scope, &[pid]).await?;
+        }
+        self.selected = match (
+            order.product_id,
+            order.formula_version,
+            order.routing_version,
+        ) {
+            (Some(pid), Some(fv), Some(rv)) => os::refusal(
+                self.pages
+                    .product_definition
+                    .select_revisions(db, scope, company, pid, fv, rv)
+                    .await
+                    .map_err(crate::Error::from),
+            )?
+            .ok(),
+            _ => None,
+        };
         self.executions = os::refusal(
             self.pages
                 .execution
@@ -281,40 +310,95 @@ impl OrderDetail {
                 self.history_actors.insert(id, ranked.label(id));
             }
         }
-        let mut item_ids: Vec<i64> = Vec::new();
-        if let Some(selected) = &self.selected {
-            item_ids.extend(selected.formula.lines.iter().map(|line| line.item_id));
-        }
-        for run in &self.executions {
-            item_ids.extend(run.inputs.iter().map(|line| line.item_id));
-            item_ids.extend(run.outputs.iter().map(|line| line.item_id));
-        }
-        item_ids.sort_unstable();
-        item_ids.dedup();
-        self.items = if item_ids.is_empty() {
-            Vec::new()
-        } else {
-            os::refusal(
+
+        if order.is_custom() {
+            self.materials = os::refusal(
                 self.pages
                     .inventory
-                    .list_items_by_ids(db, scope, company, &item_ids)
+                    .list_materials(db, scope, company, Some(500))
                     .await
                     .map_err(crate::Error::from),
             )?
-            .unwrap_or_default()
-        };
-        self.materials = if item_ids.is_empty() {
-            Vec::new()
-        } else {
-            os::refusal(
+            .unwrap_or_default();
+            let mut item_ids: Vec<i64> = self.materials.iter().map(|m| m.item_id).collect();
+            for run in &self.executions {
+                item_ids.extend(run.inputs.iter().map(|line| line.item_id));
+                item_ids.extend(run.outputs.iter().map(|line| line.item_id));
+            }
+            item_ids.sort_unstable();
+            item_ids.dedup();
+            if !item_ids.is_empty() {
+                self.items = os::refusal(
+                    self.pages
+                        .inventory
+                        .list_items_by_ids(db, scope, company, &item_ids)
+                        .await
+                        .map_err(crate::Error::from),
+                )?
+                .unwrap_or_default();
+            }
+            self.resources = os::refusal(
                 self.pages
-                    .inventory
-                    .list_materials_by_ids(db, scope, company, &item_ids)
+                    .product_definition
+                    .list_resources(db, scope, company, Some(500))
                     .await
                     .map_err(crate::Error::from),
             )?
-            .unwrap_or_default()
-        };
+            .unwrap_or_default();
+        } else {
+            let mut item_ids: Vec<i64> = Vec::new();
+            if let Some(selected) = &self.selected {
+                item_ids.extend(selected.formula.lines.iter().map(|line| line.item_id));
+            }
+            for run in &self.executions {
+                item_ids.extend(run.inputs.iter().map(|line| line.item_id));
+                item_ids.extend(run.outputs.iter().map(|line| line.item_id));
+            }
+            item_ids.sort_unstable();
+            item_ids.dedup();
+            if !item_ids.is_empty() {
+                self.items = os::refusal(
+                    self.pages
+                        .inventory
+                        .list_items_by_ids(db, scope, company, &item_ids)
+                        .await
+                        .map_err(crate::Error::from),
+                )?
+                .unwrap_or_default();
+                self.materials = os::refusal(
+                    self.pages
+                        .inventory
+                        .list_materials_by_ids(db, scope, company, &item_ids)
+                        .await
+                        .map_err(crate::Error::from),
+                )?
+                .unwrap_or_default();
+            }
+            let mut resource_ids: Vec<i64> = self
+                .executions
+                .iter()
+                .filter_map(|run| run.resource_id)
+                .collect();
+            if let Some(sel) = &self.selected {
+                resource_ids.extend(
+                    sel.routing
+                        .operations
+                        .iter()
+                        .flat_map(|op| op.allowed_resource_ids.iter().copied()),
+                );
+            }
+            if !resource_ids.is_empty() {
+                self.resources = os::refusal(
+                    self.pages
+                        .product_definition
+                        .list_resources_by_ids(db, scope, company, &resource_ids)
+                        .await
+                        .map_err(crate::Error::from),
+                )?
+                .unwrap_or_default();
+            }
+        }
+
         self.units = os::refusal(
             self.pages
                 .inventory
@@ -331,34 +415,34 @@ impl OrderDetail {
                 .map_err(crate::Error::from),
         )?
         .unwrap_or_default();
-        let mut resource_ids: Vec<i64> =
-            self.executions.iter().map(|run| run.resource_id).collect();
-        if let Some(sel) = &self.selected {
-            resource_ids.extend(
-                sel.routing
-                    .operations
-                    .iter()
-                    .flat_map(|op| op.allowed_resource_ids.iter().copied()),
-            );
+
+        if let Ok(costs) = self
+            .pages
+            .inventory
+            .order_cost_summary(db, scope, company, &order.code)
+            .await
+        {
+            self.cost_summaries = Some(costs);
+            if let Ok(settings) = self.pages.inventory.item_settings(db, scope, company).await {
+                self.default_currency = settings.default_currency_code;
+            }
         }
-        self.resources = if resource_ids.is_empty() {
-            Vec::new()
-        } else {
-            os::refusal(
-                self.pages
-                    .product_definition
-                    .list_resources_by_ids(db, scope, company, &resource_ids)
-                    .await
-                    .map_err(crate::Error::from),
-            )?
-            .unwrap_or_default()
-        };
+        self.wip_reliefs = os::refusal(
+            self.pages
+                .execution
+                .list_order_wip_reliefs(db, scope, company, order.id)
+                .await,
+        )?
+        .unwrap_or_default();
+
+        self.load_time(db, scope, company).await?;
 
         let viewer = Viewer {
             capabilities: &held,
             operator: is_operator,
             owner: is_owner,
         };
+        let record_kind = crate::records::ORDER_RECORD_KIND;
         self.panels = self
             .pages
             .panels
@@ -374,15 +458,14 @@ impl OrderDetail {
                         ("order_id".into(), order.id.to_string()),
                         ("company_id".into(), order.company_id.to_string()),
                         ("panel".into(), panel.id.clone()),
-                        ("kinds".into(), "factory_production_orders".into()),
+                        ("kind".into(), record_kind.into()),
+                        ("kinds".into(), record_kind.into()),
                     ]
                     .into(),
                     query: HashMap::new(),
                 },
             })
             .collect();
-        self.order = Some(order);
-        self.traveller = Some(traveller);
         self.exec_columns
             .load(&self.executions, |e| e.id.to_string());
         if let Some(sel) = &self.selected {
@@ -390,7 +473,12 @@ impl OrderDetail {
                 .load(&sel.routing.operations, |op| op.code.clone());
             self.formula_columns
                 .load(&sel.formula.lines, |l| format!("{}:{}", l.role, l.item_id));
+        } else {
+            self.custom_step_columns
+                .load(&traveller.operations, |step| step.code.clone());
         }
+        self.order = Some(order);
+        self.traveller = Some(traveller);
         Ok(())
     }
 
@@ -435,11 +523,27 @@ impl OrderDetail {
                 );
                 return Ok(());
             }
+            "custom_steps_grid" => {
+                let _ = self.custom_step_columns.handle(
+                    &bilibi_ui::params::string_values_checked(
+                        payload,
+                        bilibi_ui::params::FIELD_LIMIT,
+                    )
+                    .map_err(Error::refused)?,
+                );
+                return Ok(());
+            }
             "cancel_transition" => {
                 self.pending_transition = None;
                 return Ok(());
             }
             _ => {}
+        }
+        if self
+            .handle_time_event(db, scope, credential, kind, payload)
+            .await?
+        {
+            return Ok(());
         }
         if !s::can(db, scope, caps::MANAGE).await? {
             self.pending_transition = None;
@@ -507,6 +611,7 @@ impl OrderDetail {
                 {
                     self.execution_draft.open_fresh(
                         self.selected.as_ref(),
+                        self.traveller.as_ref(),
                         &self.locations,
                         &self.materials,
                         &self.display,
@@ -606,9 +711,10 @@ impl OrderDetail {
             self.error = Some("Company not found".into());
             return Ok(());
         };
-        let Some(input) = self
-            .execution_draft
-            .build_input(company, self.order_id, &self.display)
+        let is_custom = self.order.as_ref().is_some_and(Order::is_custom);
+        let Some(input) =
+            self.execution_draft
+                .build_input(company, self.order_id, is_custom, &self.display)
         else {
             return Ok(());
         };

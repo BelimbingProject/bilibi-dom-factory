@@ -1,6 +1,6 @@
 //! Production Execution pages: Production Orders lifecycle (`/factory/orders`,
-//! `/factory/orders/{id}`), Shop floor (`/factory/floor`), and configuration
-//! code pages, behind one page adapter.
+//! `/factory/orders/{id}`), Sales Order production embed, Shop floor
+//! (`/factory/floor`), and configuration code pages, behind one page adapter.
 mod codes;
 mod floor;
 mod labour;
@@ -9,8 +9,13 @@ mod order_detail_view;
 mod order_execution;
 mod order_execution_view;
 mod order_shared;
+mod order_spec_view;
+mod order_time;
+mod orders_create;
 mod orders_list;
 mod orders_list_view;
+mod orders_sales_tab;
+mod sales_order_panel;
 mod shared;
 mod time;
 mod view;
@@ -47,12 +52,16 @@ pub(crate) fn record_panels() -> bilibi_module_registry::Result<Vec<RecordPanel>
         .filter(|entry| entry.consumer == EMBEDS)
     {
         let embed = entry.get::<Embed>()?;
-        if matches!(
-            embed.context,
+        let include = match embed.context {
             EmbedContext::Record {
-                kind: "factory/production_order"
+                kind: "factory/production_order" | "factory_production_orders",
+            } => true,
+            EmbedContext::Record { kind: "*" } => {
+                matches!(embed.slot, "record.documents" | "record.activities")
             }
-        ) {
+            _ => false,
+        };
+        if include {
             panels.push(RecordPanel {
                 id: format!(
                     "production-order-panel-{}",
@@ -84,7 +93,7 @@ pub(crate) struct Pages {
 impl Page<Scope, Error> for Pages {
     fn title(&self, operation: &str) -> Option<&'static str> {
         match operation {
-            "orders" => Some("Production orders"),
+            "orders" | "sales-order-panel" => Some("Production orders"),
             "order" => Some("Production order"),
             "floor" => Some("Shop floor"),
             _ => codes::Kind::for_operation(operation)
@@ -111,12 +120,25 @@ impl Page<Scope, Error> for Pages {
                     let id =
                         bilibi_ui::params::positive_id(request.path.get("id").map(String::as_str))
                             .ok_or(Error::NotFound)?;
-                    let mut detail = order_detail::OrderDetail::new(self, id)?;
+                    let mut detail = order_detail::OrderDetail::new(self, id, request.framed)?;
                     detail.load(request.db, scope).await?;
                     Ok(PageBody {
                         html: detail.view()?,
                         live: true,
                         title: detail.title_name(),
+                    })
+                }
+                "sales-order-panel" => {
+                    let mut panel = sales_order_panel::SalesOrderPanel::new(
+                        self,
+                        request.path,
+                        request.framed,
+                    )?;
+                    panel.load(request.db, scope).await?;
+                    Ok(PageBody {
+                        html: panel.view()?,
+                        live: true,
+                        title: None,
                     })
                 }
                 "floor" => {
@@ -155,9 +177,18 @@ impl Page<Scope, Error> for Pages {
                     let id =
                         bilibi_ui::params::positive_id(request.path.get("id").map(String::as_str))
                             .ok_or(Error::NotFound)?;
-                    let mut detail = order_detail::OrderDetail::new(self, id)?;
+                    let mut detail = order_detail::OrderDetail::new(self, id, request.framed)?;
                     detail.load(request.db, scope).await?;
                     Ok(Some(Box::new(detail) as Box<dyn LiveState<Scope, Error>>))
+                }
+                "sales-order-panel" => {
+                    let mut panel = sales_order_panel::SalesOrderPanel::new(
+                        self,
+                        request.path,
+                        request.framed,
+                    )?;
+                    panel.load(request.db, scope).await?;
+                    Ok(Some(Box::new(panel) as Box<dyn LiveState<Scope, Error>>))
                 }
                 "floor" => {
                     let mut floor = floor::Floor::new(self)?;
@@ -203,6 +234,26 @@ impl LiveState<Scope, Error> for order_detail::OrderDetail {
         self.panel_specs()
     }
 
+    fn update<'a>(&'a mut self, request: LiveRequest<'a, Scope>) -> LiveFuture<'a, Error> {
+        Box::pin(async move {
+            match request.input {
+                LiveInput::Params(_) | LiveInput::Refresh => {
+                    self.load(request.db, request.scope).await?
+                }
+                LiveInput::Event(payload) => {
+                    self.event(request.db, request.scope, request.credential, payload)
+                        .await?
+                }
+            }
+            Ok(LiveBody {
+                html: self.view()?,
+                ..LiveBody::default()
+            })
+        })
+    }
+}
+
+impl LiveState<Scope, Error> for sales_order_panel::SalesOrderPanel {
     fn update<'a>(&'a mut self, request: LiveRequest<'a, Scope>) -> LiveFuture<'a, Error> {
         Box::pin(async move {
             match request.input {

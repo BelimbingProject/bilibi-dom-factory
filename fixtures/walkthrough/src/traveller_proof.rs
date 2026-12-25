@@ -79,8 +79,10 @@ pub(super) async fn run(
     let definitions = app
         .services
         .get::<ProductDefinition>(bilibi_factory_product_definition::SERVICE)?;
+    let order_product = order.product_id.expect("defined product");
+    let order_routing = order.routing_version.expect("defined routing");
     let earlier = definitions
-        .get_routing_revision(db, manager, 1, order.product_id, order.routing_version)
+        .get_routing_revision(db, manager, 1, order_product, order_routing)
         .await?;
     let operations = earlier
         .operations
@@ -100,7 +102,7 @@ pub(super) async fn run(
             db,
             manager,
             1,
-            order.product_id,
+            order_product,
             &json!({"operations":operations}),
         )
         .await?;
@@ -200,7 +202,7 @@ pub(super) async fn run(
             db,
             manager,
             1,
-            order.product_id,
+            order_product,
             &json!({"operations":large_routing}),
         )
         .await?;
@@ -252,7 +254,7 @@ pub(super) async fn run(
                 kind: order.kind,
                 product_id: order.product_id,
                 formula_version: order.formula_version,
-                routing_version: large_routing.version,
+                routing_version: Some(large_routing.version),
                 demand_ref: None,
                 work_plan: WorkPlan {
                     instructions: codes
@@ -267,6 +269,7 @@ pub(super) async fn run(
                         .collect(),
                     ..WorkPlan::default()
                 },
+                ..NewOrder::default()
             },
         )
         .await?;

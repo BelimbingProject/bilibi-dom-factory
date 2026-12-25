@@ -363,7 +363,7 @@ fn negate(quantity: &str) -> String {
 pub(crate) async fn post(
     tx: &mut MutationTransaction<'_>,
     settings: &bilibi_settings::Settings,
-    events: &bilibi_events::Events,
+    events: &crate::accounting_events::CostOutbox,
     currencies: &bilibi_currency::Currencies,
     scope: &Scope,
     company: i64,

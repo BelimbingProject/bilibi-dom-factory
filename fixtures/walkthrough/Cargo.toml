@@ -138,5 +138,10 @@ path = "src/landed_costs/main.rs"
 name = "stock-rounding"
 path = "src/stock_rounding.rs"
 
+# Custom make-to-order job-shop orders, offcut remnants, worker time, and WIP relief proof.
+[[bin]]
+name = "job-shop-orders"
+path = "src/job_shop_orders.rs"
+
 [dependencies.bilibi-locale]
 path = "../../../../base/locale"

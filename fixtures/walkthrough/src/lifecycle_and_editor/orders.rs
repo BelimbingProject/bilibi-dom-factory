@@ -429,11 +429,11 @@ pub(crate) async fn prove_orders(
             &bilibi_factory_production_execution::NewOrder {
                 code: "PO-2026-003".into(),
                 kind: OrderKind::Order,
-                product_id: ids.product_id,
-                formula_version: 2,
-                routing_version: 2,
+                product_id: Some(ids.product_id),
+                formula_version: Some(2),
+                routing_version: Some(2),
                 demand_ref: Some("DEMO-RUN".into()),
-                work_plan: Default::default(),
+                ..Default::default()
             },
         )
         .await?;

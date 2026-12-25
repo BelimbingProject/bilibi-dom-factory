@@ -197,13 +197,13 @@ impl ProductionExecution {
             let posted=if correction.is_some() && delta.is_zero(){None}else{
                 let execution=orders::get_execution(tx.sql(),scope,company,capture::id(&row,"execution_id")?).await?;
                 let order=orders::get_order(tx.sql(),scope,company,execution.order_id).await?;
-                let mut context=BTreeMap::new();context.insert("operation_execution".into(),execution.request_id);context.insert("order_or_batch".into(),order.code);
+                let mut context=BTreeMap::new();context.insert("operation_execution".into(),execution.request_id);context.insert("order_or_batch".into(),order.code.clone());
                 if correction.is_some(){
                     let root_tx_id=capture::id(&root,"inventory_transaction_id")?;
                     let root_tx=self.completer.inventory.get_production_transaction_on(tx.sql(),scope,company,root_tx_id,&AUTHORITY).await?;
                     if let Some(work_centre)=root_tx.context.get("work_centre"){context.insert("work_centre".into(),work_centre.clone());}
-                }else{
-                    let resource=self.completer.product_definition.get_execution_resource_on(tx.sql(),scope,company,execution.resource_id,&AUTHORITY).await?;
+                }else if let Some(resource_id)=execution.resource_id{
+                    let resource=self.completer.product_definition.get_execution_resource_on(tx.sql(),scope,company,resource_id,&AUTHORITY).await?;
                     context.insert("work_centre".into(),resource.code.trim().to_owned());
                 }
                 let evidence=format!("Wastage {}: {}{}",reason["code"].as_str().unwrap(),reason["label"].as_str().unwrap(),row["note"].as_str().map(|n|format!(" — {n}")).unwrap_or_default());
@@ -211,6 +211,9 @@ impl ProductionExecution {
                 let effective_at=tx.sql().query_one("SELECT $1::text::timestamptz",&[&at]).await?.get(0);
                 let posting=PostingRequest{request_id:format!("pe-wastage:{request}"),evidence,effective_at:Some(effective_at),context,lines:vec![StockLine{item_id:capture::id(&row,"item_id")?,location_id:Some(capture::id(&row,"location_id")?),quantity:delta,unit_id:Some(capture::id(&row,"unit_id")?),identity_id:row["identity_id"].as_i64(),observation,extended_cost,..Default::default()}],reason:row["correction_reason"].as_str().map(str::to_owned),corrects_transaction_id:if correction.is_some(){Some(capture::id(&root,"inventory_transaction_id")?)}else{None},..Default::default()};
                 let saved=if correction.is_some(){self.completer.inventory.record_production_correction_on(tx,scope,company,&posting,&AUTHORITY).await?}else{self.completer.inventory.record_production_consumption_on(tx,scope,company,&posting,&AUTHORITY).await?};
+                if order.is_custom() {
+                    crate::wip_relief::reconcile_order_on(tx,&self.completer.inventory,&self.completer.events,&self.completer.currencies,scope,company,order.id,"cost_adjustment",None).await?;
+                }
                 Some(saved.id)
             };
             row["quantity"]=json!(quantity.to_string());row["inventory_transaction_id"]=json!(posted);

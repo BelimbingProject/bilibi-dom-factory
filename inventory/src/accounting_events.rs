@@ -8,12 +8,13 @@
 //! `cost_entry:{id}` and ordered per material
 //! (`subject = "material:{company_id}:{item_id}"`). Finance (or any other
 //! Domain) can subscribe without calling back into Factory.
-use crate::Error;
+use crate::{Error, PostingAuthority};
 use bilibi_database::MutationTransaction;
 use bilibi_events::{EventType, Events, NewEvent, EVENTS};
 use bilibi_module_registry::{Contribution, Provenance};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
+use std::{collections::BTreeSet, sync::Arc};
 
 /// Event recorded for valued inventory postings, cost-basis settlements,
 /// landed-cost adjustments, open-period revaluations and monthly closing
@@ -408,13 +409,22 @@ impl CostEventRow {
     }
 }
 
+/// Where new cost entries are announced: the durable accounting events, and
+/// the WIP cost worker a posting authority declares for its own orders.
+pub(crate) struct CostOutbox {
+    pub(crate) events: Arc<Events>,
+    pub(crate) queue: Arc<bilibi_queue::Queue>,
+    pub(crate) authorities: Vec<&'static PostingAuthority>,
+}
+
 /// Emits durable `factory/inventory.cost_posted` or
 /// `factory/inventory.cost_reversed` v1 events for each newly inserted non-zero
 /// `factory_inventory_cost_entries` row inside the caller's open
-/// `MutationTransaction`.
+/// `MutationTransaction`, and enqueues the owning authority's WIP cost worker
+/// for each order whose Work in Progress a later (non-posting) entry changes.
 pub(crate) async fn emit_for_cost_entries(
     tx: &mut MutationTransaction<'_>,
-    events: &Events,
+    outbox: &CostOutbox,
     tenant: i64,
     company_id: i64,
     timezone: &str,
@@ -638,11 +648,21 @@ pub(crate) async fn emit_for_cost_entries(
         })
         .collect();
 
+    let mut changed_wip = BTreeSet::new();
     for row in rows {
+        if row.entry_kind != "posting" && row.counterpart_role() == "work_in_progress" {
+            if let (Some(module), Some(code)) = (
+                row.posting_authority.as_deref(),
+                row.order_or_batch_ref.as_deref().filter(|c| !c.is_empty()),
+            ) {
+                changed_wip.insert((module.to_owned(), code.to_owned()));
+            }
+        }
         let subject = format!("material:{}:{}", row.company_id, row.item_id);
         let key = format!("cost_entry:{}", row.cost_entry_id);
         let payload = row.payload();
-        events
+        outbox
+            .events
             .record(
                 tx,
                 NewEvent {
@@ -651,6 +671,27 @@ pub(crate) async fn emit_for_cost_entries(
                     key: &key,
                     payload,
                 },
+            )
+            .await?;
+    }
+    for (module, order_code) in changed_wip {
+        let Some((worker_id, principal)) = outbox
+            .authorities
+            .iter()
+            .find(|authority| authority.module() == module)
+            .and_then(|authority| authority.wip_cost_worker())
+        else {
+            continue;
+        };
+        let system =
+            bilibi_authz::SystemScope::rehydrate(tx.sql(), tenant, Some(principal)).await?;
+        outbox
+            .queue
+            .enqueue_system_within(
+                tx,
+                &system,
+                worker_id,
+                json!({ "company_id": company_id, "order_code": order_code }),
             )
             .await?;
     }

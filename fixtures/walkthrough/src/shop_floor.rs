@@ -1136,7 +1136,7 @@ async fn main() -> Result<(), Error> {
         db,
         &admin,
         1,
-        execution.resource_id,
+        execution.resource_id.ok_or("execution resource")?,
         &ResourceUpdate {
             code: Some("R1-RENAMED".into()),
             ..Default::default()
@@ -1177,7 +1177,7 @@ async fn main() -> Result<(), Error> {
         db,
         &admin,
         1,
-        execution.resource_id,
+        execution.resource_id.ok_or("execution resource")?,
         &ResourceUpdate {
             code: Some("R1".into()),
             ..Default::default()

@@ -78,7 +78,7 @@ fn validate_cost_basis(request: &CostBasisRequest) -> Result<CostBasisRequest, E
 async fn record_cost_basis_on(
     tx: &mut MutationTransaction<'_>,
     settings: &Settings,
-    events: &bilibi_events::Events,
+    events: &crate::accounting_events::CostOutbox,
     currencies: &Currencies,
     scope: &Scope,
     company: i64,

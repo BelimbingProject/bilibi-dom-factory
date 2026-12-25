@@ -77,6 +77,19 @@ impl Inventory {
         units::search_choices(client, scope, company_id, search, selected, limit).await
     }
 
+    /// Same as [`Self::search_unit_choices`] on the caller's connection.
+    pub async fn search_unit_choices_on(
+        &self,
+        client: &(impl tokio_postgres::GenericClient + Sync),
+        scope: &Scope,
+        company_id: i64,
+        search: &str,
+        selected: &[i64],
+        limit: i64,
+    ) -> Result<Vec<Unit>> {
+        units::search_choices(client, scope, company_id, search, selected, limit).await
+    }
+
     /// The company's units ordered by code, at most `limit` (default 100,
     /// maximum 500).
     pub async fn list_units(

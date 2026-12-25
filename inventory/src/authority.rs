@@ -29,12 +29,14 @@ const CONTAINER: &str = "factory";
 pub struct PostingAuthority {
     module: &'static str,
     import_capability: Option<&'static str>,
+    wip_cost_worker: Option<(&'static str, &'static str)>,
 }
 impl PostingAuthority {
     pub const fn declare(module: &'static str) -> Self {
         Self {
             module,
             import_capability: None,
+            wip_cost_worker: None,
         }
     }
     /// Opt this authority into its own import capability. Ordinary postings
@@ -42,6 +44,20 @@ impl PostingAuthority {
     pub const fn with_import_capability(mut self, capability: &'static str) -> Self {
         self.import_capability = Some(capability);
         self
+    }
+    /// Name the module's worker, and the system principal it runs as, that
+    /// Inventory enqueues with `{"company_id", "order_code"}` when a later
+    /// cost entry changes the Work in Progress of one of its orders.
+    pub const fn with_wip_cost_worker(
+        mut self,
+        worker_id: &'static str,
+        system_principal: &'static str,
+    ) -> Self {
+        self.wip_cost_worker = Some((worker_id, system_principal));
+        self
+    }
+    pub(crate) fn wip_cost_worker(&self) -> Option<(&'static str, &'static str)> {
+        self.wip_cost_worker
     }
     /// The declaring module, recorded on every transaction it posts.
     pub fn module(&self) -> &'static str {

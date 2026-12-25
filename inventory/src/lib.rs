@@ -57,6 +57,7 @@ mod material_types;
 mod materials;
 mod money;
 mod movements;
+mod order_costs;
 mod posting;
 mod posting_cost;
 mod property;
@@ -94,6 +95,7 @@ pub use locations::{Location, NewLocation};
 pub use material_types::{MaterialType, MaterialTypeUpdate, NewMaterialType};
 pub use materials::{Material, MaterialTyping};
 pub use movements::StockMovement;
+pub use order_costs::OrderCostSummary;
 pub use property::{PropertyDefinition, VALUE_TYPES};
 pub use receiving::{
     PurchaseReceipt, PurchaseReceiptKind, PurchaseReceiptStatus, ResolvePurchaseReceipt,
@@ -139,7 +141,7 @@ pub struct Inventory {
     pub(crate) settings: Arc<Settings>,
     pub(crate) currencies: Arc<bilibi_currency::Currencies>,
     pub(crate) ports: Arc<bilibi_ports::Ports>,
-    pub(crate) events: Arc<bilibi_events::Events>,
+    pub(crate) events: accounting_events::CostOutbox,
     /// The production posting authorities contributed at link time.
     pub(crate) authorities: Vec<&'static PostingAuthority>,
 }
@@ -258,17 +260,22 @@ inventory::submit! {
         services: &[Service {
             id: SERVICE,
             factory: |services| {
+                // Services.catalog is published after factories, as Settings notes.
+                let authorities = authority::registered(
+                    bilibi_module_registry::Catalog::discover(&bilibi_module_registry::discover()?)?
+                        .entries::<PostingAuthority>(POSTING_AUTHORITIES)?,
+                )?;
                 let inventory = Arc::new(Inventory {
                     mutations: services.get("base/database.mutations")?,
                     settings: services.get("base/settings.store")?,
                     currencies: services.get(bilibi_currency::SERVICE)?,
                     ports: services.get(bilibi_ports::SERVICE)?,
-                    events: services.get(bilibi_events::SERVICE)?,
-                    // Services.catalog is published after factories, as Settings notes.
-                    authorities: authority::registered(
-                        bilibi_module_registry::Catalog::discover(&bilibi_module_registry::discover()?)?
-                            .entries::<PostingAuthority>(POSTING_AUTHORITIES)?,
-                    )?,
+                    events: accounting_events::CostOutbox {
+                        events: services.get(bilibi_events::SERVICE)?,
+                        queue: services.get(bilibi_queue::SERVICE)?,
+                        authorities: authorities.clone(),
+                    },
+                    authorities,
                 });
                 agent_operations::bind(inventory.clone())?;
                 Ok(inventory)

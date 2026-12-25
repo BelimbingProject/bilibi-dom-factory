@@ -20,24 +20,36 @@ Definition's and Inventory's view and manage keys (a completion reads
 Product Definition and posts through Inventory).
 
 - `create_order(NewOrder)`: `code` (company-unique, at most 255 characters),
-  `kind` (`Order` or `Batch`), `product_id` (the Core product ID of a Product Definition definition), exact `formula_version` and
-  `routing_version`, and an optional opaque `demand_ref`. The revisions are
-  validated through `ProductDefinition::select_revisions` and retained on the
-  order and on every execution. Orders start in `Created` (`version = 1`).
-- `release_order`, `start_order`, `end_order`: audited lifecycle transitions (`Created -> Released -> Started -> Ended`) routed through `base/workflow` (`factory.production_order` `SubjectAdapter` and `Flow`, seeded by `factory-production-order-flow-v1` via `bilibi_workflow::FLOW_SEEDS`), recording `released_at`, `started_at`, and `ended_at` with optional `expected_version` optimistic concurrency fencing (`Conflict` on mismatch), append-only status history (`Engine::history` / `order_history`), stage turnaround times (`tat`), and transition outbox records. Ending an order closes it against further live operation completions (`Order is ended`). An imported order is not released here (`Order was imported and cannot be released here.`); its Created stage shows as Imported.
-- `get_order`, `get_order_traveller` (returns `(Order, Traveller)` with frozen issuer, target quantity/unit, due date, and ordered `TravellerStep` routing instructions), `list_orders`, `list_orders_filtered` (newest first, optional status/kind/search filters and pagination), `order_history`, `list_executions` (most recently completed first; 100 by default, at most 500), `get_execution`.
-- `complete_operation(order, Source, Completion)`: one routed operation, live
+  `kind` (`Order` or `Batch`), and an optional `demand_ref` and `work_plan`.
+  For a product-defined order, supply `product_id` (the Core product ID of a
+  Product Definition definition) together with exact `formula_version` and
+  `routing_version`; the revisions are validated through
+  `ProductDefinition::select_revisions` and kept on the order and on every
+  execution. For a custom make-to-order job, omit `formula_version` and
+  `routing_version` and supply either a plain `description` (up to 2,000
+  characters), a confirmed `commerce/sales` line (`sales_order_id` and
+  `sales_order_line_number`), or both, plus optional ad-hoc `work_plan.steps`
+  and `work_plan.target_unit_code`; no Core product, Inventory item, Formula or
+  Routing setup is needed. Orders start in `Created` (`version = 1`).
+- `release_order`, `start_order`, `end_order`: audited lifecycle transitions (`Created -> Released -> Started -> Ended`) routed through `base/workflow` (`factory.production_order` `SubjectAdapter` and `Flow`, seeded by `factory-production-order-flow-v1` via `bilibi_workflow::FLOW_SEEDS`), recording `released_at`, `started_at`, and `ended_at` with optional `expected_version` optimistic concurrency fencing (`Conflict` on mismatch), append-only status history (`Engine::history` / `order_history`), stage turnaround times (`tat`), and transition outbox records. Ending an order closes it against further live operation completions (`Order is ended`) and, for a custom job, relieves 100% of any remaining unabsorbed Work in Progress to `cost_of_goods_sold` (`factory/production_execution.wip_cost_posted` version 1). An imported order is not released here (`Order was imported and cannot be released here.`); its Created stage shows as Imported.
+- `get_order`, `get_order_traveller` (returns `(Order, Traveller)` with frozen issuer, target quantity/unit, due date, and ordered `TravellerStep` routing or custom step instructions), `list_orders`, `list_orders_filtered` (newest first, optional status/kind/search filters across code, description, demand reference and sales order number, plus pagination), `list_staged_sales_order_lines`, `list_orders_for_sales_order`, `order_cost_summary` and `list_order_wip_reliefs` (both require `factory.inventory.configuration.view` in addition to `floor.view`), `order_history`, `list_executions` (most recently completed first; 100 by default, at most 500), `get_execution`.
+- `complete_operation(order, Source, Completion)`: one routed or custom operation, live
   or imported. Both validate and post identically; an import needs
   `factory.production-execution.import` instead of `configuration.manage` or
   `floor.view` (`Import not authorized` before anything is posted, and again
   on every retry). The `Completion` carries a
   company-unique `request_id` (at most 240 bytes), `operation_code`,
-  `resource_id` (one the operation allows), `operator_type`/`operator_id` (who
+  `resource_id` (one the operation allows on a routed order; optional active
+  company resource on a custom order), `operator_type`/`operator_id` (who
   did the work), `started_at`/`completed_at` (completion not in the future),
   `evidence`, the actual `inputs` and `outputs` as Inventory `StockLine`s,
   optional Inventory `Variance` evidence (only with both inputs and outputs)
-  and an optional `hold_override`. Lines must name an item of the selected
-  operation, a location and a positive quantity; lines may mix native units and
+  and an optional `hold_override`. On a routed order, lines must name an item of the selected
+  operation; on a custom order, lines may name any active registered material of
+  the company, and a live transform output that returns an offcut remnant of an
+  input material with no explicit cost automatically books at the effective-date
+  WACD unit cost of that material so physical remnant stock keeps the exact bar
+  rate while the net cut stays in Work in Progress. Lines name a location and a positive quantity; lines may mix native units and
   Inventory balances each unit on its own. For optional output costs in the
   order form, facade or agent operation, follow
   [Inventory valuation and monthly closing](../inventory/README.md#inventory-valuation-and-monthly-closing).
@@ -128,14 +140,35 @@ already recorded request is not checked again.
 
 ## Data
 
-Nine tables with tenant and company ownership; product, resource and Inventory
-references are opaque IDs the sibling facades validated (no SQL dependence on
-their tables, no cross-container reference). PostgreSQL refuses UPDATE, DELETE
-and TRUNCATE on executions and overrides. Every saved row is audited with
-complete old/new data. `factory.production_order` contributes a `SeedMode::Production`
+Thirteen tables with tenant and company ownership; product, sales order, resource and Inventory
+references are opaque IDs validated through facades or staged domain events (no SQL dependence on
+sibling tables, no cross-container reference). PostgreSQL refuses UPDATE, DELETE
+and TRUNCATE on executions, overrides and Work in Progress relief entries. Every saved row is audited with
+complete old/new data. `factory_production_orders` is declared in `base/grid` and `base/records` (`/factory/orders/{id}`), so shared record panels such as documents and activity attach to any production order without extra tables. `factory.production_order` contributes a `SeedMode::Production`
 Workflow flow seed (`factory-production-order-flow-v1`); there is no sample data
 seed, domain CSS or JavaScript.
 Reviewed agent operations are described below.
+
+## Custom jobs and Work in Progress relief
+
+`factory/production_execution.sales_orders` subscribes to `commerce/sales.order_confirmed`, `commerce/sales.order_status_changed`, `commerce/sales.delivery_delivered` and `commerce/sales.return_received` (version 1), staging confirmed customer order lines and delivery/return quantities without adding any Cargo, descriptor or SQL dependency on Commerce. Delivery and return events hand off to the queue worker `factory/production_execution/wip-relief` under the `factory-production-execution` system principal (`factory.production-execution.configuration.manage`).
+
+Physical stock valuation in `factory/inventory` stays 1:1 with on-hand stock. For a custom job (an order without formula/routing revisions; while open, also without a stocked `factory_inventory_finished_yields` link), `ProductionExecution` tracks cumulative relieved Work in Progress in the append-only `factory_production_wip_reliefs` table and records `factory/production_execution.wip_cost_posted` (version 1) inside the same `MutationTransaction`:
+
+- **Idempotency key and subject.** `Event::key` and payload `movement_id` are `wip_relief:<wip_relief_id>`; `Event::subject` is `production_order:<company_id>:<order_id>`.
+- **Account roles and sign convention.** `account_role = "work_in_progress"`, `counterpart_role = "cost_of_goods_sold"`. Matching `factory/inventory.cost_posted`, negative `amount` decreases Work in Progress (`debit cost_of_goods_sold`, `credit work_in_progress`) and positive `amount` on a sales return restores Work in Progress (`debit work_in_progress`, `credit cost_of_goods_sold`).
+- **Proportional relief and exact remainder (Platform ADR 48).** Open custom orders linked to a confirmed sales order line relieve `unabsorbed_wip` proportionally to `delivered_quantity / ordered_quantity` using Core `Places::rest` (and `Places::split` when multiple open orders share one sales line), so the delivery that completes ordered quantity takes the exact currency remainder with zero rounding drift.
+- **Complete relief on `end_order`.** Ending a custom order (`order.end`, `end_order`, or `End order` on `/factory/orders/{id}`) relieves 100% of any remaining un-relieved Work in Progress to `cost_of_goods_sold` (`reason = "order_ended"`), covering standalone custom jobs, cancelled customer orders or lines, and jobs closed short of full delivery.
+- **Costs that change later.** When a settled or revised cost basis, landed cost, revaluation or month close adds a later entry against a job's Work in Progress, Inventory enqueues the same worker in that transaction, and it relieves the difference (`reason = "cost_adjustment"`) on an ended job, or in proportion on a delivered sales line.
+- **Returns recorded in a later run.** An output line with no typed cost, for a material the custom job has already drawn, is valued at the unit cost the job drew it at, so an offcut returned on its own neither books at zero nor dilutes the material's average cost.
+- **Returns keep the rate they were booked at.** A returned offcut is not repriced by a later change to an earlier cost. Both a return in the same run and a later output-only return are booked into stock at the cost known at completion, and the sequential average-cost replay keeps an explicit inflow cost as booked (`inventory/README.md`). If the cost of an earlier receipt is then revised (`record_cost_basis`, landed cost, revaluation or month close), the offcut keeps its booked rate, so the custom job takes the whole revision on the quantity it drew and relieves that difference to `cost_of_goods_sold`, including the share for material that went back to stock.
+
+Run `job-shop-orders` on a freshly migrated disposable database to exercise the full custom job-shop flow (raw-material receipt, confirmed sales order intake, one-click custom job creation with zero catalogue setup, unrouted offcut-return transform at exact WACD, inline worker time, viewer cost privacy, partial deliveries, sales return reversal, ADR 48 remainder, cancelled-order and short-delivered `end_order` relief, late-cost relief, a later offcut return, a finished-yield job relieved at end, standalone custom steps and SQL immutability):
+
+```sh
+BILIBI_FACTORY_FIXTURE=disposable CARGO_TARGET_DIR="$HOME/.cache/bilibi-platform/target" \
+  cargo run --manifest-path fixtures/walkthrough/Cargo.toml --bin job-shop-orders
+```
 
 ## Shop-floor capture (XP2)
 
@@ -193,12 +226,12 @@ The XP2 executable checks code normalization/immutability/deactivation, wastage 
 
 ## Shop floor
 
-`/factory/floor` (Production → Shop floor) requires `factory.production-execution.floor.view`. The order picker searches code and demand ref and pages every match at 25, 50 or 100. Pick an order, then a run; the `order` and `run` query parameters restore the selection, and the search stays in the query. XP3 renders native-unit run yield, wastage and output measurements with their correction chains and range flags. Draft request IDs survive validation refusals and duplicate submissions. Labour is available on the selected order before or after selecting a run: clock in/out, closed-time totals per run, supervisor worker selection, finished entries and correction chains. See [capture and its grants](#shop-floor-capture-xp2) for write access.
+`/factory/floor` (Production → Shop floor) requires `factory.production-execution.floor.view`. The order picker searches code, description, demand ref and sales order number, and pages every match at 25, 50 or 100. Pick an order, then a run; the `order` and `run` query parameters restore the selection, and the search stays in the query. XP3 renders native-unit run yield, wastage and output measurements with their correction chains and range flags. Draft request IDs survive validation refusals and duplicate submissions. Labour is available on the selected order before or after selecting a run: clock in/out, closed-time totals per run, supervisor worker selection, finished entries and correction chains. See [capture and its grants](#shop-floor-capture-xp2) for write access.
 
 
 Timestamps use Base Datetime's display policy and shared timestamp component. `src/web/time.rs` is the private company-time entry contract: company/local display reads entered wall time in the company zone; UTC display reads UTC. A daylight-saving gap is refused and a fold picks the earlier instant. An unchanged minute input keeps the original seconds and subsecond precision.
 
-The selected order's **Print traveller** action opens a private PDF. The order snapshot keeps its order reference, product identity, formula and routing versions, operation codes in routing sequence, and any demand reference. The reviewed order creation operation also accepts an optional `work_plan` with an exact `target_quantity` and active `target_unit_id` together, `due_on` as a calendar date, and `instructions` keyed by operation code. It freezes the unit code and each instruction when it saves the order. Editing a product routing does not change existing orders or their travellers. An order saved before travellers existed gets one during the upgrade, from its own routing version and the company name at that time, with no quantity, unit, due date or instructions.
+The selected order's **Print traveller** action opens a private PDF. The sheet shows the order reference, the item (product code and name, or a custom job's description), the formula and routing versions when the order has them, its operation or custom step codes in sequence, and any demand reference. The reviewed order creation operation also accepts an optional `work_plan` with an exact `target_quantity` and active `target_unit_id` together, `due_on` as a calendar date, and `instructions` keyed by operation code. A custom job instead takes `steps` (up to 200, each a unique `code` with optional `instructions`) and may name its unit as `target_unit_code` in place of `target_unit_id`. It freezes the unit code and each instruction when it saves the order. Editing a product routing does not change existing orders or their travellers. An order saved before travellers existed gets one during the upgrade, from its own routing version and the company name at that time, with no quantity, unit, due date or instructions.
 
 English and Bahasa Melayu layouts ship with the module. Layout revisions use Base Templates and render offline through Base Artifacts. The PDF uses the selected company's language and the floor's existing viewing permission. If an override exceeds the HTML render limit for an order, the PDF uses the packaged layout for that language.
 
@@ -223,7 +256,7 @@ H6 adds headless order creation, lifecycle transitions, live completion and hold
 
 | Operation under `factory.production_execution.` | Access |
 | --- | --- |
-| `order.list` (optional `status`, `kind`, `search`, `limit`, `offset`), `order.get` | `floor.view` |
+| `order.list` (optional `status`, `kind`, `search`, `limit`, `offset`), `order.get`, `sales_order.list` (optional `sales_order_id`, `search`, `open_only`, `limit`) | `floor.view` (`order.get` adds `material_costs` and `wip_reliefs` when the caller also holds `factory.inventory.configuration.view`) |
 | `execution.list`, `execution.list_in_range`, `execution.get`, `hold_override.list` | `floor.view` |
 | `order.create`, `order.release`, `order.start`, `order.end`, `operation.complete` | Reviewed safe write; `configuration.manage` and the facade's sibling grants |
 
@@ -245,9 +278,9 @@ To exercise HTTP/MCP too, start `bilibi-web run` against that same database and 
 
 ## Production Orders UI
 
-`/factory/orders` (Production → Production orders) and `/factory/orders/{id}` deliver the full Production Order lifecycle UI (`Create`, `Release`, `Start`, `Record execution`, `End/Close`) and `Status history` (`History` timeline via `order_history`) using Platform `base/ui` components only (`PageVariant::List`/`Detail`, `FilterToolbar`, `FlexTable`, `History`, `Pagination`, `RecordPicker`, `Combobox`, `Modal`, `ConfirmDialog`, `Facts`, `StatStrip`, `Fold`, `ErrorSummary`, `BackLink`). Create order searches defined products and units and keeps the selected value when it is outside the current page. Formula and routing revisions of the selected product stay on the latest 500. An imported order still at Created shows Imported and does not offer Release. Every lifecycle and execution write calls the shared operation contract through `PageContracts`, declared in `PAGE_WRITES`.
+`/factory/orders` (Production → Production orders) and `/factory/orders/{id}` deliver the full Production Order lifecycle UI (`Create`, `Release`, `Start`, `Record execution`, `End/Close`), a `Confirmed sales orders` tab (`?tab=sales_orders`) with one-click order creation, a `Production orders` embed on `commerce/sales.order`, live `Material cost` and custom-job Work in Progress relief figures (visible with `factory.inventory.configuration.view`), inline worker `Time` capture (`Clock in`, `Clock out`, `Record time`), and `Status history` (`History` timeline via `order_history`) using Platform `base/ui` components only (`PageVariant::List`/`Detail`, `Tabs`, `FilterToolbar`, `FlexTable`, `History`, `Pagination`, `RecordPicker`, `RecordLink`, `Combobox`, `Modal`, `ConfirmDialog`, `Facts`, `StatStrip`, `Fold`, `ErrorSummary`, `BackLink`). Create order supports both `Custom job` and `From product definition` modes, searches defined products and units, and keeps the selected value when it is outside the current page. Formula and routing revisions of the selected product stay on the latest 500. An imported order still at Created shows Imported and does not offer Release. Every lifecycle, execution and time write calls the shared operation contract through `PageContracts`, declared in `PAGE_WRITES`.
 
-`/factory/orders/{id}` also mounts any registered `EMBEDS` contribution with `EmbedContext::Record { kind: "factory/production_order" }` admitted for the viewer (`Access`: capabilities, operator, or owner). Contributions with `slot: "record.production_order.actions"` mount inside the page header actions via `LivePanelAnchor`, and all other slots mount in `LivePanelStack` at the bottom of the page. Each embed receives `id`, `order_id`, `company_id`, `panel` (the root DOM element ID), and `kinds` (`"factory_production_orders"`) in `request.path`.
+`/factory/orders/{id}` also mounts any registered `EMBEDS` contribution with `EmbedContext::Record { kind: "factory/production_order" | "factory_production_orders" }` (or wildcard `kind: "*"` on generic record slots `record.documents` and `record.activities`) admitted for the viewer (`Access`: capabilities, operator, or owner), including Platform record panels such as documents and activity. Contributions with `slot: "record.production_order.actions"` mount inside the page header actions via `LivePanelAnchor`, and all other slots mount in `LivePanelStack` at the bottom of the page. Each embed receives `id`, `order_id`, `company_id`, `panel` (the root DOM element ID), `kind` and `kinds` (`"factory_production_orders"`) in `request.path`.
 
 Run `lifecycle-and-editor` from `fixtures/walkthrough` on a freshly migrated disposable database to verify the guided Formula & Routing editor, BOM properties, full Production Order lifecycle transitions, live operation execution posting, closed-order refusal, and full AI parity; set `BILIBI_LIFECYCLE_SERVE=yes` to keep the composed app running for interactive browser verification.
 

@@ -4,9 +4,10 @@ use serde::{Deserialize, Serialize};
 use std::time::SystemTime;
 
 /// What a production order stands for: one customer order or one batch.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum OrderKind {
+    #[default]
     Order,
     Batch,
 }
@@ -63,8 +64,10 @@ impl OrderStatus {
     }
 }
 
-/// An order or batch carrying the exact formula and routing revisions it was
-/// created with; they never change.
+/// A production order or batch: either bound to exact published formula and
+/// routing revisions (`product_id`, `formula_version`, `routing_version`), or
+/// a custom make-to-order job carrying a plain `description` and optional
+/// confirmed sales order line link.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Order {
     pub id: i64,
@@ -73,9 +76,13 @@ pub struct Order {
     pub kind: OrderKind,
     pub status: OrderStatus,
     pub version: i32,
-    pub product_id: i64,
-    pub formula_version: i32,
-    pub routing_version: i32,
+    pub product_id: Option<i64>,
+    pub formula_version: Option<i32>,
+    pub routing_version: Option<i32>,
+    pub description: Option<String>,
+    pub sales_order_id: Option<i64>,
+    pub sales_order_line_number: Option<i32>,
+    pub sales_order_number: Option<String>,
     pub demand_ref: Option<String>,
     /// `live` for an order created here, `import` for one brought in from
     /// another system. An imported order is not released here.
@@ -83,6 +90,13 @@ pub struct Order {
     pub released_at: Option<SystemTime>,
     pub started_at: Option<SystemTime>,
     pub ended_at: Option<SystemTime>,
+}
+
+impl Order {
+    /// Whether this order runs without frozen formula and routing revisions.
+    pub fn is_custom(&self) -> bool {
+        self.formula_version.is_none() && self.routing_version.is_none()
+    }
 }
 
 /// Filter and pagination parameters for listing production orders.
@@ -102,17 +116,57 @@ pub struct OrderPage {
     pub total: i64,
 }
 
-/// Attributes of a new order. `demand_ref` is an opaque reference to the
-/// demand source.
-#[derive(Clone, Debug)]
+/// Attributes of a new order. Supply either `product_id` + `formula_version` +
+/// `routing_version` for a defined product run, or `description` /
+/// `sales_order_id` + `sales_order_line_number` for a custom job.
+#[derive(Clone, Debug, Default)]
 pub struct NewOrder {
     pub code: String,
     pub kind: OrderKind,
-    pub product_id: i64,
-    pub formula_version: i32,
-    pub routing_version: i32,
+    pub product_id: Option<i64>,
+    pub formula_version: Option<i32>,
+    pub routing_version: Option<i32>,
+    pub description: Option<String>,
+    pub sales_order_id: Option<i64>,
+    pub sales_order_line_number: Option<i32>,
     pub demand_ref: Option<String>,
     pub work_plan: crate::traveller::WorkPlan,
+}
+
+/// One confirmed customer sales order line staged from `commerce/sales` events,
+/// together with any production orders opened for it.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct StagedSalesOrderLine {
+    pub sales_order_id: i64,
+    pub sales_order_number: String,
+    pub sales_order_status: String,
+    pub customer_code: Option<String>,
+    pub eta: Option<String>,
+    pub line_number: i32,
+    pub product_id: Option<i64>,
+    pub product_code: Option<String>,
+    pub description: Option<String>,
+    pub unit: String,
+    pub ordered_quantity: String,
+    pub delivered_quantity: String,
+}
+
+/// One immutable custom-job Work in Progress relief entry.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct WipRelief {
+    pub id: i64,
+    pub order_id: i64,
+    pub order_code: String,
+    pub sales_order_id: Option<i64>,
+    pub sales_order_line_number: Option<i32>,
+    pub reason: String,
+    pub currency_code: String,
+    /// Positive when WIP relieved to `cost_of_goods_sold`; negative when a
+    /// sales return reversed relieved WIP on an open job.
+    pub relieved_amount: String,
+    pub effective_date: String,
+    pub period: String,
+    pub recorded_at: SystemTime,
 }
 
 /// Where a completion came from. An import needs the import capability.
@@ -152,13 +206,14 @@ pub struct HoldOverrideRequest {
     pub approver: Option<Approver>,
 }
 
-/// One completed routed operation, live or imported. `request_id` is the
-/// company-unique retry key.
+/// One completed operation, live or imported. `request_id` is the
+/// company-unique retry key. On custom orders without a routing revision,
+/// `resource_id` is optional.
 #[derive(Clone, Debug)]
 pub struct Completion {
     pub request_id: String,
     pub operation_code: String,
-    pub resource_id: i64,
+    pub resource_id: Option<i64>,
     pub operator_type: String,
     pub operator_id: i64,
     pub started_at: SystemTime,
@@ -178,7 +233,7 @@ pub struct Execution {
     pub request_id: String,
     pub source: Source,
     pub operation_code: String,
-    pub resource_id: i64,
+    pub resource_id: Option<i64>,
     pub operator_type: String,
     pub operator_id: i64,
     pub started_at: SystemTime,
@@ -188,8 +243,8 @@ pub struct Execution {
     pub variance: Option<Variance>,
     pub evidence: String,
     pub inventory_transaction_id: i64,
-    pub formula_version: i32,
-    pub routing_version: i32,
+    pub formula_version: Option<i32>,
+    pub routing_version: Option<i32>,
 }
 
 /// A bounded page of completed executions. Pass `next_cursor` unchanged to

@@ -17,8 +17,8 @@ use tokio_postgres::{GenericClient, Row, Transaction};
 pub(crate) const ORDER_SUBJECT: &str = "factory.production_order";
 pub(crate) const ORDER_FLOW: &str = "factory.production_order";
 
-const ORDER_COLUMNS: &str =
-    "id,company_id,code,kind,status,version,product_id,formula_version,routing_version,demand_ref,origin,released_at,started_at,ended_at";
+pub(crate) const ORDER_COLUMNS: &str =
+    "id,company_id,code,kind,status,version,product_id,formula_version,routing_version,description,sales_order_id,sales_order_line_number,sales_order_number,demand_ref,origin,released_at,started_at,ended_at";
 const ORDER_AUDIT_PROJECTION: &str = "(to_jsonb(factory_production_orders) - 'traveller') || jsonb_build_object('traveller', jsonb_build_object('line_count', jsonb_array_length(traveller->'operations'), 'fingerprint', encode(sha256(convert_to(traveller::text,'UTF8')),'hex')))";
 pub(crate) const EXECUTION_COLUMNS: &str = "id,company_id,order_id,request_id,request_fingerprint,source,operation_code,resource_id,operator_type,operator_id,started_at,completed_at,inputs,outputs,variance,evidence,inventory_transaction_id,formula_version,routing_version";
 
@@ -30,7 +30,7 @@ fn source(name: &str) -> Result<Source> {
     }
 }
 
-fn order(row: &Row) -> Result<Order> {
+pub(crate) fn order(row: &Row) -> Result<Order> {
     Ok(Order {
         id: row.get("id"),
         company_id: row.get("company_id"),
@@ -41,6 +41,10 @@ fn order(row: &Row) -> Result<Order> {
         product_id: row.get("product_id"),
         formula_version: row.get("formula_version"),
         routing_version: row.get("routing_version"),
+        description: row.get("description"),
+        sales_order_id: row.get("sales_order_id"),
+        sales_order_line_number: row.get("sales_order_line_number"),
+        sales_order_number: row.get("sales_order_number"),
         demand_ref: row.get("demand_ref"),
         origin: source(row.get("origin"))?,
         released_at: row.get("released_at"),
@@ -167,6 +171,25 @@ pub(crate) async fn list_orders(
         .collect()
 }
 
+pub(crate) async fn list_orders_for_sales_order(
+    client: &(impl GenericClient + Sync),
+    scope: &Scope,
+    company: i64,
+    sales_order_id: i64,
+) -> Result<Vec<Order>> {
+    let sql = format!(
+        "SELECT {ORDER_COLUMNS} FROM factory_production_orders
+         WHERE tenant_id = $1 AND company_id = $2 AND sales_order_id = $3
+         ORDER BY sales_order_line_number ASC, id DESC"
+    );
+    client
+        .query(&sql, &[&scope.tenant(), &company, &sales_order_id])
+        .await?
+        .iter()
+        .map(order)
+        .collect()
+}
+
 pub(crate) async fn list_orders_filtered(
     client: &(impl GenericClient + Sync),
     scope: &Scope,
@@ -197,25 +220,23 @@ pub(crate) async fn list_orders_filtered(
             )
         });
     let offset = filter.offset.max(0);
-    let total: i64 = client
-        .query_one(
-            "SELECT count(*) FROM factory_production_orders
+    let predicate = "FROM factory_production_orders
              WHERE tenant_id=$1 AND company_id = ANY($2)
                AND ($3::text IS NULL OR status=$3)
                AND ($4::text IS NULL OR kind=$4)
-               AND ($5::text IS NULL OR code ILIKE $5 ESCAPE '\\' OR COALESCE(demand_ref,'') ILIKE $5 ESCAPE '\\')",
+               AND ($5::text IS NULL
+                    OR code ILIKE $5 ESCAPE '\\'
+                    OR COALESCE(description,'') ILIKE $5 ESCAPE '\\'
+                    OR COALESCE(demand_ref,'') ILIKE $5 ESCAPE '\\'
+                    OR COALESCE(sales_order_number,'') ILIKE $5 ESCAPE '\\')";
+    let total: i64 = client
+        .query_one(
+            &format!("SELECT count(*) {predicate}"),
             &[&scope.tenant(), &companies, &status, &kind, &search],
         )
         .await?
         .get(0);
-    let sql = format!(
-        "SELECT {ORDER_COLUMNS} FROM factory_production_orders
-         WHERE tenant_id=$1 AND company_id = ANY($2)
-           AND ($3::text IS NULL OR status=$3)
-           AND ($4::text IS NULL OR kind=$4)
-           AND ($5::text IS NULL OR code ILIKE $5 ESCAPE '\\' OR COALESCE(demand_ref,'') ILIKE $5 ESCAPE '\\')
-         ORDER BY id DESC LIMIT $6 OFFSET $7"
-    );
+    let sql = format!("SELECT {ORDER_COLUMNS} {predicate} ORDER BY id DESC LIMIT $6 OFFSET $7");
     let orders = client
         .query(
             &sql,
