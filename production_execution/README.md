@@ -93,7 +93,7 @@ for outputs only, `record_production_consumption_on` for inputs only). Inventory
 still applies company and idempotency checks and the applicable ordinary or import capability; its
 transaction `request_id` is `pe:<request_id>` and carries the run's context
 (`operation_execution` = the request ID, `order_or_batch` = the order code,
-`work_centre` = the resource ID). The company row lock serializes concurrent
+`work_centre` = the resource code). The company row lock serializes concurrent
 retries.
 
 ## Material holds

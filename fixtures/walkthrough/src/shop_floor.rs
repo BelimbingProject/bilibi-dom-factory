@@ -279,6 +279,14 @@ async fn main() -> Result<(), Error> {
     let root = pe
         .record_wastage(db, &manager, 1, run, &waste("xp2-waste", "2"))
         .await?;
+    let root_tx = inv
+        .get_transaction(
+            db,
+            &admin,
+            1,
+            root["inventory_transaction_id"].as_i64().unwrap(),
+        )
+        .await?;
     verify(
         "consumption exact quantity and recorder",
         exact(&root, "quantity", "2")
@@ -288,6 +296,7 @@ async fn main() -> Result<(), Error> {
             && root["occurred_at"]
                 .as_str()
                 .is_some_and(|s| s.contains('T'))
+            && root_tx.context.get("work_centre").map(String::as_str) == Some("R1")
             && number(
                 &inv.get_stock_position(db, &admin, 1, item, location)
                     .await?
@@ -348,7 +357,8 @@ async fn main() -> Result<(), Error> {
                 .await?;
             verify(
                 "ledger corrections link root",
-                posting.corrects_transaction_id == root["inventory_transaction_id"].as_i64(),
+                posting.corrects_transaction_id == root["inventory_transaction_id"].as_i64()
+                    && posting.context.get("work_centre").map(String::as_str) == Some("R1"),
             )?;
         }
         let y = pe.get_run_yield(db, &admin, 1, run).await?;

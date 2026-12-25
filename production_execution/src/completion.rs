@@ -64,6 +64,9 @@ struct Request {
     source: Source,
     operation_code: String,
     resource_id: i64,
+    /// Excluded from the retry fingerprint so code edits keep retries valid.
+    #[serde(skip)]
+    resource_code: String,
     operator_type: String,
     operator_id: i64,
     started_at: SystemTime,
@@ -238,7 +241,7 @@ fn validate(
     selected: &SelectedRevisions,
     source: Source,
     completion: &Completion,
-) -> Result<(Request, Option<i64>)> {
+) -> Result<Request> {
     let operation = selected
         .routing
         .operations
@@ -276,26 +279,24 @@ fn validate(
     {
         return Err(Error::InvalidExecution);
     }
-    Ok((
-        Request {
-            request_id: completion.request_id.clone(),
-            source,
-            operation_code: completion.operation_code.clone(),
-            resource_id: completion.resource_id,
-            operator_type: completion.operator_type.clone(),
-            operator_id: completion.operator_id,
-            started_at: completion.started_at,
-            completed_at: completion.completed_at,
-            inputs,
-            outputs,
-            variance: completion.variance.clone(),
-            derived_variance: false,
-            hold_override,
-            evidence: completion.evidence.clone(),
-            holds,
-        },
-        Some(completion.resource_id),
-    ))
+    Ok(Request {
+        request_id: completion.request_id.clone(),
+        source,
+        operation_code: completion.operation_code.clone(),
+        resource_id: completion.resource_id,
+        resource_code: String::new(),
+        operator_type: completion.operator_type.clone(),
+        operator_id: completion.operator_id,
+        started_at: completion.started_at,
+        completed_at: completion.completed_at,
+        inputs,
+        outputs,
+        variance: completion.variance.clone(),
+        derived_variance: false,
+        hold_override,
+        evidence: completion.evidence.clone(),
+        holds,
+    })
 }
 
 /// A stock entry that moved stock into the identity: positive, not a
@@ -490,7 +491,7 @@ impl Completer {
             context: BTreeMap::from([
                 ("operation_execution".to_owned(), request.request_id.clone()),
                 ("order_or_batch".to_owned(), order.code.clone()),
-                ("work_centre".to_owned(), request.resource_id.to_string()),
+                ("work_centre".to_owned(), request.resource_code.clone()),
             ]),
             ..PostingRequest::default()
         };
@@ -645,7 +646,7 @@ impl Completer {
                 )
                 .await?
         };
-        let (mut request, resource) = validate(scope, &selected, source, completion)?;
+        let mut request = validate(scope, &selected, source, completion)?;
         // A live transform whose recorded lines are the formula's own
         // quantities explains its native-unit differences from the formula;
         // an import keeps the caller's variance, because its formula unit
@@ -678,20 +679,19 @@ impl Completer {
             .await?;
             request.derived_variance = request.variance.is_some();
         }
-        if let Some(resource) = resource {
-            if source == Source::Import {
-                let import = self
-                    .inventory
-                    .production_import(scope, company, &AUTHORITY)?;
-                self.product_definition
-                    .get_import_resource_on(client, &import, resource)
-                    .await?;
-            } else {
-                self.product_definition
-                    .get_resource_on(client, scope, company, resource)
-                    .await?;
-            }
-        }
+        let resource = if source == Source::Import {
+            let import = self
+                .inventory
+                .production_import(scope, company, &AUTHORITY)?;
+            self.product_definition
+                .get_import_resource_on(client, &import, request.resource_id)
+                .await?
+        } else {
+            self.product_definition
+                .get_resource_on(client, scope, company, request.resource_id)
+                .await?
+        };
+        request.resource_code = resource.code.trim().to_owned();
         Ok((order, request))
     }
 

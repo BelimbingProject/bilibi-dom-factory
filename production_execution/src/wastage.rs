@@ -197,7 +197,8 @@ impl ProductionExecution {
             let posted=if correction.is_some() && delta.is_zero(){None}else{
                 let execution=orders::get_execution(tx.sql(),scope,company,capture::id(&row,"execution_id")?).await?;
                 let order=orders::get_order(tx.sql(),scope,company,execution.order_id).await?;
-                let mut context=BTreeMap::new();context.insert("operation_execution".into(),execution.request_id);context.insert("order_or_batch".into(),order.code);context.insert("work_centre".into(),execution.resource_id.to_string());
+                let resource=self.completer.product_definition.get_resource_on(tx.sql(),scope,company,execution.resource_id).await?;
+                let mut context=BTreeMap::new();context.insert("operation_execution".into(),execution.request_id);context.insert("order_or_batch".into(),order.code);context.insert("work_centre".into(),resource.code.trim().to_owned());
                 let evidence=format!("Wastage {}: {}{}",reason["code"].as_str().unwrap(),reason["label"].as_str().unwrap(),row["note"].as_str().map(|n|format!(" — {n}")).unwrap_or_default());
                 let at=row["occurred_at"].as_str().unwrap();
                 let effective_at=tx.sql().query_one("SELECT $1::text::timestamptz",&[&at]).await?.get(0);
