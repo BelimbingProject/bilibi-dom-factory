@@ -1,7 +1,7 @@
 //! Stock leaving when a tracked finished good is delivered.
 //!
-//! Commerce records `commerce/sales.delivery_delivered` version 1, one event
-//! per line. This module subscribes by that name. It does not name Commerce's
+//! Commerce records `commerce/sales.delivery_delivered` versions 1 and 2, one
+//! event per line. This module subscribes by that name. It does not name Commerce's
 //! crate or read Commerce's tables. Product Definition records which item a
 //! product yields; a delivery of any other product is acknowledged and does
 //! not move stock.
@@ -21,7 +21,9 @@ use serde_json::{json, Value};
 use std::{collections::BTreeMap, time::SystemTime};
 use tokio_postgres::{Row, Transaction};
 
+mod lots;
 mod posting;
+pub use lots::DeliveryLot;
 pub(crate) use posting::worker_service;
 
 pub const EVENT: &str = "commerce/sales.delivery_delivered";
@@ -36,7 +38,7 @@ const YIELD: &str = "factory_inventory_finished_yields";
 const DEFINITION_MANAGE: &str = "factory.product-definition.configuration.manage";
 
 inventory::submit! { Contribution::new(SUBSCRIBERS, SUBSCRIBER, Provenance { module: "factory/inventory", source: file!(), line: line!() }, &Subscriber {
-    events: &[On { event: EVENT, versions: &[1] }],
+    events: &[On { event: EVENT, versions: &[1, 2] }],
     handler: &DeliveryIssues,
 }) }
 inventory::submit! { Contribution::new(WORKERS, WORKER_ID, Provenance { module: "factory/inventory", source: file!(), line: line!() }, &QueueWorker {
@@ -119,6 +121,7 @@ pub struct DeliveryDeduction {
     pub delivery_number: Option<String>,
     pub order_id: Option<i64>,
     pub order_number: Option<String>,
+    pub lots: Vec<DeliveryLot>,
     pub last_error: Option<String>,
     pub error_message: Option<String>,
     pub transaction_id: Option<i64>,
@@ -129,7 +132,7 @@ pub struct DeliveryDeduction {
 const DEDUCTION_COLUMNS: &str =
     "id,company_id,delivery_id,line_number,event_key,product_id,item_id,\
     location_id,quantity::text AS quantity,unit_code,unit_id,delivery_number,order_id,\
-    order_number,last_error,error_message,transaction_id,created_at,updated_at";
+    order_number,lots,last_error,error_message,transaction_id,created_at,updated_at";
 
 fn read_deduction_row(row: &Row) -> DeliveryDeduction {
     DeliveryDeduction {
@@ -147,6 +150,7 @@ fn read_deduction_row(row: &Row) -> DeliveryDeduction {
         delivery_number: row.get("delivery_number"),
         order_id: row.get("order_id"),
         order_number: row.get("order_number"),
+        lots: lots::from_json(row.get("lots")),
         last_error: row.get("last_error"),
         error_message: row.get("error_message"),
         transaction_id: row.get("transaction_id"),
@@ -167,6 +171,7 @@ struct Accepted {
     delivery_number: Option<String>,
     order_id: Option<i64>,
     order_number: Option<String>,
+    lots: Vec<DeliveryLot>,
 }
 
 impl Inventory {
@@ -376,6 +381,7 @@ impl Inventory {
         if unit_code.chars().count() > 32 {
             return Err(invalid("unit", "should be at most 32 character(s)"));
         }
+        let lots = lots::parse_event_lots(line, quantity)?;
         bilibi_company::require_writable_in(sql, tenant, company_id, true).await?;
         Ok(Some(Accepted {
             company_id,
@@ -389,6 +395,7 @@ impl Inventory {
             delivery_number: label(payload.get("delivery_number")),
             order_id: present_id(payload.get("order_id"), "order_id")?,
             order_number: label(payload.get("order_number")),
+            lots,
         }))
     }
 
@@ -513,7 +520,7 @@ impl Inventory {
         let row = tx
             .sql()
             .query_opt(
-                "SELECT item_id,quantity::text AS quantity,unit_code,event_key,delivery_id,delivery_number,line_number,order_id,order_number,transaction_id FROM factory_inventory_delivery_deductions WHERE tenant_id=$1 AND company_id=$2 AND id=$3 FOR UPDATE",
+                "SELECT item_id,quantity::text AS quantity,unit_code,event_key,delivery_id,delivery_number,line_number,order_id,order_number,lots,transaction_id FROM factory_inventory_delivery_deductions WHERE tenant_id=$1 AND company_id=$2 AND id=$3 FOR UPDATE",
                 &[&tenant, &company_id, &deduction_id],
             )
             .await?
@@ -531,7 +538,7 @@ impl Inventory {
         let material = tx
             .sql()
             .query_opt(
-                "SELECT id, retired_at IS NOT NULL AS retired FROM factory_inventory_materials WHERE tenant_id=$1 AND company_id=$2 AND item_id=$3",
+                "SELECT id, retired_at IS NOT NULL AS retired FROM factory_inventory_materials WHERE tenant_id=$1 AND company_id=$2 AND item_id=$3 FOR UPDATE",
                 &[&tenant, &company_id, &item_id],
             )
             .await?
@@ -542,9 +549,23 @@ impl Inventory {
         let material_id: i64 = material.get("id");
         let location_id = self.issue_location(tx.sql(), scope, company_id).await?;
         let unit_code: String = row.get("unit_code");
-        let unit_id = posted_unit(tx.sql(), tenant, company_id, material_id, &unit_code).await?;
+        let unit_id =
+            lots::posted_unit(tx.sql(), tenant, company_id, material_id, &unit_code).await?;
         let quantity = Decimal::from_str(row.get::<_, String>("quantity").trim())
             .map_err(|_| invalid("quantity", "must be a positive decimal"))?;
+        let explicit_lots = lots::from_json(row.get("lots"));
+        let lines = lots::resolve_stock_lines(
+            tx.sql(),
+            tenant,
+            company_id,
+            item_id,
+            material_id,
+            location_id,
+            quantity,
+            unit_id,
+            &explicit_lots,
+        )
+        .await?;
         let delivery_id: i64 = row.get("delivery_id");
         let delivery_number: Option<String> = row.get("delivery_number");
         let line_number: i32 = row.get("line_number");
@@ -566,14 +587,7 @@ impl Inventory {
                 order_id,
             ),
             context,
-            lines: vec![crate::StockLine {
-                item_id,
-                location_id: Some(location_id),
-                quantity,
-                unit_id,
-                observation: crate::Observation::Declared,
-                ..crate::StockLine::default()
-            }],
+            lines,
             ..crate::PostingRequest::default()
         };
         let posted = ledger::post(
@@ -623,7 +637,7 @@ impl Inventory {
     }
 }
 
-fn invalid(field: &'static str, message: &str) -> Error {
+pub(super) fn invalid(field: &'static str, message: &str) -> Error {
     Error::Invalid(vec![FieldError {
         field,
         message: message.to_owned(),
@@ -687,44 +701,19 @@ fn deduction_evidence(
     format!("Delivered finished goods. Delivery {delivery} ({delivery_id}), line {line_number}, order {order} ({order_label}).")
 }
 
-async fn posted_unit(
-    sql: &Transaction<'_>,
-    tenant: i64,
-    company_id: i64,
-    material_id: i64,
-    unit_code: &str,
-) -> Result<Option<i64>, Error> {
-    let rows = sql
-        .query(
-            "SELECT u.id, u.id = m.native_unit_id AS native, EXISTS (SELECT 1 FROM factory_inventory_unit_conversions c WHERE c.company_id=m.company_id AND c.material_id=m.id AND c.unit_id=u.id) AS conversion FROM factory_inventory_units u JOIN factory_inventory_materials m ON m.company_id=u.company_id AND m.id=$4 WHERE u.tenant_id=$1 AND u.company_id=$2 AND u.retired_at IS NULL AND u.code=$3",
-            &[&tenant, &company_id, &unit_code, &material_id],
-        )
-        .await?;
-    let row = match rows.as_slice() {
-        [row] => row,
-        _ => return Err(invalid("unit", "does not match one unit of this material")),
-    };
-    if row.get::<_, bool>("native") {
-        Ok(None)
-    } else if row.get::<_, bool>("conversion") {
-        Ok(Some(row.get("id")))
-    } else {
-        Err(invalid("unit", "does not match one unit of this material"))
-    }
-}
-
 async fn insert_row(
     sql: &Transaction<'_>,
     tenant: i64,
     accepted: &Accepted,
 ) -> Result<Option<Change>, Error> {
     let quantity = accepted.quantity.to_string();
+    let lots = lots::to_json(&accepted.lots);
     let row = sql
         .query_opt(
             "INSERT INTO factory_inventory_delivery_deductions(\
                 tenant_id,company_id,delivery_id,line_number,event_key,product_id,item_id,\
-                location_id,quantity,unit_code,unit_id,delivery_number,order_id,order_number\
-             ) VALUES($1,$2,$3,$4,$5,$6,$7,NULL,$8::text::numeric,$9,NULL,$10,$11,$12) \
+                location_id,quantity,unit_code,unit_id,delivery_number,order_id,order_number,lots\
+             ) VALUES($1,$2,$3,$4,$5,$6,$7,NULL,$8::text::numeric,$9,NULL,$10,$11,$12,$13) \
              ON CONFLICT (company_id,delivery_id,line_number) DO UPDATE SET \
                 event_key=EXCLUDED.event_key,\
                 product_id=EXCLUDED.product_id,\
@@ -736,6 +725,7 @@ async fn insert_row(
                 delivery_number=EXCLUDED.delivery_number,\
                 order_id=EXCLUDED.order_id,\
                 order_number=EXCLUDED.order_number,\
+                lots=EXCLUDED.lots,\
                 last_error=NULL,\
                 error_message=NULL,\
                 updated_at=now() \
@@ -754,6 +744,7 @@ async fn insert_row(
                 &accepted.delivery_number,
                 &accepted.order_id,
                 &accepted.order_number,
+                &lots,
             ],
         )
         .await?;

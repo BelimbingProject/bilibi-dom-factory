@@ -179,7 +179,9 @@ async fn record_worker_error(
 fn deduction_error_code(error: &Error) -> Option<&'static str> {
     match error {
         Error::InsufficientStock => Some("insufficient_stock"),
+        Error::InsufficientIdentityStock => Some("insufficient_identity_stock"),
         Error::InsufficientUnidentifiedStock => Some("insufficient_unidentified_stock"),
+        Error::IdentityNotFound => Some("identity_not_found"),
         Error::LocationNotFound => Some("location_not_found"),
         Error::MaterialRetired => Some("material_retired"),
         Error::ConversionNotFound => Some("conversion_not_found"),
@@ -205,7 +207,9 @@ fn worker_outcome(error: Error) -> Outcome {
     match error {
         Error::CompanyArchived => Outcome::Retry("company_archived"),
         Error::InsufficientStock
+        | Error::InsufficientIdentityStock
         | Error::InsufficientUnidentifiedStock
+        | Error::IdentityNotFound
         | Error::LocationNotFound
         | Error::ConversionNotFound
         | Error::UnitRetired
