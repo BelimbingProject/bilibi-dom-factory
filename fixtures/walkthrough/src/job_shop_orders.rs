@@ -58,7 +58,7 @@ bilibi_walkthrough_fixture::inventory::submit! {
         EVENTS,
         "commerce/sales.order_confirmed",
         Provenance { module: "commerce/sales", source: file!(), line: line!() },
-        &EventType { version: 1 },
+        &EventType { version: 2 },
     )
 }
 bilibi_walkthrough_fixture::inventory::submit! {
@@ -66,7 +66,7 @@ bilibi_walkthrough_fixture::inventory::submit! {
         EVENTS,
         "commerce/sales.order_status_changed",
         Provenance { module: "commerce/sales", source: file!(), line: line!() },
-        &EventType { version: 1 },
+        &EventType { version: 2 },
     )
 }
 bilibi_walkthrough_fixture::inventory::submit! {
@@ -82,7 +82,7 @@ bilibi_walkthrough_fixture::inventory::submit! {
         EVENTS,
         "commerce/sales.return_received",
         Provenance { module: "commerce/sales", source: file!(), line: line!() },
-        &EventType { version: 1 },
+        &EventType { version: 2 },
     )
 }
 
@@ -138,6 +138,8 @@ bilibi_walkthrough_fixture::inventory::submit! {
 
 #[path = "job_shop_orders/follow_ups.rs"]
 mod follow_ups;
+#[path = "job_shop_orders/sales_versions.rs"]
+mod sales_versions;
 
 type Error = Box<dyn std::error::Error>;
 type State = Box<dyn LiveState<Scope, DbError>>;
@@ -423,6 +425,7 @@ fn sales_order_confirmed_payload(
             "quantity": qty,
             "unit": unit,
             "unit_price": "150.00",
+            "price_includes_tax": false,
         }]
     })
 }
@@ -539,6 +542,7 @@ async fn main() -> Result<(), Error> {
     let manager = login(db, app, "manager@example.test").await?;
     let viewer = login(db, app, "viewer@example.test").await?;
     let admin = login(db, app, "admin@example.test").await?;
+    sales_versions::verify_active(app, db, &admin).await?;
 
     let grants = app.services.get::<Grants>("base/authz.grants")?;
     grants
@@ -1272,7 +1276,8 @@ async fn main() -> Result<(), Error> {
                 "product_id": null,
                 "ordered_quantity": "12",
                 "quantity": "2",
-                "unit": "pcs"
+                "unit": "pcs",
+                "price_includes_tax": false
             }]
         }),
     )
@@ -1605,6 +1610,7 @@ async fn main() -> Result<(), Error> {
         },
     )
     .await?;
+    sales_versions::run(app, db, &admin, &manager, bar_material.item_id, loc_rack.id).await?;
 
     // Leave one open custom job + one open confirmed sales order line ready for interactive browser proof
     publish_event(

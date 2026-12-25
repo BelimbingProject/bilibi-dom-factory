@@ -1,11 +1,11 @@
 //! Durable Base Events subscriber for Commerce sales orders, deliveries and
 //! returns.
 //!
-//! Subscribes to `commerce/sales.order_confirmed` (v1),
-//! `commerce/sales.order_status_changed` (v1),
-//! `commerce/sales.delivery_delivered` (v1), and
-//! `commerce/sales.return_received` (v1) without naming Commerce crates or
-//! reading Commerce tables.
+//! Subscribes to `commerce/sales.order_confirmed` (v1 and v2),
+//! `commerce/sales.order_status_changed` (v1 and v2),
+//! `commerce/sales.delivery_delivered` (v1 and v2), and
+//! `commerce/sales.return_received` (v1 and v2) without naming Commerce crates
+//! or reading Commerce tables.
 use crate::{
     contributions::{FLOOR_VIEW, WIP_PRINCIPAL},
     model::StagedSalesOrderLine,
@@ -43,10 +43,22 @@ inventory::submit! {
         },
         &Subscriber {
             events: &[
-                On { event: ORDER_CONFIRMED_EVENT, versions: &[1] },
-                On { event: ORDER_STATUS_CHANGED_EVENT, versions: &[1] },
-                On { event: DELIVERY_DELIVERED_EVENT, versions: &[1] },
-                On { event: RETURN_RECEIVED_EVENT, versions: &[1] },
+                On {
+                    event: ORDER_CONFIRMED_EVENT,
+                    versions: &[1, 2],
+                },
+                On {
+                    event: ORDER_STATUS_CHANGED_EVENT,
+                    versions: &[1, 2],
+                },
+                On {
+                    event: DELIVERY_DELIVERED_EVENT,
+                    versions: &[1, 2],
+                },
+                On {
+                    event: RETURN_RECEIVED_EVENT,
+                    versions: &[1, 2],
+                },
             ],
             handler: &SalesSubscriber,
         },
@@ -121,8 +133,12 @@ fn opt_str(value: Option<&Value>, max_chars: usize) -> bilibi_database::Result<O
 }
 
 fn req_positive_decimal(value: Option<&Value>) -> bilibi_database::Result<Decimal> {
-    let text = value.and_then(Value::as_str).ok_or(DbError::Invalid)?;
-    Decimal::from_str(text.trim())
+    let raw = match value {
+        Some(Value::String(text)) => text.trim().to_owned(),
+        Some(Value::Number(num)) => num.to_string(),
+        _ => return Err(DbError::Invalid),
+    };
+    Decimal::from_str(&raw)
         .ok()
         .filter(|d| *d > Decimal::ZERO)
         .ok_or(DbError::Invalid)
@@ -133,7 +149,12 @@ async fn accept_event(
     tenant: i64,
     event: &Event,
 ) -> bilibi_database::Result<Vec<Change>> {
-    if event.id <= 0 || event.version != 1 || event.key.is_empty() || event.key.len() > 200 {
+    if event.id <= 0
+        || !matches!(event.version, 1 | 2)
+        || event.key.is_empty()
+        || event.key.len() > 200
+        || event.key.chars().any(char::is_control)
+    {
         return Err(DbError::Invalid);
     }
     match event.name.as_str() {
