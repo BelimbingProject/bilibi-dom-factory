@@ -1,11 +1,11 @@
 //! Durable Base Events subscriber for Commerce sales orders, deliveries and
 //! returns.
 //!
-//! Subscribes to `commerce/sales.order_confirmed` (v1),
-//! `commerce/sales.order_status_changed` (v1),
-//! `commerce/sales.delivery_delivered` (v1), and
-//! `commerce/sales.return_received` (v1) without naming Commerce crates or
-//! reading Commerce tables.
+//! Subscribes to `commerce/sales.order_confirmed` (v1 and v2),
+//! `commerce/sales.order_status_changed` (v1 and v2),
+//! `commerce/sales.delivery_delivered` (v1 and v2), and
+//! `commerce/sales.return_received` (v1 and v2) without naming Commerce crates
+//! or reading Commerce tables.
 use crate::{
     contributions::{FLOOR_VIEW, WIP_PRINCIPAL},
     model::StagedSalesOrderLine,
@@ -43,10 +43,22 @@ inventory::submit! {
         },
         &Subscriber {
             events: &[
-                On { event: ORDER_CONFIRMED_EVENT, versions: &[1] },
-                On { event: ORDER_STATUS_CHANGED_EVENT, versions: &[1] },
-                On { event: DELIVERY_DELIVERED_EVENT, versions: &[1] },
-                On { event: RETURN_RECEIVED_EVENT, versions: &[1] },
+                On {
+                    event: ORDER_CONFIRMED_EVENT,
+                    versions: &[1, 2],
+                },
+                On {
+                    event: ORDER_STATUS_CHANGED_EVENT,
+                    versions: &[1, 2],
+                },
+                On {
+                    event: DELIVERY_DELIVERED_EVENT,
+                    versions: &[1, 2],
+                },
+                On {
+                    event: RETURN_RECEIVED_EVENT,
+                    versions: &[1, 2],
+                },
             ],
             handler: &SalesSubscriber,
         },
@@ -133,7 +145,11 @@ async fn accept_event(
     tenant: i64,
     event: &Event,
 ) -> bilibi_database::Result<Vec<Change>> {
-    if event.id <= 0 || event.version != 1 || event.key.is_empty() || event.key.len() > 200 {
+    if event.id <= 0
+        || !matches!(event.version, 1 | 2)
+        || event.key.is_empty()
+        || event.key.len() > 200
+    {
         return Err(DbError::Invalid);
     }
     match event.name.as_str() {
@@ -203,6 +219,9 @@ async fn accept_confirmed(
              ON CONFLICT (tenant_id, company_id, sales_order_id) DO UPDATE SET
                sales_order_number = EXCLUDED.sales_order_number,
                sales_order_revision = GREATEST(factory_production_sales_orders.sales_order_revision, EXCLUDED.sales_order_revision),
+               customer_kind = COALESCE(EXCLUDED.customer_kind, factory_production_sales_orders.customer_kind),
+               customer_id = COALESCE(EXCLUDED.customer_id, factory_production_sales_orders.customer_id),
+               customer_code = COALESCE(EXCLUDED.customer_code, factory_production_sales_orders.customer_code),
                currency_code = COALESCE(EXCLUDED.currency_code, factory_production_sales_orders.currency_code),
                eta = COALESCE(EXCLUDED.eta, factory_production_sales_orders.eta),
                part_count = GREATEST(factory_production_sales_orders.part_count, EXCLUDED.part_count),
@@ -298,27 +317,37 @@ async fn accept_status_changed(
     }
     let company_id = req_i64(p.get("company_id"))?;
     let sales_order_id = req_i64(p.get("order_id"))?;
+    let sales_order_number = req_str(p.get("order_number"), 64)?;
     bilibi_company::require_writable_in(sql, tenant, company_id, true)
         .await
         .map_err(|_| DbError::Conflict)?;
 
-    let updated = sql
+    let cancelled = sql
         .query_opt(
-            "UPDATE factory_production_sales_orders
-             SET status = 'cancelled', cancelled_at = COALESCE(cancelled_at, now()), updated_at = now()
-             WHERE tenant_id = $1 AND company_id = $2 AND sales_order_id = $3 AND status <> 'cancelled'
-             RETURNING id",
-            &[&tenant, &company_id, &sales_order_id],
+            "INSERT INTO factory_production_sales_orders
+             (tenant_id, company_id, sales_order_id, sales_order_number, sales_order_revision,
+              status, part_count, cancelled_at)
+             VALUES ($1, $2, $3, $4, 1, 'cancelled', 1, now())
+             ON CONFLICT (tenant_id, company_id, sales_order_id) DO UPDATE SET
+               status = 'cancelled', cancelled_at = now(), updated_at = now()
+             WHERE factory_production_sales_orders.status <> 'cancelled'
+             RETURNING id, (xmax = 0) AS inserted",
+            &[&tenant, &company_id, &sales_order_id, &sales_order_number],
         )
         .await?;
-    let Some(row) = updated else {
+    let Some(row) = cancelled else {
         return Ok(Vec::new());
     };
     let id: i64 = row.try_get(0)?;
+    let inserted: bool = row.try_get(1)?;
     Ok(vec![Change {
         kind: STAGED_ORDER_KIND.into(),
         id,
-        old: json!({ "status": "confirmed" }),
+        old: if inserted {
+            json!({})
+        } else {
+            json!({ "status": "confirmed" })
+        },
         new: json!({ "status": "cancelled" }),
     }])
 }
