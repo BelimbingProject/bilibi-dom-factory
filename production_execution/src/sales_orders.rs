@@ -133,12 +133,8 @@ fn opt_str(value: Option<&Value>, max_chars: usize) -> bilibi_database::Result<O
 }
 
 fn req_positive_decimal(value: Option<&Value>) -> bilibi_database::Result<Decimal> {
-    let raw = match value {
-        Some(Value::String(text)) => text.trim().to_owned(),
-        Some(Value::Number(num)) => num.to_string(),
-        _ => return Err(DbError::Invalid),
-    };
-    Decimal::from_str(&raw)
+    let text = value.and_then(Value::as_str).ok_or(DbError::Invalid)?;
+    Decimal::from_str(text.trim())
         .ok()
         .filter(|d| *d > Decimal::ZERO)
         .ok_or(DbError::Invalid)
@@ -153,7 +149,6 @@ async fn accept_event(
         || !matches!(event.version, 1 | 2)
         || event.key.is_empty()
         || event.key.len() > 200
-        || event.key.chars().any(char::is_control)
     {
         return Err(DbError::Invalid);
     }
