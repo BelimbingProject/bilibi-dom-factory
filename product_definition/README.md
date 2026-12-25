@@ -27,6 +27,10 @@ Every read takes a sealed scope and company, requires
 `factory.product-definition.configuration.view`, and checks the live company.
 Every write rechecks `.manage` and the authorized writable company inside
 `MutationBoundary`. Both capabilities belong to `tenant_owner`.
+The exceptions are the sealed sibling reads: [production import reads](#production-import-reads)
+and `get_execution_resource_on`, which reads a resource inside a sibling's already
+authorized write without `.view`, given a registered Inventory `PostingAuthority`
+and a live company.
 
 - `create_definition`, `get_definition`, `list_definitions`: one definition per
   Core product and company, and one per Inventory item. The product must exist in

@@ -479,6 +479,10 @@ shared property contract through Inventory, without exposing private helpers.
 caller's client, for hold ages; `get_import_identity_last_added_on` is its
 import-sealed form, checking only the import grant like the other `get_import_*`
 reads.
+`get_production_transaction_on` reads a transaction inside a sibling's already
+authorized write without `configuration.view`: it takes the module's registered
+`PostingAuthority`, checks the live company and returns only a transaction that
+authority posted.
 
 ## Settings
 
