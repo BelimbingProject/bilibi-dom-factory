@@ -1,4 +1,4 @@
-//! Private work order travels with its saved routing and the recorded plan.
+//! Private work order travels with its saved routing or custom steps and the recorded plan.
 use crate::{
     contributions::FLOOR_VIEW,
     orders,
@@ -14,6 +14,7 @@ use bilibi_module_registry::{
     Contribution, Provenance,
 };
 use bilibi_party_ids::OrganisationId;
+use bilibi_product::Products;
 use bilibi_settings::{Settings, Target};
 use bilibi_templates::{CompiledPrint, Origin, PrintFacts, PrintValue, Problem, Templates};
 use bilibi_tenancy::{ReadClient, Scope};
@@ -32,34 +33,69 @@ pub(crate) struct TravellerLayouts {
     pub(crate) branding: Arc<Branding>,
     pub(crate) templates: Arc<Templates>,
     pub(crate) settings: Arc<Settings>,
+    pub(crate) products: Arc<Products>,
 }
 
 struct PrintOrder<'a> {
     code: &'a str,
     kind: OrderKind,
-    product_id: i64,
-    formula_version: i32,
-    routing_version: i32,
+    item_label: &'a str,
+    formula_version: Option<i32>,
+    routing_version: Option<i32>,
     demand_ref: Option<&'a str>,
     accent: bilibi_ui::Accent,
 }
 
 impl TravellerLayouts {
+    async fn resolve_item_label(
+        &self,
+        client: &(impl tokio_postgres::GenericClient + Sync),
+        scope: &Scope,
+        product_id: Option<i64>,
+        description: Option<&str>,
+    ) -> Result<String> {
+        let desc = description.map(str::trim).filter(|text| !text.is_empty());
+        if let Some(id) = product_id {
+            match self.products.get(client, scope, id).await {
+                Ok(product) => {
+                    return Ok(match desc {
+                        Some(extra) => format!("{} — {} ({extra})", product.code, product.name),
+                        None => format!("{} — {}", product.code, product.name),
+                    });
+                }
+                Err(Error::Forbidden | Error::NotFound) => {
+                    return Ok(desc
+                        .map(str::to_owned)
+                        .unwrap_or_else(|| format!("Product #{id}")));
+                }
+                Err(error) => return Err(error),
+            }
+        }
+        Ok(desc
+            .map(str::to_owned)
+            .unwrap_or_else(|| "Custom order".to_owned()))
+    }
+
     pub(crate) async fn validate(
         &self,
         client: &(impl tokio_postgres::GenericClient + Sync),
         scope: &Scope,
         company: i64,
         new: &NewOrder,
+        resolved_description: Option<&str>,
+        resolved_demand: Option<&str>,
         plan: &Traveller,
     ) -> crate::Result<()> {
+        let item_label = self
+            .resolve_item_label(client, scope, new.product_id, resolved_description)
+            .await?;
         let order = PrintOrder {
             code: &new.code,
             kind: new.kind,
-            product_id: new.product_id,
+            item_label: &item_label,
             formula_version: new.formula_version,
             routing_version: new.routing_version,
-            demand_ref: new.demand_ref.as_deref(),
+            demand_ref: resolved_demand,
             accent: self.branding.accent(client).await?,
         };
         let limit = self.html_limit(client).await?;
@@ -178,17 +214,17 @@ fn inline(
         ("number", PrintValue::Text(order.code)),
         ("kind", PrintValue::Text(kind)),
         ("issuer", PrintValue::Text(&plan.issuer)),
-        ("product", PrintValue::Integer(order.product_id)),
-        (
-            "formula",
-            PrintValue::Integer(i64::from(order.formula_version)),
-        ),
-        (
-            "routing",
-            PrintValue::Integer(i64::from(order.routing_version)),
-        ),
-        ("operations", PrintValue::Rows(&rows)),
+        ("product", PrintValue::Text(order.item_label)),
     ];
+    if let Some(formula) = order.formula_version {
+        facts.push(("formula", PrintValue::Integer(i64::from(formula))));
+    }
+    if let Some(routing) = order.routing_version {
+        facts.push(("routing", PrintValue::Integer(i64::from(routing))));
+    }
+    if !rows.is_empty() {
+        facts.push(("operations", PrintValue::Rows(&rows)));
+    }
     let quantity = plan
         .quantity
         .as_ref()
@@ -235,11 +271,19 @@ impl Download<Scope, Error> for TravellerDownload {
                 .await
                 .map_err(download_error)?;
             let layouts = &self.production.traveller_layouts;
+            let item_label = layouts
+                .resolve_item_label(
+                    &**client,
+                    scope,
+                    order.product_id,
+                    order.description.as_deref(),
+                )
+                .await?;
             let accent = layouts.branding.accent(&**client).await?;
             let header = PrintOrder {
                 code: &order.code,
                 kind: order.kind,
-                product_id: order.product_id,
+                item_label: &item_label,
                 formula_version: order.formula_version,
                 routing_version: order.routing_version,
                 demand_ref: order.demand_ref.as_deref(),

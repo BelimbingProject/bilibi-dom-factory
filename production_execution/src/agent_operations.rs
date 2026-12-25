@@ -64,6 +64,17 @@ pub(crate) fn id(input: &Value, field: &str) -> Result<i64> {
         .filter(|id| *id > 0)
         .ok_or_else(|| bilibi_agent_api::invalid(field, "must be a positive integer"))
 }
+fn opt_id(input: &Value, field: &str) -> Result<Option<i64>> {
+    match input.get(field) {
+        None | Some(Value::Null) => Ok(None),
+        _ => Ok(Some(id(input, field)?)),
+    }
+}
+fn opt_i32(input: &Value, field: &str) -> Result<Option<i32>> {
+    opt_id(input, field)?
+        .map(|n| i32::try_from(n).map_err(|_| bilibi_agent_api::invalid(field, "is too large")))
+        .transpose()
+}
 fn offset(input: &Value) -> Result<i64> {
     match &input["offset"] {
         Value::Null => Ok(0),
@@ -86,15 +97,22 @@ pub(crate) fn time(input: &Value, field: &str) -> Result<SystemTime> {
         .ok_or_else(|| bilibi_agent_api::invalid(field, "must be a date-time with offset"))
 }
 fn new_order(input: &Value) -> Result<NewOrder> {
+    let kind = match input.get("kind") {
+        None | Some(Value::Null) => OrderKind::Order,
+        Some(v) => v
+            .as_str()
+            .and_then(OrderKind::parse)
+            .ok_or_else(|| bilibi_agent_api::invalid("kind", "must be order or batch"))?,
+    };
     Ok(NewOrder {
         code: bilibi_agent_api::text_field(input, "code"),
-        kind: OrderKind::parse(&bilibi_agent_api::text_field(input, "kind"))
-            .ok_or_else(|| bilibi_agent_api::invalid("kind", "must be order or batch"))?,
-        product_id: id(input, "product_id")?,
-        formula_version: i32::try_from(id(input, "formula_version")?)
-            .map_err(|_| bilibi_agent_api::invalid("formula_version", "is too large"))?,
-        routing_version: i32::try_from(id(input, "routing_version")?)
-            .map_err(|_| bilibi_agent_api::invalid("routing_version", "is too large"))?,
+        kind,
+        product_id: opt_id(input, "product_id")?,
+        formula_version: opt_i32(input, "formula_version")?,
+        routing_version: opt_i32(input, "routing_version")?,
+        description: input["description"].as_str().map(str::to_owned),
+        sales_order_id: opt_id(input, "sales_order_id")?,
+        sales_order_line_number: opt_i32(input, "sales_order_line_number")?,
         demand_ref: input["demand_ref"].as_str().map(str::to_owned),
         work_plan: input
             .get("work_plan")
@@ -120,7 +138,7 @@ fn completion(scope: &Scope, input: &Value) -> Result<Completion> {
     Ok(Completion {
         request_id: bilibi_agent_api::text_field(input, "request_id"),
         operation_code: bilibi_agent_api::text_field(input, "operation_code"),
-        resource_id: id(input, "resource_id")?,
+        resource_id: opt_id(input, "resource_id")?,
         operator_type: "user".into(),
         operator_id: scope.user(),
         started_at: time(input, "started_at")?,
@@ -142,7 +160,9 @@ fn order_json(order: &Order) -> Value {
     json!({"id":order.id,"company_id":order.company_id,"code":order.code,"kind":order.kind,
         "status":order.status,"version":order.version,
         "product_id":order.product_id,"formula_version":order.formula_version,
-        "routing_version":order.routing_version,"demand_ref":order.demand_ref,
+        "routing_version":order.routing_version,"description":order.description,
+        "sales_order_id":order.sales_order_id,"sales_order_line_number":order.sales_order_line_number,
+        "sales_order_number":order.sales_order_number,"demand_ref":order.demand_ref,
         "released_at":order.released_at.map(instant),
         "started_at":order.started_at.map(instant),
         "ended_at":order.ended_at.map(instant)})
@@ -168,6 +188,7 @@ fn override_json(hold: &HoldOverride) -> Value {
 enum Read {
     Orders,
     Order,
+    SalesOrderLines,
     Executions,
     ExecutionsInRange,
     Execution,
@@ -187,7 +208,7 @@ impl ReadHandler for Read {
             let owner = owner()?;
             let connection = client.sql_client().await?;
             let company = id(input, "company_id")?;
-            let limit = input.get("limit").map(|_| id(input, "limit")).transpose()?;
+            let limit = opt_id(input, "limit")?;
             let value = match self {
                 Self::Orders => {
                     let status = input
@@ -228,12 +249,65 @@ impl ReadHandler for Read {
                         .orders;
                     json!(list.iter().map(order_json).collect::<Vec<_>>())
                 }
-                Self::Order => order_json(
-                    &owner
-                        .get_order_on(connection, scope, company, id(input, "order_id")?)
+                Self::Order => {
+                    let oid = id(input, "order_id")?;
+                    let ord = owner
+                        .get_order_on(connection, scope, company, oid)
                         .await
-                        .map_err(refuse)?,
-                ),
+                        .map_err(refuse)?;
+                    let mut val = order_json(&ord);
+                    let reliefs = owner
+                        .list_order_wip_reliefs_on(connection, scope, company, oid)
+                        .await
+                        .map_err(refuse)?;
+                    val["wip_reliefs"] = json!(reliefs
+                        .into_iter()
+                        .map(|r| json!({
+                            "id": r.id,
+                            "reason": r.reason,
+                            "currency_code": r.currency_code,
+                            "relieved_amount": r.relieved_amount,
+                            "effective_date": r.effective_date,
+                            "period": r.period,
+                            "recorded_at": instant(r.recorded_at),
+                        }))
+                        .collect::<Vec<_>>());
+                    if let Ok(costs) = owner
+                        .completer
+                        .inventory
+                        .order_cost_summary_on(connection, scope, company, &ord.code)
+                        .await
+                    {
+                        val["material_costs"] = json!(costs);
+                    }
+                    val
+                }
+                Self::SalesOrderLines => {
+                    let so_id = opt_id(input, "sales_order_id")?;
+                    let search = input.get("search").and_then(Value::as_str);
+                    let include_cancelled = input
+                        .get("include_cancelled")
+                        .and_then(Value::as_bool)
+                        .unwrap_or(false);
+                    let open_only = input
+                        .get("open_only")
+                        .and_then(Value::as_bool)
+                        .unwrap_or(false);
+                    let lines = owner
+                        .list_staged_sales_order_lines_on(
+                            connection,
+                            scope,
+                            company,
+                            so_id,
+                            search,
+                            include_cancelled,
+                            open_only,
+                            limit,
+                        )
+                        .await
+                        .map_err(refuse)?;
+                    json!(lines)
+                }
                 Self::Executions => json!(owner
                     .list_executions_on(connection, scope, company, id(input, "order_id")?, limit)
                     .await
@@ -250,10 +324,7 @@ impl ReadHandler for Read {
                             time(input, "from")?,
                             time(input, "to")?,
                             input["cursor"].as_str(),
-                            input
-                                .get("page_size")
-                                .map(|_| id(input, "page_size"))
-                                .transpose()?,
+                            opt_id(input, "page_size")?,
                         )
                         .await
                         .map_err(refuse)?;
@@ -306,9 +377,12 @@ impl Write {
                 if review {
                     value.as_object_mut().expect("object").remove("id");
                 }
-                Ok(
-                    json!({"summary":"Create a production order with exact definition revisions", "order":value}),
-                )
+                let summary = if order.is_custom() {
+                    "Create a custom production order"
+                } else {
+                    "Create a production order with exact definition revisions"
+                };
+                Ok(json!({"summary": summary, "order": value}))
             }
             Self::Release | Self::Start | Self::End => {
                 let (from, to, stage_field, summary) = match self {
@@ -332,14 +406,7 @@ impl Write {
                     ),
                     _ => unreachable!(),
                 };
-                let expected_version = input
-                    .get("version")
-                    .filter(|v| !v.is_null())
-                    .map(|_| {
-                        i32::try_from(id(input, "version")?)
-                            .map_err(|_| bilibi_agent_api::invalid("version", "is too large"))
-                    })
-                    .transpose()?;
+                let expected_version = opt_i32(input, "version")?;
                 let order = owner
                     .transition_order_on(
                         tx,
@@ -499,6 +566,9 @@ fn object(required: &[&str], properties: Value) -> Value {
 fn ident() -> Value {
     json!({"type":"integer","minimum":1})
 }
+fn nullable_ident() -> Value {
+    json!({"type":"integer","minimum":1,"nullable":true})
+}
 fn string() -> Value {
     json!({"type":"string","maxLength":10000})
 }
@@ -513,6 +583,19 @@ fn company() -> Value {
             "status":{"type":"string","enum":["created","released","started","ended"]},
             "kind":{"type":"string","enum":["order","batch"]},
             "search":{"type":"string","maxLength":255}}),
+    )
+}
+fn sales_order_lines_input() -> Value {
+    object(
+        &["company_id"],
+        json!({
+            "company_id":ident(),
+            "sales_order_id":nullable_ident(),
+            "search":{"type":"string","maxLength":255},
+            "include_cancelled":{"type":"boolean"},
+            "open_only":{"type":"boolean"},
+            "limit":{"type":"integer","minimum":1,"maximum":500}
+        }),
     )
 }
 fn order_transition_input() -> Value {
@@ -544,22 +627,27 @@ fn execution_id() -> Value {
 }
 fn order_input() -> Value {
     object(
-        &[
-            "company_id",
-            "code",
-            "kind",
-            "product_id",
-            "formula_version",
-            "routing_version",
-        ],
+        &["company_id", "code"],
         json!({
         "company_id":ident(),"code":{"type":"string","maxLength":255},"kind":{"type":"string","enum":["order","batch"]},
-        "product_id":ident(),"formula_version":{"type":"integer","minimum":1,"maximum":2147483647},
-        "routing_version":{"type":"integer","minimum":1,"maximum":2147483647},"demand_ref":{"type":"string","maxLength":255},"work_plan":{"type":"object","properties":{
-            "target_quantity":{"type":"string","maxLength":37},"target_unit_id":ident(),
+        "product_id":nullable_ident(),
+        "formula_version":{"type":"integer","minimum":1,"maximum":2147483647,"nullable":true},
+        "routing_version":{"type":"integer","minimum":1,"maximum":2147483647,"nullable":true},
+        "description":{"type":"string","maxLength":2000,"nullable":true},
+        "sales_order_id":nullable_ident(),
+        "sales_order_line_number":{"type":"integer","minimum":1,"maximum":2147483647,"nullable":true},
+        "demand_ref":{"type":"string","maxLength":255,"nullable":true},
+        "work_plan":{"type":"object","properties":{
+            "target_quantity":{"type":"string","maxLength":37},
+            "target_unit_id":nullable_ident(),
+            "target_unit_code":{"type":"string","maxLength":32,"nullable":true},
             "due_on":{"type":"string","maxLength":10},
             "instructions":{"type":"array","items":{"type":"object","required":["operation","instructions"],"properties":{
                 "operation":{"type":"string","maxLength":255},"instructions":{"type":"string","maxLength":12000}
+            }}},
+            "steps":{"type":"array","items":{"type":"object","required":["code"],"properties":{
+                "code":{"type":"string","maxLength":64},
+                "instructions":{"type":"string","maxLength":12000,"nullable":true}
             }}}
         }}}),
     )
@@ -594,7 +682,6 @@ fn complete_input() -> Value {
             "order_id",
             "request_id",
             "operation_code",
-            "resource_id",
             "started_at",
             "completed_at",
             "evidence",
@@ -603,7 +690,8 @@ fn complete_input() -> Value {
         ],
         json!({
             "company_id":ident(),"order_id":ident(),
-            "request_id":{"type":"string","maxLength":240},"operation_code":{"type":"string","maxLength":255},"resource_id":ident(),
+            "request_id":{"type":"string","maxLength":240},"operation_code":{"type":"string","maxLength":255},
+            "resource_id":nullable_ident(),
             "started_at":date_time(),"completed_at":date_time(),"evidence":string(),
             "inputs":{"type":"array","items":stock_line(false)},"outputs":{"type":"array","items":stock_line(true)},
             "variance":{"type":"object","description":"Only with both input and output lines.","required":["shared"],"properties":{"shared":variance}},
@@ -615,7 +703,7 @@ fn record_output() -> Value {
     json!({"type":"object","description":"Order or execution with exact decimal strings, RFC3339 instants and committed IDs. Completion also returns signed posting entries, resolved identity IDs, replay and hold evidence."})
 }
 fn list_output() -> Value {
-    json!({"type":"array","description":"Company-scoped orders, executions or immutable hold-override evidence."})
+    json!({"type":"array","description":"Company-scoped orders, confirmed sales order lines, executions or immutable hold-override evidence."})
 }
 
 macro_rules! read {
@@ -640,16 +728,17 @@ inventory::submit! { Contribution::new(DEFINITIONS,"factory/production_execution
     operations:&[
         read!("factory.production_execution.order.list","List production orders",company,list_output,Orders),
         read!("factory.production_execution.order.get","Read a production order",order_id,record_output,Order),
+        read!("factory.production_execution.sales_order.list","List confirmed sales order lines",sales_order_lines_input,list_output,SalesOrderLines),
         read!("factory.production_execution.execution.list","List an order's completed operations",order_id,list_output,Executions),
         read!("factory.production_execution.execution.list_in_range","List completed operations in a time range",execution_range,execution_page,ExecutionsInRange),
         read!("factory.production_execution.execution.get","Read a completed operation",execution_id,record_output,Execution),
         read!("factory.production_execution.hold_override.list","Read an execution's material hold overrides",execution_id,list_output,Overrides),
-        Operation {key:"factory.production_execution.order.create",title:"Create a production order",summary:"Create an order or batch with exact published formula and routing versions.",keywords:&["production","order","batch","create", "make units of a product", "start a production run", "produce a batch"],capability:MANAGE,input:order_input,output:record_output,handler:Handler::SafeWrite(&Write::Order),channels:Channels::Every,step_up:&[]},
+        Operation {key:"factory.production_execution.order.create",title:"Create a production order",summary:"Create a defined production order (product_id, formula_version, routing_version) or a custom job (description or confirmed sales_order_id + sales_order_line_number).",keywords:&["production","order","batch","custom","job","create", "make units of a product", "start a production run", "produce a batch"],capability:MANAGE,input:order_input,output:record_output,handler:Handler::SafeWrite(&Write::Order),channels:Channels::Every,step_up:&[]},
         Operation {key:"factory.production_execution.order.release",title:"Release a production order",summary:"Transition a created production order to released.",keywords:&["production","order","release","lifecycle"],capability:MANAGE,input:order_transition_input,output:record_output,handler:Handler::SafeWrite(&Write::Release),channels:Channels::Every,step_up:&[]},
         Operation {key:"factory.production_execution.order.start",title:"Start a production order",summary:"Transition a released production order to started.",keywords:&["production","order","start","lifecycle"],capability:MANAGE,input:order_transition_input,output:record_output,handler:Handler::SafeWrite(&Write::Start),channels:Channels::Every,step_up:&[]},
-        Operation {key:"factory.production_execution.order.end",title:"End a production order",summary:"Close a started production order so no further live operation completions can be recorded.",keywords:&["production","order","end","close","lifecycle"],capability:MANAGE,input:order_transition_input,output:record_output,handler:Handler::SafeWrite(&Write::End),channels:Channels::Every,step_up:&[]},
+        Operation {key:"factory.production_execution.order.end",title:"End a production order",summary:"Close a started production order so no further live operation completions can be recorded, relieving any remaining custom-job WIP.",keywords:&["production","order","end","close","lifecycle"],capability:MANAGE,input:order_transition_input,output:record_output,handler:Handler::SafeWrite(&Write::End),channels:Channels::Every,step_up:&[]},
         Operation {key:"factory.production_execution.operation.complete",title:"Complete a production operation",summary:"Record an operation completion and its material effects once per request_id.",keywords:&["production","operation","complete","run","hold","override"],capability:MANAGE,input:complete_input,output:record_output,handler:Handler::SafeWrite(&Write::Complete),channels:Channels::Every,step_up:&[]},
     ],
-    guides:&[Guide {key:"factory.production_execution",title:"Production operations",summary:"Create, release, start, execute, and end production orders and read hold evidence.",keywords:&["production","order","operation","run","hold","release","start","end"],capability:FLOOR_VIEW,
-        body:"Every operation names company_id. Find orders with order.list (optional status, kind, search, limit, offset) and order.get. limit is at most 500. Each call returns one page, newest first. Raise offset by that page size to read the next page. Find completed runs with execution.list and execution.get (all under factory.production_execution). execution.list_in_range reads a company across orders using the half-open completed_at instant range [from, to); pass next_cursor unchanged with the same bounds and company until null. Supply UTC bounds for local calendar dates. Order lifecycle transitions are reviewed safe writes: order.create (starts as created) -> order.release (released) -> order.start (started) -> operation.complete -> order.end (ended, refusing new live completions). Transitions accept an optional version for optimistic concurrency. Direct writes are refused. Creating an order requires exact published product_id/formula_version/routing_version; its code is company-unique, not an idempotency key. Commit it before completing or transitioning its generated order_id.\n\nCompletions follow the Production Orders screen. Bilibi records the completion as live and attributes the work to the signed-in user. Writes require configuration.manage and the Product Definition and Inventory view/manage grants used by the facade. Reads require floor.view. started_at and completed_at have offsets; completion cannot be in the future. Inputs and outputs name allowed operation items and a resource allowed by its routing. At least one side is nonempty. Quantities are exact decimal strings in each item's native unit. A transform's variance is {shared:{evidence,reconciliation_basis}}.\n\nOutput lines may create a lot/unit identity with kind and code. Previews use symbolic created identities, never predicted IDs. Commit returns resolved identity IDs in entries; inventory_transaction_id also leads to factory.inventory.transaction.get.\n\nHeld inputs must name an identity with valid source evidence. An early draw requires material-hold.override. Enter the reason for the early draw in hold_override.reason. Bilibi records who approved it and when. Impersonated overrides are refused. hold_override.list returns the immutable evidence.\n\nCompletion request_id is company-unique (240 bytes). Identical retries return the original without reposting; different content conflicts. Recorded retries do not reauthorize historical holds. Plans commit all operations or none, but preview each against committed data; commit newly generated IDs in an earlier plan. Multiple individually feasible draws can fail collectively, rolling back the whole plan. Reviews execute the real owner path then roll back business and audit writes; PostgreSQL sequence allocations may leave gaps. Shop-floor wastage, labour, measurements and their configuration lists are separate operations; see the Shop-floor capture guide."}],
+    guides:&[Guide {key:"factory.production_execution",title:"Production operations",summary:"Create, release, start, execute, and end defined or custom production orders and read hold overrides and work in progress records.",keywords:&["production","order","custom","job","operation","run","hold","release","start","end"],capability:FLOOR_VIEW,
+        body:"Every operation names company_id. Find orders with order.list (optional status, kind, search, limit, offset) and order.get. List confirmed customer order lines ready for make-to-order work with sales_order.list. limit is at most 500. Each call returns one page, newest first. Raise offset by that page size to read the next page. Find completed runs with execution.list and execution.get (all under factory.production_execution). execution.list_in_range reads a company across orders using the half-open completed_at instant range [from, to); pass next_cursor unchanged with the same bounds and company until null. Supply UTC bounds for local calendar dates. Order lifecycle transitions are reviewed safe writes: order.create (starts as created) -> order.release (released) -> order.start (started) -> operation.complete -> order.end (ended, refusing new live completions). Transitions accept an optional version for optimistic concurrency. Direct writes are refused. Creating a defined order requires exact published product_id, formula_version and routing_version; creating a custom job omits formula_version and routing_version and supplies description or sales_order_id + sales_order_line_number (with optional work_plan.steps). Order code is company-unique, not an idempotency key. Commit it before completing or transitioning its generated order_id.\n\nCompletions follow the Production Orders screen. Bilibi records the completion as live and attributes the work to the signed-in user. Writes require configuration.manage and the Inventory view/manage grants used by the facade (plus Product Definition grants when using published revisions or resources). Reads require floor.view. started_at and completed_at have offsets; completion cannot be in the future. On defined orders, inputs and outputs name allowed operation items and a resource allowed by the routing; on custom orders, any active company material may be consumed or produced, operation_code is a non-blank step code, and resource_id is optional. At least one side is nonempty. Quantities are exact decimal strings in each item's native unit. A transform's variance is {shared:{evidence,reconciliation_basis}}.\n\nOutput lines may create a lot/unit identity with kind and code. Previews use symbolic created identities, never predicted IDs. Commit returns resolved identity IDs in entries; inventory_transaction_id also leads to factory.inventory.transaction.get.\n\nHeld inputs must name an identity with valid source evidence. An early draw requires material-hold.override. Enter the reason for the early draw in hold_override.reason. Bilibi records who approved it and when. Impersonated overrides are refused. hold_override.list returns the immutable evidence.\n\nCompletion request_id is company-unique (240 bytes). Identical retries return the original without reposting; different content conflicts. Recorded retries do not reauthorize historical holds. Plans commit all operations or none, but preview each against committed data; commit newly generated IDs in an earlier plan. Multiple individually feasible draws can fail collectively, rolling back the whole plan. Reviews execute the real owner path then roll back business and audit writes; PostgreSQL sequence allocations may leave gaps. Shop-floor wastage, labour, measurements and their configuration lists are separate operations; see the Shop-floor capture guide."}],
 }) }

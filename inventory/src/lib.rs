@@ -57,6 +57,7 @@ mod material_types;
 mod materials;
 mod money;
 mod movements;
+mod order_costs;
 mod posting;
 mod posting_cost;
 mod property;
@@ -94,6 +95,7 @@ pub use locations::{Location, NewLocation};
 pub use material_types::{MaterialType, MaterialTypeUpdate, NewMaterialType};
 pub use materials::{Material, MaterialTyping};
 pub use movements::StockMovement;
+pub use order_costs::OrderCostSummary;
 pub use property::{PropertyDefinition, VALUE_TYPES};
 pub use receiving::{
     PurchaseReceipt, PurchaseReceiptKind, PurchaseReceiptStatus, ResolvePurchaseReceipt,

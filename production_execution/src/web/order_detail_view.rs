@@ -1,9 +1,10 @@
-//! Rendering for `/factory/orders/{id}`: summary facts, lifecycle record
-//! actions, confirmation dialogs, recorded executions, frozen routing, and
-//! frozen formula with BOM physical & technical properties.
+//! Rendering for `/factory/orders/{id}`: summary facts (including live
+//! material cost so far and custom-job WIP relief), lifecycle record actions,
+//! confirmation dialogs, recorded executions, worker time, and status history.
 use super::{
     order_detail::{OrderDetail, PendingTransition, HEADER_ACTION_SLOT},
     order_shared::{self as os, PageShell, Stack},
+    order_time::format_hours_minutes,
     shared as s,
 };
 use crate::{Order, OrderKind, OrderStatus};
@@ -11,13 +12,27 @@ use bilibi_database::{Error, Result};
 use bilibi_ui::{
     history::{Change, Circle, Details, Event, History, Person},
     Alert, BackLink, Button, ButtonVariant, Card, Cell, ConfirmDialog, EmptyState, Fact, Facts,
-    FlexRow, FlexTable, Html, LivePanelAnchor, LivePanelStack, PageVariant, SectionHeading,
-    StatItem, StatStrip, StatusKind, TableEmpty, NO_FLASH,
+    FlexRow, FlexTable, Html, LivePanelAnchor, LivePanelStack, PageVariant, RecordLink,
+    SectionHeading, StatItem, StatStrip, StatusKind, TableEmpty, NO_FLASH,
 };
-use serde_json::Value;
+use rust_decimal::Decimal;
+use std::str::FromStr;
+
+/// Formats an exact currency-rounded PostgreSQL decimal string (`"240.00"`,
+/// `"1250"`, `"12.500"`) with currency code and thousands separators via
+/// `bilibi_locale::money`, keeping the currency's exact decimal places.
+fn format_currency_figure(currency: &str, raw: &str) -> String {
+    match Decimal::from_str(raw.trim()) {
+        Ok(amount) => {
+            let places = amount.scale();
+            format!("{currency} {}", bilibi_locale::money(amount, places))
+        }
+        Err(_) => format!("{currency} {raw}"),
+    }
+}
 
 impl OrderDetail {
-    fn item_sku(&self, id: i64) -> String {
+    pub(super) fn item_sku(&self, id: i64) -> String {
         self.items
             .iter()
             .find(|i| i.id == id)
@@ -25,7 +40,7 @@ impl OrderDetail {
             .unwrap_or_else(|| format!("#{id}"))
     }
 
-    fn item_label(&self, id: i64) -> String {
+    pub(super) fn item_label(&self, id: i64) -> String {
         self.items
             .iter()
             .find(|i| i.id == id)
@@ -33,7 +48,7 @@ impl OrderDetail {
             .unwrap_or_else(|| format!("Item #{id}"))
     }
 
-    fn unit_code(&self, id: i64) -> String {
+    pub(super) fn unit_code(&self, id: i64) -> String {
         self.units
             .iter()
             .find(|u| u.id == id)
@@ -41,7 +56,7 @@ impl OrderDetail {
             .unwrap_or_else(|| format!("unit #{id}"))
     }
 
-    fn resource_label(&self, id: i64) -> String {
+    pub(super) fn resource_label(&self, id: i64) -> String {
         self.resources
             .iter()
             .find(|r| r.id == id)
@@ -49,43 +64,118 @@ impl OrderDetail {
             .unwrap_or_else(|| format!("Resource #{id}"))
     }
 
+    fn material_cost_text(&self) -> Option<String> {
+        let summaries = self.cost_summaries.as_ref()?;
+        if summaries.is_empty() {
+            return Some(match &self.default_currency {
+                Some(code) => format!("{code} 0.00"), // money-rounding: empty-order display placeholder when zero cost entries exist yet
+                None => "None yet".into(),
+            });
+        }
+        Some(
+            summaries
+                .iter()
+                .map(|c| format_currency_figure(&c.currency_code, &c.material_cost))
+                .collect::<Vec<_>>()
+                .join(" · "),
+        )
+    }
+
+    fn custom_wip_breakdown(&self) -> Option<(String, String)> {
+        let summaries = self.cost_summaries.as_ref()?;
+        if summaries.is_empty() && self.wip_reliefs.is_empty() {
+            return None;
+        }
+        let mut relieved_parts = Vec::new();
+        let mut remaining_parts = Vec::new();
+        for c in summaries {
+            let wip = Decimal::from_str(&c.unabsorbed_wip).unwrap_or(Decimal::ZERO);
+            let places = wip.scale();
+            let relieved: Decimal = self
+                .wip_reliefs
+                .iter()
+                .filter(|r| r.currency_code == c.currency_code)
+                .filter_map(|r| Decimal::from_str(&r.relieved_amount).ok())
+                .sum();
+            let remaining = wip - relieved;
+            relieved_parts.push(format!(
+                "{} {}",
+                c.currency_code,
+                bilibi_locale::money(relieved, places)
+            ));
+            remaining_parts.push(format!(
+                "{} {}",
+                c.currency_code,
+                bilibi_locale::money(remaining, places)
+            ));
+        }
+        if relieved_parts.is_empty() {
+            return None;
+        }
+        Some((relieved_parts.join(" · "), remaining_parts.join(" · ")))
+    }
+
     fn summary_card(&self, order: &Order) -> Result<Html> {
-        let mut items = vec![
-            Fact {
-                title: "Order code",
-                id: "order-fact-code",
-                value: Html::text(&order.code),
-            },
-            Fact {
-                title: "Status",
-                id: "order-fact-status",
-                value: os::order_status_badge(order)?,
-            },
-            Fact {
-                title: "Kind",
-                id: "order-fact-kind",
-                value: Html::text(match order.kind {
-                    OrderKind::Order => "Order",
-                    OrderKind::Batch => "Batch",
-                }),
-            },
-            Fact {
+        let mut items = Vec::new();
+        if let Some(pid) = order.product_id {
+            items.push(Fact {
                 title: "Product",
                 id: "order-fact-product",
-                value: Html::text(&os::product_label(&self.product_names, order.product_id)),
-            },
-            Fact {
+                value: Html::text(&os::product_label(&self.product_names, pid)),
+            });
+        }
+        if let Some(desc) = order
+            .description
+            .as_deref()
+            .filter(|d| !d.trim().is_empty())
+        {
+            items.push(Fact {
+                title: "Description",
+                id: "order-fact-description",
+                value: Html::text(desc),
+            });
+        }
+        items.push(Fact {
+            title: "Kind",
+            id: "order-fact-kind",
+            value: Html::text(match order.kind {
+                OrderKind::Order => "Order",
+                OrderKind::Batch => "Batch",
+            }),
+        });
+        if let (Some(fv), Some(rv)) = (order.formula_version, order.routing_version) {
+            items.push(Fact {
                 title: "Formula revision",
                 id: "order-fact-formula",
-                value: Html::text(&format!("v{}", order.formula_version)),
-            },
-            Fact {
+                value: Html::text(&format!("v{fv}")),
+            });
+            items.push(Fact {
                 title: "Routing revision",
                 id: "order-fact-routing",
-                value: Html::text(&format!("v{}", order.routing_version)),
-            },
-        ];
-        if let Some(demand) = &order.demand_ref {
+                value: Html::text(&format!("v{rv}")),
+            });
+        }
+        if let (Some(so_id), Some(line_no)) = (order.sales_order_id, order.sales_order_line_number)
+        {
+            let so_str = so_id.to_string();
+            let href = format!("/commerce/sales-orders/{so_str}");
+            let label = match order.sales_order_number.as_deref() {
+                Some(num) => format!("#{num} · Line {line_no}"),
+                None => format!("Sales order #{so_id} · Line {line_no}"),
+            };
+            items.push(Fact {
+                title: "Sales order",
+                id: "order-fact-sales-order",
+                value: s::render(RecordLink {
+                    workspace: self.framed,
+                    kind: "commerce.sales.order",
+                    record_id: &so_str,
+                    href: &href,
+                    class: "font-medium text-link hover:underline",
+                    body: Html::text(&label),
+                })?,
+            });
+        } else if let Some(demand) = &order.demand_ref {
             items.push(Fact {
                 title: "Demand reference",
                 id: "order-fact-demand",
@@ -111,6 +201,30 @@ impl OrderDetail {
                     value: Html::text(&text),
                 });
             }
+        }
+        let cost_text = self.material_cost_text();
+        if let Some(ref cost) = cost_text {
+            items.push(Fact {
+                title: "Material cost",
+                id: "order-fact-material-cost",
+                value: Html::text(cost),
+            });
+        }
+        let wip_pair = order
+            .is_custom()
+            .then(|| self.custom_wip_breakdown())
+            .flatten();
+        if let Some((ref relieved, ref remaining)) = wip_pair {
+            items.push(Fact {
+                title: "WIP relieved to cost",
+                id: "order-fact-wip-relieved",
+                value: Html::text(relieved),
+            });
+            items.push(Fact {
+                title: "WIP remaining",
+                id: "order-fact-wip-remaining",
+                value: Html::text(remaining),
+            });
         }
         if let Some(at) = order.released_at {
             items.push(Fact {
@@ -140,15 +254,30 @@ impl OrderDetail {
             .map(|sel| sel.routing.operations.len())
             .or_else(|| self.traveller.as_ref().map(|t| t.operations.len()))
             .unwrap_or(0);
+        let mut stat_items = Vec::new();
+        if !order.is_custom() || step_count > 0 {
+            stat_items.push(StatItem::number(
+                if order.is_custom() {
+                    "Planned steps"
+                } else {
+                    "Routing steps"
+                },
+                step_count.to_string(),
+            ));
+        }
+        stat_items.push(StatItem::number(
+            "Recorded executions",
+            self.executions.len().to_string(),
+        ));
+        stat_items.push(StatItem::number(
+            "Logged time",
+            format_hours_minutes(Some(self.time.total_seconds)),
+        ));
         let stats = s::render(StatStrip {
             id: "order-lifecycle-stats",
             title: "Progress",
             href: "",
-            items: vec![
-                StatItem::number("Stage", os::order_status_label(order)),
-                StatItem::number("Routing steps", step_count.to_string()),
-                StatItem::number("Recorded executions", self.executions.len().to_string()),
-            ],
+            items: stat_items,
         })?;
         let facts = s::render(Facts {
             id: "order-summary-facts",
@@ -174,13 +303,24 @@ impl OrderDetail {
                 }
                 lines
                     .iter()
-                    .map(|l| format!("{} {}", l.quantity.normalize(), self.item_sku(l.item_id)))
+                    .map(|l| {
+                        let qty = s::quantity(&l.quantity.normalize().to_string());
+                        let sku = self.item_sku(l.item_id);
+                        match self.materials.iter().find(|m| m.item_id == l.item_id) {
+                            Some(mat) => format!("{qty} {} {sku}", mat.native_unit.code),
+                            None => format!("{qty} {sku}"),
+                        }
+                    })
                     .collect::<Vec<_>>()
                     .join(", ")
             };
+            let resource_text = match run.resource_id {
+                Some(rid) => self.resource_label(rid),
+                None => "—".into(),
+            };
             let mut row = FlexRow::new(&id)
                 .cell("operation", Cell::text(&run.operation_code))
-                .cell("resource", Cell::text(self.resource_label(run.resource_id)))
+                .cell("resource", Cell::text(resource_text))
                 .cell(
                     "completed",
                     os::instant_cell(&self.display, run.completed_at)?,
@@ -218,7 +358,7 @@ impl OrderDetail {
                     OrderStatus::Created => os::created_execution_hint(order.origin),
                     OrderStatus::Released => "Start this order to record operation executions.",
                     OrderStatus::Started => {
-                        "Record a run to update stock with the actual inputs and outputs."
+                        "Record a run to deduct materials consumed or add items produced."
                     }
                     OrderStatus::Ended => "This order was closed with no recorded executions.",
                 },
@@ -365,163 +505,6 @@ impl OrderDetail {
         })
     }
 
-    fn routing_card(&self) -> Result<Html> {
-        let Some(selected) = &self.selected else {
-            return Ok(Html::EMPTY);
-        };
-        let mut rows = Vec::new();
-        for op in &selected.routing.operations {
-            let ins: Vec<_> = op.inputs.iter().map(|id| self.item_sku(*id)).collect();
-            let outs: Vec<_> = op.outputs.iter().map(|id| self.item_sku(*id)).collect();
-            let res: Vec<_> = op
-                .allowed_resource_ids
-                .iter()
-                .map(|id| self.resource_label(*id))
-                .collect();
-            let run_count = self
-                .executions
-                .iter()
-                .filter(|e| e.operation_code == op.code)
-                .count();
-            let instructions = self
-                .traveller
-                .as_ref()
-                .and_then(|t| t.operations.iter().find(|s| s.code == op.code))
-                .and_then(|s| s.instructions.as_deref())
-                .unwrap_or("—");
-            let mut row = FlexRow::new(&op.code)
-                .cell("sequence", Cell::text(op.sequence.to_string()))
-                .cell("code", Cell::text(&op.code))
-                .cell(
-                    "inputs",
-                    Cell::text(if ins.is_empty() {
-                        "—".into()
-                    } else {
-                        ins.join(", ")
-                    }),
-                )
-                .cell("outputs", Cell::text(outs.join(", ")))
-                .cell("resources", Cell::text(res.join(", ")))
-                .cell("runs", Cell::text(run_count.to_string()))
-                .cell("instructions", Cell::text(instructions));
-            row.dom_id = Some(format!("order-routing-op-{}", op.code));
-            rows.push(row);
-        }
-        let mut table = FlexTable::new(
-            "order-routing-table",
-            self.routing_columns.flex_columns(),
-            rows,
-        )
-        .phone_columns(&["code", "sequence", "resources", "runs"]);
-        table.zoom = self.routing_columns.zoom;
-        table.suggestions = self.routing_columns.flex_suggestions();
-        table.framed = false;
-        table.event = "routing_grid";
-        table.caption = "Saved routing steps";
-        s::render(Card {
-            id: "order-routing",
-            title: &format!("Saved routing (v{})", selected.routing.version),
-            inner_class: "p-0",
-            body: s::render(table)?,
-            ..Card::default()
-        })
-    }
-
-    fn formula_card(&self) -> Result<Html> {
-        let Some(selected) = &self.selected else {
-            return Ok(Html::EMPTY);
-        };
-        let mut rows = Vec::new();
-        for (idx, line) in selected.formula.lines.iter().enumerate() {
-            let mut details = Vec::new();
-            if let Some(role) = &line.output_role {
-                details.push(format!("Role: {role}"));
-            }
-            if let Some(hours) = line
-                .material_hold_rule
-                .as_ref()
-                .and_then(|r| r.get("hours"))
-                .and_then(Value::as_i64)
-            {
-                details.push(format!("Hold: {hours}h"));
-            }
-            let mut row = FlexRow::new(format!("{idx}"))
-                .cell(
-                    "role",
-                    Cell::text(if line.role == "input" {
-                        "Input"
-                    } else {
-                        "Output"
-                    }),
-                )
-                .cell("item", Cell::text(self.item_label(line.item_id)))
-                .cell("quantity", Cell::text(&line.quantity))
-                .cell("unit", Cell::text(self.unit_code(line.unit_id)))
-                .cell(
-                    "details",
-                    Cell::text(if details.is_empty() {
-                        "—".into()
-                    } else {
-                        details.join(" · ")
-                    }),
-                );
-            row.dom_id = Some(format!("order-formula-line-{idx}"));
-            rows.push(row);
-        }
-        let mut table = FlexTable::new(
-            "order-formula-table",
-            self.formula_columns.flex_columns(),
-            rows,
-        )
-        .phone_columns(&["item", "role", "quantity", "unit"]);
-        table.zoom = self.formula_columns.zoom;
-        table.suggestions = self.formula_columns.flex_suggestions();
-        table.framed = false;
-        table.event = "formula_grid";
-        table.caption = "Saved formula lines";
-
-        let mut parts = vec![s::render(Card {
-            id: "order-formula",
-            title: &format!("Saved formula (v{})", selected.formula.version),
-            inner_class: "p-0",
-            body: s::render(table)?,
-            ..Card::default()
-        })?];
-
-        if let Some(props) = selected
-            .formula
-            .process_config
-            .get("properties")
-            .and_then(Value::as_object)
-        {
-            if !props.is_empty() {
-                let mut formatted: Vec<(String, String, String)> = Vec::new();
-                for (key, val) in props {
-                    let (label, text) = format_property_spec(key, val);
-                    formatted.push((format!("order-prop-{key}"), label, text));
-                }
-                let facts: Vec<Fact<'_>> = formatted
-                    .iter()
-                    .map(|(id, label, text)| Fact {
-                        title: label,
-                        id,
-                        value: Html::text(text),
-                    })
-                    .collect();
-                parts.push(s::render(Card {
-                    id: "order-bom-properties",
-                    title: "BOM physical & technical properties",
-                    body: s::render(Facts {
-                        id: "order-bom-properties-facts",
-                        items: facts,
-                    })?,
-                    ..Card::default()
-                })?);
-            }
-        }
-        s::render(Stack { parts })
-    }
-
     fn record_actions(&self, order: &Order) -> Result<Html> {
         let mut actions = Html::EMPTY;
         if self.can_manage {
@@ -589,15 +572,23 @@ impl OrderDetail {
     }
 
     fn dialog(&self) -> Result<Html> {
+        if self.time.modal.is_some() {
+            return self.time_modal();
+        }
         if !self.can_manage {
             return Ok(Html::EMPTY);
         }
+        let is_custom = self.order.as_ref().is_some_and(Order::is_custom);
         if let Some(transition) = self.pending_transition {
             let dialog = match transition {
                 PendingTransition::Release => ConfirmDialog {
                     id: "order-release-confirm",
                     consequence: "Release this production order?",
-                    detail: "Releasing marks this order ready for the shop floor with the saved formula and routing revisions.",
+                    detail: if is_custom {
+                        "Release this order so work can start on the shop floor."
+                    } else {
+                        "Releasing marks this order ready for the shop floor with the saved formula and routing revisions."
+                    },
                     confirm: "Release",
                     working: "Releasing…",
                     confirm_event: "confirm_release",
@@ -606,7 +597,7 @@ impl OrderDetail {
                 PendingTransition::Start => ConfirmDialog {
                     id: "order-start-confirm",
                     consequence: "Start this production order?",
-                    detail: "Starting moves this order into active execution so operation runs can be recorded.",
+                    detail: "Start this order to record operation runs and materials.",
                     confirm: "Start",
                     working: "Starting…",
                     confirm_event: "confirm_start",
@@ -615,7 +606,11 @@ impl OrderDetail {
                 PendingTransition::End => ConfirmDialog {
                     id: "order-end-confirm",
                     consequence: "End and close this production order?",
-                    detail: "Closing prevents any further live operation completions on this order. All recorded executions and stock postings remain saved.",
+                    detail: if is_custom {
+                        "Ending closes this order to new runs and moves any remaining work in progress to cost of goods sold."
+                    } else {
+                        "Ending closes this order to new operation runs."
+                    },
                     confirm: "End order",
                     working: "Ending…",
                     confirm_event: "confirm_end",
@@ -626,11 +621,13 @@ impl OrderDetail {
         }
         self.execution_draft.render_modal(
             self.selected.as_ref(),
+            self.traveller.as_ref(),
             &self.items,
             &self.materials,
             &self.locations,
             &self.resources,
             self.can_override,
+            &self.display,
         )
     }
 
@@ -680,10 +677,12 @@ impl OrderDetail {
             })?);
         }
         parts.push(self.summary_card(order)?);
-        parts.push(self.history_card(order)?);
         parts.push(self.executions_card(order)?);
+        parts.push(self.time_card(order)?);
+        parts.push(self.custom_steps_card()?);
         parts.push(self.routing_card()?);
         parts.push(self.formula_card()?);
+        parts.push(self.history_card(order)?);
 
         let bottom_panels: Vec<&str> = self
             .panels
@@ -691,12 +690,13 @@ impl OrderDetail {
             .filter(|panel| panel.slot != HEADER_ACTION_SLOT)
             .map(|panel| panel.spec.id.as_str())
             .collect();
-        let subtitle = format!(
-            "{} · Formula v{} · Routing v{}",
-            os::product_label(&self.product_names, order.product_id),
-            order.formula_version,
-            order.routing_version
-        );
+        let subtitle = match (order.formula_version, order.routing_version) {
+            (Some(fv), Some(rv)) => {
+                let item_title = os::order_item_label(&self.product_names, order);
+                format!("{item_title} · Formula v{fv} · Routing v{rv}")
+            }
+            _ => String::new(),
+        };
         let title_actions = os::order_status_badge(order)?;
         let actions = self.record_actions(order)?;
         Ok(s::render(PageShell {
@@ -737,57 +737,4 @@ fn format_tat(seconds: Option<i64>) -> Option<String> {
     } else {
         format!("{minutes}m")
     })
-}
-
-fn format_property_spec(key: &str, val: &Value) -> (String, String) {
-    match val {
-        Value::Object(spec) => {
-            let label = spec
-                .get("label")
-                .and_then(Value::as_str)
-                .filter(|s| !s.is_empty())
-                .unwrap_or(key)
-                .to_owned();
-            let v = spec
-                .get("value")
-                .filter(|x| !x.is_null())
-                .map(|x| {
-                    x.as_str()
-                        .map(str::to_owned)
-                        .unwrap_or_else(|| x.to_string())
-                })
-                .unwrap_or_default();
-            let unit = spec
-                .get("unit")
-                .and_then(Value::as_str)
-                .filter(|s| !s.is_empty());
-            let bound = |k: &str| match spec.get(k) {
-                Some(Value::String(s)) if !s.is_empty() => Some(s.clone()),
-                Some(Value::Number(n)) => Some(n.to_string()),
-                _ => None,
-            };
-            let min = bound("min");
-            let max = bound("max");
-            let mut out = v;
-            if let Some(u) = unit {
-                if !out.is_empty() {
-                    out.push(' ');
-                }
-                out.push_str(u);
-            }
-            if min.is_some() || max.is_some() {
-                if !out.is_empty() {
-                    out.push(' ');
-                }
-                out.push_str(&format!(
-                    "({}..{})",
-                    min.as_deref().unwrap_or("—"),
-                    max.as_deref().unwrap_or("—")
-                ));
-            }
-            (label, out)
-        }
-        Value::String(s) => (key.to_owned(), s.clone()),
-        other => (key.to_owned(), other.to_string()),
-    }
 }

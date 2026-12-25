@@ -7,6 +7,7 @@ use super::{
     },
     shared as s,
 };
+use crate::traveller::Traveller;
 use bilibi_database::Result;
 use bilibi_factory_inventory::{Item, Location, Material};
 use bilibi_factory_product_definition::{Resource, SelectedRevisions};
@@ -15,18 +16,22 @@ use bilibi_ui::{
 };
 
 impl ExecutionDraft {
+    #[allow(clippy::too_many_arguments)]
     pub(super) fn render_modal(
         &self,
         selected: Option<&SelectedRevisions>,
+        traveller: Option<&Traveller>,
         items: &[Item],
         materials: &[Material],
         locations: &[Location],
         resources: &[Resource],
         can_override: bool,
+        display: &bilibi_datetime::DisplayContext,
     ) -> Result<Html> {
         if !self.open {
             return Ok(Html::EMPTY);
         }
+        let is_custom = selected.is_none();
         let native_unit_code = |item_id: &str| -> Option<&str> {
             let id = item_id.trim().parse::<i64>().ok()?;
             materials
@@ -40,17 +45,32 @@ impl ExecutionDraft {
                 .iter()
                 .find(|o| o.code == self.operation_code)
         });
-        let op_choices: Vec<Choice> = selected
-            .map(|sel| {
-                sel.routing
-                    .operations
-                    .iter()
-                    .map(|o| Choice::new(&o.code, &o.code).detail(format!("Step {}", o.sequence)))
-                    .collect()
-            })
-            .unwrap_or_default();
-        let resource_choices: Vec<Choice> = op
-            .map(|operation| {
+        let op_choices: Vec<Choice> = match selected {
+            Some(sel) => sel
+                .routing
+                .operations
+                .iter()
+                .map(|o| Choice::new(&o.code, &o.code).detail(format!("Step {}", o.sequence)))
+                .collect(),
+            None => traveller
+                .map(|t| {
+                    t.operations
+                        .iter()
+                        .map(|o| {
+                            Choice::new(&o.code, &o.code).detail(format!("Step {}", o.sequence))
+                        })
+                        .collect()
+                })
+                .unwrap_or_default(),
+        };
+        let resource_choices: Vec<Choice> = if is_custom {
+            resources
+                .iter()
+                .filter(|r| !r.retired)
+                .map(|res| Choice::new(&res.name, res.id.to_string()).detail(&res.code))
+                .collect()
+        } else {
+            op.map(|operation| {
                 operation
                     .allowed_resource_ids
                     .iter()
@@ -60,7 +80,8 @@ impl ExecutionDraft {
                     })
                     .collect()
             })
-            .unwrap_or_default();
+            .unwrap_or_default()
+        };
         let item_choices_for = |allowed: &[i64]| -> Vec<Choice> {
             allowed
                 .iter()
@@ -70,8 +91,26 @@ impl ExecutionDraft {
                 })
                 .collect()
         };
-        let input_item_choices = op.map(|o| item_choices_for(&o.inputs)).unwrap_or_default();
-        let output_item_choices = op.map(|o| item_choices_for(&o.outputs)).unwrap_or_default();
+        let active_company_material_choices = || -> Vec<Choice> {
+            materials
+                .iter()
+                .filter(|m| !m.retired)
+                .map(|m| match items.iter().find(|i| i.id == m.item_id) {
+                    Some(item) => Choice::new(&item.title, item.id.to_string()).detail(&item.sku),
+                    None => Choice::new(format!("Item #{}", m.item_id), m.item_id.to_string()),
+                })
+                .collect()
+        };
+        let input_item_choices = if is_custom {
+            active_company_material_choices()
+        } else {
+            op.map(|o| item_choices_for(&o.inputs)).unwrap_or_default()
+        };
+        let output_item_choices = if is_custom {
+            active_company_material_choices()
+        } else {
+            op.map(|o| item_choices_for(&o.outputs)).unwrap_or_default()
+        };
         let loc_choices: Vec<Choice> = locations
             .iter()
             .map(|loc| Choice::new(&loc.name, loc.id.to_string()).detail(&loc.code))
@@ -91,32 +130,62 @@ impl ExecutionDraft {
         }
 
         let mut head = Html::EMPTY;
-        let mut op_box = grid_combobox(
-            "exec-operation-code".into(),
-            "exec[operation_code]".into(),
-            "Operation",
-            &self.operation_code,
-            "Choose operation…",
-            op_choices,
-        );
-        op_box.errors = errors_for(&self.errors, "exec-operation-code");
+        let op_html = if is_custom && op_choices.is_empty() {
+            let mut op_field = grid_field(
+                "exec-operation-code".into(),
+                "exec[operation_code]".into(),
+                "Operation",
+                &self.operation_code,
+            )
+            .required()
+            .placeholder("Example: SAW, TURN, HOB");
+            op_field.errors = errors_for(&self.errors, "exec-operation-code");
+            s::render(op_field)?
+        } else {
+            let mut op_box = grid_combobox(
+                "exec-operation-code".into(),
+                "exec[operation_code]".into(),
+                "Operation",
+                &self.operation_code,
+                if is_custom {
+                    "Choose or type step…"
+                } else {
+                    "Choose operation…"
+                },
+                op_choices,
+            );
+            if is_custom {
+                op_box = op_box.create("new:", "Use step");
+            }
+            op_box.errors = errors_for(&self.errors, "exec-operation-code");
+            s::render(op_box)?
+        };
         let mut res_box = grid_combobox(
             "exec-resource-id".into(),
             "exec[resource_id]".into(),
-            "Resource",
+            if is_custom {
+                "Resource (optional)"
+            } else {
+                "Resource"
+            },
             &self.resource_id,
-            "Choose allowed resource…",
+            if is_custom {
+                "None (bench or hand work)"
+            } else {
+                "Choose allowed resource…"
+            },
             resource_choices,
         );
         res_box.errors = errors_for(&self.errors, "exec-resource-id");
         head.push(&s::render(Grid2 {
-            parts: vec![s::render(op_box)?, s::render(res_box)?],
+            parts: vec![op_html, s::render(res_box)?],
         })?);
 
+        let zone = super::time::zone_name(display);
         let mut started = grid_field(
             "exec-started-at".into(),
             "exec[started_at]".into(),
-            "Started at",
+            &format!("Started at ({zone})"),
             &self.started_at,
         )
         .kind(InputKind::DatetimeLocal)
@@ -125,7 +194,7 @@ impl ExecutionDraft {
         let mut completed = grid_field(
             "exec-completed-at".into(),
             "exec[completed_at]".into(),
-            "Completed at",
+            &format!("Completed at ({zone})"),
             &self.completed_at,
         )
         .kind(InputKind::DatetimeLocal)
@@ -162,9 +231,9 @@ impl ExecutionDraft {
             let mut item = grid_combobox(
                 format!("{dom}-item"),
                 "ein[item_id]".into(),
-                "Input item",
+                "Input material",
                 &line.item_id,
-                "Choose item…",
+                "Choose material…",
                 input_item_choices.clone(),
             );
             item.errors = errors_for(&self.errors, &format!("{dom}-item"));
@@ -189,6 +258,10 @@ impl ExecutionDraft {
             );
             qty.attrs.extra.push(("inputmode".into(), "decimal".into()));
             qty.errors = errors_for(&self.errors, &format!("{dom}-qty"));
+            body.push(&s::render(Grid3 {
+                parts: vec![s::render(item)?, s::render(loc)?, s::render(qty)?],
+            })?);
+
             let obs = grid_field(
                 format!("{dom}-obs"),
                 "ein[observation]".into(),
@@ -208,12 +281,19 @@ impl ExecutionDraft {
                 .extra
                 .push(("inputmode".into(), "numeric".into()));
             ident.errors = errors_for(&self.errors, &format!("{dom}-ident"));
-            body.push(&s::render(Grid2 {
-                parts: vec![s::render(item)?, s::render(loc)?],
+            let adv_in_open = (!line.observation.is_empty() && line.observation != "measured")
+                || !line.identity_id.trim().is_empty()
+                || self.errors.contains_key(&format!("{dom}-ident"));
+            body.push(&s::render(Fold {
+                id: &format!("{dom}-advanced"),
+                title: "Lot or observation options",
+                summary: "Specify a tracked lot/unit ID or change observation basis",
+                open: adv_in_open,
+                body: s::render(Grid2 {
+                    parts: vec![s::render(obs)?, s::render(ident)?],
+                })?,
             })?);
-            body.push(&s::render(Grid3 {
-                parts: vec![s::render(qty)?, s::render(obs)?, s::render(ident)?],
-            })?);
+
             let form_html = s::render(Form {
                 id: &format!("{dom}-form"),
                 event: "exec_change_input",
@@ -235,7 +315,7 @@ impl ExecutionDraft {
                 body: form_html,
             })?);
         }
-        let add_in = if !input_item_choices.is_empty() {
+        let add_in = if is_custom || !input_item_choices.is_empty() {
             s::render(Button {
                 id: "exec-add-input",
                 button_type: "button",
@@ -248,12 +328,12 @@ impl ExecutionDraft {
         };
         parts.push(s::render(SubSection {
             title: "Inputs consumed",
-            hint: "Actual stock consumed by this run.",
+            hint: "",
             action: add_in,
             body: if in_rows.is_empty() {
                 s::render(EmptyState::missing(
                     "No input lines",
-                    "This operation has no input lines in this run.",
+                    "Add an input line if this step consumes stocked material.",
                 ))?
             } else {
                 s::render(Stack { parts: in_rows })?
@@ -268,9 +348,9 @@ impl ExecutionDraft {
             let mut item = grid_combobox(
                 format!("{dom}-item"),
                 "eout[item_id]".into(),
-                "Output item",
+                "Output material",
                 &line.item_id,
-                "Choose item…",
+                "Choose material…",
                 output_item_choices.clone(),
             );
             item.errors = errors_for(&self.errors, &format!("{dom}-item"));
@@ -295,6 +375,10 @@ impl ExecutionDraft {
             );
             qty.attrs.extra.push(("inputmode".into(), "decimal".into()));
             qty.errors = errors_for(&self.errors, &format!("{dom}-qty"));
+            body.push(&s::render(Grid3 {
+                parts: vec![s::render(item)?, s::render(loc)?, s::render(qty)?],
+            })?);
+
             let obs = grid_field(
                 format!("{dom}-obs"),
                 "eout[observation]".into(),
@@ -340,18 +424,34 @@ impl ExecutionDraft {
                 &line.new_identity_code,
             );
             ident_code.errors = errors_for(&self.errors, &format!("{dom}-ident-code"));
-            body.push(&s::render(Grid2 {
-                parts: vec![s::render(item)?, s::render(loc)?],
+            let adv_out_open = (!line.observation.is_empty() && line.observation != "measured")
+                || !line.output_role.trim().is_empty()
+                || !line.unit_cost.trim().is_empty()
+                || !line.extended_cost.trim().is_empty()
+                || !line.new_identity_kind.trim().is_empty()
+                || !line.new_identity_code.trim().is_empty()
+                || self.errors.contains_key(&format!("{dom}-ident-code"));
+            let adv_out_body = s::render(Stack {
+                parts: vec![
+                    s::render(Grid2 {
+                        parts: vec![s::render(obs)?, s::render(role)?],
+                    })?,
+                    s::render(Grid2 {
+                        parts: vec![s::render(ident_kind)?, s::render(ident_code)?],
+                    })?,
+                    s::render(Grid2 {
+                        parts: vec![s::render(unit_cost)?, s::render(extended_cost)?],
+                    })?,
+                ],
+            })?;
+            body.push(&s::render(Fold {
+                id: &format!("{dom}-advanced"),
+                title: "Identity, role or cost options",
+                summary: "Create a lot/unit tag or set explicit output cost",
+                open: adv_out_open,
+                body: adv_out_body,
             })?);
-            body.push(&s::render(Grid3 {
-                parts: vec![s::render(qty)?, s::render(obs)?, s::render(role)?],
-            })?);
-            body.push(&s::render(Grid2 {
-                parts: vec![s::render(ident_kind)?, s::render(ident_code)?],
-            })?);
-            body.push(&s::render(Grid2 {
-                parts: vec![s::render(unit_cost)?, s::render(extended_cost)?],
-            })?);
+
             let form_html = s::render(Form {
                 id: &format!("{dom}-form"),
                 event: "exec_change_output",
@@ -382,12 +482,16 @@ impl ExecutionDraft {
         })?;
         parts.push(s::render(SubSection {
             title: "Outputs produced",
-            hint: "Actual stock produced by this run.",
+            hint: "",
             action: add_out,
             body: if out_rows.is_empty() {
                 s::render(EmptyState::missing(
                     "No output lines",
-                    "Add at least one output or input line.",
+                    if is_custom {
+                        "Add an output only when returning an offcut or stocked item."
+                    } else {
+                        "Add at least one output or input line."
+                    },
                 ))?
             } else {
                 s::render(Stack { parts: out_rows })?
@@ -448,9 +552,9 @@ impl ExecutionDraft {
             id: "exec-extra-fold",
             title: "Variance or hold override",
             summary: if variance_required {
-                "Required because input and output quantities differ from the formula"
+                "Required because input and output quantities differ"
             } else {
-                "Explain a quantity difference from the formula, or override an active material hold"
+                "Explain a quantity difference or override an active material hold"
             },
             open: variance_required
                 || !self.variance_evidence.is_empty()

@@ -61,7 +61,7 @@ pub(crate) static CONTRACT: PrintContract = PrintContract {
             "Order reference",
             "Rujukan pesanan",
             Text,
-            PrintValue::Text("WO-0042")
+            PrintValue::Text("MO-0042")
         ),
         field!(
             "kind",
@@ -79,25 +79,25 @@ pub(crate) static CONTRACT: PrintContract = PrintContract {
         ),
         field!(
             "product",
-            "Product reference",
-            "Rujukan produk",
-            Integer,
-            PrintValue::Integer(21)
+            "Item or description",
+            "Produk atau keterangan",
+            Text,
+            PrintValue::Text("P-21 — Custom item")
         ),
-        field!(
+        optional(field!(
             "formula",
             "Formula version",
             "Versi formula",
             Integer,
             PrintValue::Integer(2)
-        ),
-        field!(
+        )),
+        optional(field!(
             "routing",
             "Routing version",
             "Versi laluan",
             Integer,
             PrintValue::Integer(3)
-        ),
+        )),
         optional(field!(
             "demand",
             "Demand reference",
@@ -123,7 +123,7 @@ pub(crate) static CONTRACT: PrintContract = PrintContract {
             id: "operations",
             labels: &[],
             kind: PrintKind::Rows(COLUMNS),
-            optional: false,
+            optional: true,
             required_output: true,
             sample: PrintValue::Rows(&[ROW]),
         },

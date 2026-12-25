@@ -1,121 +1,76 @@
-//! Operation completion: validation against the order's selected revisions,
-//! material hold checks, and the one transaction that posts the material
-//! effects through Inventory and records the execution with its override
-//! evidence. The crate's private contributed authority also serves wastage;
-//! Inventory accepts production only from that static's address.
-use crate::AUTHORITY;
+//! Operation completion: validation against the order's selected revisions (or
+//! ad-hoc step and material checks on custom orders), material hold checks,
+//! and the one transaction that posts the material effects through Inventory
+//! and records the execution with its override evidence.
 use crate::{
-    contributions::{HOLD_OVERRIDE, MANAGE},
-    model::{Approver, Completion, HoldOverrideRequest, Order, Source},
-    orders, Error, Result,
+    completion_holds::{hold_rules, override_request, Applied, Override},
+    contributions::MANAGE,
+    model::{Completion, Order, Source},
+    orders, wip_relief, Error, Result, AUTHORITY,
 };
+use bilibi_currency::Currencies;
 use bilibi_database::{Change, Db, MutationBoundary};
+use bilibi_events::Events;
 use bilibi_factory_inventory::{
     Decimal, Inventory, MaterialTransaction, PostingRequest, StockLine,
 };
 use bilibi_factory_product_definition::{ProductDefinition, SelectedRevisions};
 use bilibi_tenancy::Scope;
 use serde::Serialize;
-use serde_json::{json, Value};
+use serde_json::json;
 use std::{
-    collections::{BTreeMap, HashSet},
-    time::{Duration, SystemTime},
+    collections::{BTreeMap, BTreeSet},
+    sync::Arc,
+    time::SystemTime,
 };
 
 const ACTION: &str = "factory.production_execution.complete_operation";
 
-/// Who is recording, from the Scope alone: the user, or an agent acting for
-/// the user. Callers cannot name a recorder.
-#[derive(Clone, Debug, Serialize)]
-struct Recorder {
-    kind: &'static str,
-    id: i64,
-    acting_for_user_id: Option<i64>,
-}
-fn recorder(scope: &Scope) -> Recorder {
-    match scope.agent() {
-        Some(agent) => Recorder {
-            kind: "agent",
-            id: agent.connection(),
-            acting_for_user_id: Some(scope.user()),
-        },
-        None => Recorder {
-            kind: "user",
-            id: scope.user(),
-            acting_for_user_id: None,
-        },
-    }
-}
-
-/// A hold override that passed shape checks, before Authz decides it.
-#[derive(Clone, Debug, Serialize)]
-struct Override {
-    approver: Option<Approver>,
-    recorder: Recorder,
-    reason: String,
-    evidence: Option<String>,
-    occurred_at: Option<SystemTime>,
-}
-
 /// A request that passed validation, in canonical form.
 #[derive(Clone, Debug, Serialize)]
-struct Request {
-    request_id: String,
-    source: Source,
-    operation_code: String,
-    resource_id: i64,
+pub(crate) struct Request {
+    pub(crate) request_id: String,
+    pub(crate) source: Source,
+    pub(crate) operation_code: String,
+    pub(crate) resource_id: Option<i64>,
     /// Excluded from the retry fingerprint so code edits keep retries valid.
     #[serde(skip)]
-    resource_code: String,
-    operator_type: String,
-    operator_id: i64,
-    started_at: SystemTime,
-    completed_at: SystemTime,
-    inputs: Vec<StockLine>,
-    outputs: Vec<StockLine>,
-    variance: Option<bilibi_factory_inventory::Variance>,
+    pub(crate) resource_code: String,
+    pub(crate) operator_type: String,
+    pub(crate) operator_id: i64,
+    pub(crate) started_at: SystemTime,
+    pub(crate) completed_at: SystemTime,
+    pub(crate) inputs: Vec<StockLine>,
+    pub(crate) outputs: Vec<StockLine>,
+    pub(crate) variance: Option<bilibi_factory_inventory::Variance>,
     /// Whether `variance` was derived from the formula instead of sent. It
     /// stays out of the retry fingerprint, so a replay matches the original
     /// even after a conversion changes.
     #[serde(skip)]
-    derived_variance: bool,
-    hold_override: Option<Override>,
-    evidence: String,
+    pub(crate) derived_variance: bool,
+    pub(crate) hold_override: Option<Override>,
+    pub(crate) evidence: String,
     /// Input line index and the minimum hold in hours that governs it.
     #[serde(skip)]
-    holds: Vec<(usize, i64)>,
-}
-
-/// The override evidence one held input needs recorded.
-#[derive(Clone)]
-struct Applied {
-    approver: Option<Approver>,
-    recorder: Recorder,
-    reason: String,
-    evidence: Option<String>,
-    occurred_at: SystemTime,
-    source_transaction_id: i64,
-    identity_id: i64,
-    item_id: i64,
+    pub(crate) holds: Vec<(usize, i64)>,
 }
 
 pub(crate) struct Completer {
-    pub mutations: std::sync::Arc<MutationBoundary>,
-    pub inventory: std::sync::Arc<Inventory>,
-    pub product_definition: std::sync::Arc<ProductDefinition>,
+    pub mutations: Arc<MutationBoundary>,
+    pub inventory: Arc<Inventory>,
+    pub product_definition: Arc<ProductDefinition>,
+    pub events: Arc<Events>,
+    pub currencies: Arc<Currencies>,
 }
 
-fn nonblank(text: &str) -> bool {
-    !text.trim().is_empty()
-}
-
-/// Lines must name an item of the operation, a location and a positive
-/// quantity. Only the fields an execution line carries are kept.
-fn lines(lines: &[StockLine], allowed: &[i64]) -> Result<Vec<StockLine>> {
+/// Lines must name an allowed item (when `allowed` is `Some`), a location and a
+/// positive quantity. Only the fields an execution line carries are kept.
+fn lines(lines: &[StockLine], allowed: Option<&[i64]>) -> Result<Vec<StockLine>> {
     lines
         .iter()
         .map(|line| {
-            if !allowed.contains(&line.item_id)
+            if line.item_id <= 0
+                || allowed.is_some_and(|list| !list.contains(&line.item_id))
                 || line.location_id.is_none_or(|id| id <= 0)
                 || line.quantity <= Decimal::ZERO
             {
@@ -131,128 +86,16 @@ fn lines(lines: &[StockLine], allowed: &[i64]) -> Result<Vec<StockLine>> {
         .collect()
 }
 
-/// A Formula input's `material_hold_rule`, or a Formula or routing
-/// `process_config.material_hold_rules` entry keyed by the input's item ID;
-/// the longest applicable minimum governs.
-fn hold_rules(selected: &SelectedRevisions, inputs: &[StockLine]) -> Result<Vec<(usize, i64)>> {
-    let mut holds = Vec::new();
-    for (index, input) in inputs.iter().enumerate() {
-        let mut rules: Vec<Value> = selected
-            .formula
-            .lines
-            .iter()
-            .filter(|line| line.role == "input" && line.item_id == input.item_id)
-            .filter_map(|line| line.material_hold_rule.clone().map(Value::Object))
-            .collect();
-        let key = input.item_id.to_string();
-        for config in [
-            &selected.formula.process_config,
-            &selected.routing.process_config,
-        ] {
-            match config
-                .get("material_hold_rules")
-                .and_then(Value::as_object)
-                .and_then(|rules| rules.get(&key))
-            {
-                None | Some(Value::Null) => {}
-                Some(Value::Array(list)) => rules.extend(list.iter().cloned()),
-                Some(rule) => rules.push(rule.clone()),
-            }
-        }
-        if rules.is_empty() {
-            continue;
-        }
-        let hours = rules
-            .iter()
-            .map(|rule| {
-                rule.as_object()
-                    .and_then(|rule| rule.get("hours"))
-                    .and_then(Value::as_i64)
-                    .filter(|hours| *hours > 0)
-            })
-            .collect::<Option<Vec<_>>>()
-            .ok_or(Error::InvalidMaterialHoldRule)?;
-        holds.push((index, hours.into_iter().max().unwrap_or_default()));
-    }
-    Ok(holds)
-}
-
-/// Shape and recorder checks for a hold override; Authz decides it later.
-fn override_request(
+fn validate_common(
     scope: &Scope,
-    source: Source,
-    completed_at: SystemTime,
-    request: &HoldOverrideRequest,
-) -> Result<Override> {
-    if !nonblank(&request.reason) {
-        return Err(Error::InvalidHoldOverride);
-    }
-    if scope.impersonator().is_some() {
-        return Err(Error::OverrideRefusedUnderImpersonation);
-    }
-    let recorder = recorder(scope);
-    let (approver, evidence) = match source {
-        Source::Live => {
-            if request.approver.is_some()
-                || request.evidence.is_some()
-                || request.occurred_at.is_some()
-            {
-                return Err(Error::InvalidHoldOverride);
-            }
-            (
-                Some(Approver {
-                    kind: recorder.kind.into(),
-                    id: recorder.id,
-                    acting_for_user_id: recorder.acting_for_user_id,
-                }),
-                None,
-            )
-        }
-        Source::Import => {
-            let evidence = request
-                .evidence
-                .as_deref()
-                .filter(|evidence| nonblank(evidence))
-                .ok_or(Error::InvalidHoldOverride)?;
-            if request.occurred_at.is_none_or(|at| at > completed_at) {
-                return Err(Error::InvalidHoldOverride);
-            }
-            if request
-                .approver
-                .as_ref()
-                .is_some_and(|approver| !approver.valid())
-            {
-                return Err(Error::InvalidHoldOverride);
-            }
-            (request.approver.clone(), Some(evidence.trim().to_owned()))
-        }
-    };
-    Ok(Override {
-        approver,
-        recorder,
-        reason: request.reason.trim().to_owned(),
-        evidence,
-        occurred_at: request.occurred_at,
-    })
-}
-
-fn validate(
-    scope: &Scope,
-    selected: &SelectedRevisions,
     source: Source,
     completion: &Completion,
-) -> Result<Request> {
-    let operation = selected
-        .routing
-        .operations
-        .iter()
-        .find(|operation| operation.code == completion.operation_code)
-        .filter(|operation| {
-            operation
-                .allowed_resource_ids
-                .contains(&completion.resource_id)
-        })
-        .ok_or(Error::InvalidExecution)?;
+    allowed_inputs: Option<&[i64]>,
+    allowed_outputs: Option<&[i64]>,
+    selected: Option<&SelectedRevisions>,
+    operation_code: String,
+    resource_id: Option<i64>,
+) -> Result<(Request, Option<i64>)> {
     if completion.request_id.is_empty()
         || completion.request_id.len() > 240
         || completion.evidence.is_empty()
@@ -263,12 +106,15 @@ fn validate(
     {
         return Err(Error::InvalidExecution);
     }
-    let inputs = lines(&completion.inputs, &operation.inputs)?;
-    let outputs = lines(&completion.outputs, &operation.outputs)?;
+    let inputs = lines(&completion.inputs, allowed_inputs)?;
+    let outputs = lines(&completion.outputs, allowed_outputs)?;
     if source == Source::Live && outputs.iter().any(|line| line.identity_id.is_some()) {
         return Err(bilibi_factory_inventory::Error::InvalidIdentity.into());
     }
-    let holds = hold_rules(selected, &inputs)?;
+    let holds = match selected {
+        Some(selected) => hold_rules(selected, &inputs)?,
+        None => Vec::new(),
+    };
     let hold_override = completion
         .hold_override
         .as_ref()
@@ -279,30 +125,80 @@ fn validate(
     {
         return Err(Error::InvalidExecution);
     }
-    Ok(Request {
-        request_id: completion.request_id.clone(),
-        source,
-        operation_code: completion.operation_code.clone(),
-        resource_id: completion.resource_id,
-        resource_code: String::new(),
-        operator_type: completion.operator_type.clone(),
-        operator_id: completion.operator_id,
-        started_at: completion.started_at,
-        completed_at: completion.completed_at,
-        inputs,
-        outputs,
-        variance: completion.variance.clone(),
-        derived_variance: false,
-        hold_override,
-        evidence: completion.evidence.clone(),
-        holds,
-    })
+    Ok((
+        Request {
+            request_id: completion.request_id.clone(),
+            source,
+            operation_code,
+            resource_id,
+            resource_code: String::new(),
+            operator_type: completion.operator_type.clone(),
+            operator_id: completion.operator_id,
+            started_at: completion.started_at,
+            completed_at: completion.completed_at,
+            inputs,
+            outputs,
+            variance: completion.variance.clone(),
+            derived_variance: false,
+            hold_override,
+            evidence: completion.evidence.clone(),
+            holds,
+        },
+        resource_id,
+    ))
 }
 
-/// A stock entry that moved stock into the identity: positive, not a
-/// reversal or a variance.
-fn positive(quantity: &str) -> bool {
-    !quantity.starts_with('-') && quantity.bytes().any(|byte| matches!(byte, b'1'..=b'9'))
+fn validate_routed(
+    scope: &Scope,
+    selected: &SelectedRevisions,
+    source: Source,
+    completion: &Completion,
+) -> Result<(Request, Option<i64>)> {
+    let resource_id = completion
+        .resource_id
+        .filter(|id| *id > 0)
+        .ok_or(Error::InvalidExecution)?;
+    let operation = selected
+        .routing
+        .operations
+        .iter()
+        .find(|operation| operation.code == completion.operation_code)
+        .filter(|operation| operation.allowed_resource_ids.contains(&resource_id))
+        .ok_or(Error::InvalidExecution)?;
+    validate_common(
+        scope,
+        source,
+        completion,
+        Some(&operation.inputs),
+        Some(&operation.outputs),
+        Some(selected),
+        completion.operation_code.clone(),
+        Some(resource_id),
+    )
+}
+
+fn validate_unrouted(
+    scope: &Scope,
+    source: Source,
+    completion: &Completion,
+) -> Result<(Request, Option<i64>)> {
+    let code = completion.operation_code.trim();
+    if code.is_empty() || code.chars().count() > 64 || code.contains('\0') {
+        return Err(Error::InvalidExecution);
+    }
+    if completion.resource_id.is_some_and(|id| id <= 0) {
+        return Err(Error::InvalidExecution);
+    }
+    validate_common(
+        scope,
+        source,
+        completion,
+        None,
+        None,
+        None,
+        code.to_owned(),
+        completion.resource_id,
+    )
 }
 
 impl Completer {
@@ -310,8 +206,6 @@ impl Completer {
         Ok(db.get().await.map_err(bilibi_database::Error::from)?)
     }
 
-    /// Authorizes an import against the order's company, before anything is
-    /// posted. A live completion needs no import grant.
     async fn authorize_import(
         &self,
         client: &(impl tokio_postgres::GenericClient + Sync),
@@ -335,147 +229,6 @@ impl Completer {
         }
     }
 
-    /// Checks every held input against its immutable source transaction. The
-    /// Authz decision for an override runs here, before the posting
-    /// transaction, so a refused attempt keeps its decision log.
-    async fn check_holds(
-        &self,
-        client: &(impl tokio_postgres::GenericClient + Sync),
-        scope: &Scope,
-        company: i64,
-        request: &Request,
-    ) -> Result<Vec<Applied>> {
-        if orders::recorded(client, scope, company, &request.request_id).await? {
-            return Ok(Vec::new());
-        }
-        let mut seen = HashSet::new();
-        let mut applied = Vec::new();
-        for (index, hours) in &request.holds {
-            let line = &request.inputs[*index];
-            if !seen.insert((line.identity_id, line.item_id)) {
-                continue;
-            }
-            if let Some(override_) = self
-                .check_hold(client, scope, company, request, line, *hours)
-                .await?
-            {
-                applied.push(override_);
-            }
-        }
-        Ok(applied)
-    }
-
-    async fn check_hold(
-        &self,
-        client: &(impl tokio_postgres::GenericClient + Sync),
-        scope: &Scope,
-        company: i64,
-        request: &Request,
-        line: &StockLine,
-        hours: i64,
-    ) -> Result<Option<Applied>> {
-        let invalid = Error::InvalidHoldSource;
-        let identity_id = line.identity_id.filter(|id| *id > 0).ok_or(invalid)?;
-        // A missing identity or source is a hold-source refusal; a denied
-        // capability or database fault is reported as it is.
-        let identity_result = if request.source == Source::Import {
-            let import = self
-                .inventory
-                .production_import(scope, company, &AUTHORITY)?;
-            self.inventory
-                .get_import_identity_on(client, &import, identity_id)
-                .await
-        } else {
-            self.inventory
-                .get_identity_on(client, scope, company, identity_id)
-                .await
-        };
-        let identity = match identity_result {
-            Ok(identity) => identity,
-            Err(bilibi_factory_inventory::Error::Access(error)) => return Err(error.into()),
-            Err(_) => return Err(Error::InvalidHoldSource),
-        };
-        if identity.item_id != line.item_id {
-            return Err(Error::InvalidHoldSource);
-        }
-        let source_result = if request.source == Source::Import {
-            let import = self
-                .inventory
-                .production_import(scope, company, &AUTHORITY)?;
-            self.inventory
-                .get_import_transaction_on(client, &import, identity.source_transaction_id)
-                .await
-        } else {
-            self.inventory
-                .get_transaction_on(client, scope, company, identity.source_transaction_id)
-                .await
-        };
-        let source = match source_result {
-            Ok(source) => source,
-            Err(bilibi_factory_inventory::Error::Access(error)) => return Err(error.into()),
-            Err(_) => return Err(Error::InvalidHoldSource),
-        };
-        if !["receipt", "output", "transform"].contains(&source.kind.as_str())
-            || !source.entries.iter().any(|entry| {
-                entry.identity_id == Some(identity_id)
-                    && entry.role == "stock"
-                    && entry.item_id == Some(line.item_id)
-                    && positive(&entry.native_quantity)
-            })
-            || source.effective_at > request.completed_at
-        {
-            return Err(Error::InvalidHoldSource);
-        }
-        let last_added = if request.source == Source::Import {
-            let import = self
-                .inventory
-                .production_import(scope, company, &AUTHORITY)?;
-            self.inventory
-                .get_import_identity_last_added_on(
-                    client,
-                    &import,
-                    identity_id,
-                    request.completed_at,
-                )
-                .await?
-        } else {
-            self.inventory
-                .get_identity_last_added_on(
-                    client,
-                    scope,
-                    company,
-                    identity_id,
-                    request.completed_at,
-                )
-                .await?
-        };
-        let added_at = last_added.unwrap_or(source.effective_at);
-        let age = request
-            .completed_at
-            .duration_since(added_at)
-            .unwrap_or_default();
-        if age >= Duration::from_secs(hours as u64 * 3600) {
-            return Ok(None);
-        }
-        let override_ = request.hold_override.as_ref().ok_or(Error::MaterialHeld)?;
-        match bilibi_company::authorize_work_target(client, scope, company, HOLD_OVERRIDE).await {
-            Ok(_) => Ok(Some(Applied {
-                approver: override_.approver.clone(),
-                recorder: override_.recorder.clone(),
-                reason: override_.reason.clone(),
-                evidence: override_.evidence.clone(),
-                occurred_at: override_.occurred_at.unwrap_or_else(SystemTime::now),
-                source_transaction_id: identity.source_transaction_id,
-                identity_id,
-                item_id: line.item_id,
-            })),
-            Err(bilibi_database::Error::Forbidden) => Err(Error::HoldOverrideDenied),
-            Err(error) => Err(error.into()),
-        }
-    }
-
-    /// Posts the execution's material effects through the Inventory function
-    /// its lines call for, on the open transaction.
     async fn post(
         &self,
         tx: &mut bilibi_database::MutationTransaction<'_>,
@@ -484,15 +237,18 @@ impl Completer {
         order: &Order,
         request: &Request,
     ) -> Result<MaterialTransaction> {
+        let mut context = BTreeMap::from([
+            ("operation_execution".to_owned(), request.request_id.clone()),
+            ("order_or_batch".to_owned(), order.code.clone()),
+        ]);
+        if request.resource_id.is_some() {
+            context.insert("work_centre".to_owned(), request.resource_code.clone());
+        }
         let mut posting = PostingRequest {
             request_id: format!("pe:{}", request.request_id),
             evidence: request.evidence.clone(),
             effective_at: Some(request.completed_at),
-            context: BTreeMap::from([
-                ("operation_execution".to_owned(), request.request_id.clone()),
-                ("order_or_batch".to_owned(), order.code.clone()),
-                ("work_centre".to_owned(), request.resource_code.clone()),
-            ]),
+            context,
             ..PostingRequest::default()
         };
         let inventory = &self.inventory;
@@ -508,6 +264,27 @@ impl Completer {
                 (false, false) => {
                     posting.inputs.clone_from(&request.inputs);
                     posting.outputs.clone_from(&request.outputs);
+                    if order.is_custom() {
+                        for out in &mut posting.outputs {
+                            if out.unit_cost.is_none()
+                                && out.extended_cost.is_none()
+                                && request.inputs.iter().any(|inp| inp.item_id == out.item_id)
+                            {
+                                out.unit_cost = Some(
+                                    inventory
+                                        .item_wacd_unit_cost_for_authority_on(
+                                            tx.sql(),
+                                            scope,
+                                            company,
+                                            out.item_id,
+                                            request.completed_at,
+                                            &AUTHORITY,
+                                        )
+                                        .await?,
+                                );
+                            }
+                        }
+                    }
                     posting.variance.clone_from(&request.variance);
                     inventory
                         .record_transform_on(tx, scope, company, &posting, &AUTHORITY)
@@ -538,8 +315,6 @@ impl Completer {
         source: Source,
         completion: &Completion,
     ) -> Result<crate::Execution> {
-        // Preserve durable refusal decisions before opening the write
-        // transaction. Nothing from this preflight authorizes that write.
         {
             let client = self.read_client(db).await?;
             self.preflight(&**client, scope, company, order_id, source, completion)
@@ -558,7 +333,6 @@ impl Completer {
                 tx.commit().await?;
                 Ok(execution)
             }
-            // A retry of a recorded request wrote nothing: nothing to audit.
             Ok((execution, false)) => {
                 tx.rollback().await?;
                 Ok(execution)
@@ -570,8 +344,6 @@ impl Completer {
         }
     }
 
-    /// Keep refusal decisions outside the scoped business write. The write
-    /// transaction repeats these checks before changing business records.
     pub(crate) async fn preflight(
         &self,
         client: &(impl tokio_postgres::GenericClient + Sync),
@@ -610,9 +382,8 @@ impl Completer {
         }
         bilibi_company::require_live(client, scope, company).await?;
         let order = orders::get_order(client, scope, company, order_id).await?;
-        if source == Source::Live
-            && !orders::recorded(client, scope, company, &completion.request_id).await?
-        {
+        let recorded = orders::recorded(client, scope, company, &completion.request_id).await?;
+        if source == Source::Live && !recorded {
             match order.status {
                 crate::OrderStatus::Started => {}
                 crate::OrderStatus::Ended => return Err(Error::OrderEnded),
@@ -621,83 +392,120 @@ impl Completer {
                 }
             }
         }
-        let selected = if source == Source::Import {
-            let import = self
-                .inventory
-                .production_import(scope, company, &AUTHORITY)?;
-            self.product_definition
-                .select_import_revisions_on(
-                    client,
-                    &import,
-                    order.product_id,
-                    order.formula_version,
-                    order.routing_version,
-                )
-                .await?
-        } else {
-            self.product_definition
-                .select_revisions_on(
-                    client,
-                    scope,
-                    company,
-                    order.product_id,
-                    order.formula_version,
-                    order.routing_version,
-                )
-                .await?
+        let (mut request, resource) = match (
+            order.product_id,
+            order.formula_version,
+            order.routing_version,
+        ) {
+            (Some(product_id), Some(formula_version), Some(routing_version)) => {
+                let selected = if source == Source::Import {
+                    let import = self
+                        .inventory
+                        .production_import(scope, company, &AUTHORITY)?;
+                    self.product_definition
+                        .select_import_revisions_on(
+                            client,
+                            &import,
+                            product_id,
+                            formula_version,
+                            routing_version,
+                        )
+                        .await?
+                } else {
+                    self.product_definition
+                        .select_revisions_on(
+                            client,
+                            scope,
+                            company,
+                            product_id,
+                            formula_version,
+                            routing_version,
+                        )
+                        .await?
+                };
+                let (mut request, resource) =
+                    validate_routed(scope, &selected, source, completion)?;
+                if source == Source::Live
+                    && !recorded
+                    && request.variance.is_none()
+                    && !request.inputs.is_empty()
+                    && !request.outputs.is_empty()
+                {
+                    let operation = selected
+                        .routing
+                        .operations
+                        .iter()
+                        .find(|operation| operation.code == request.operation_code)
+                        .ok_or(Error::InvalidExecution)?;
+                    request.variance = crate::formula_variance::derive(
+                        &self.inventory,
+                        client,
+                        scope,
+                        company,
+                        &selected.formula,
+                        operation,
+                        &request.inputs,
+                        &request.outputs,
+                    )
+                    .await?;
+                    request.derived_variance = request.variance.is_some();
+                }
+                (request, resource)
+            }
+            (_, None, None) => {
+                let (request, resource) = validate_unrouted(scope, source, completion)?;
+                if !recorded {
+                    let item_ids: Vec<i64> = request
+                        .inputs
+                        .iter()
+                        .chain(&request.outputs)
+                        .map(|line| line.item_id)
+                        .collect::<BTreeSet<_>>()
+                        .into_iter()
+                        .collect();
+                    for item_id in item_ids {
+                        let material = if source == Source::Import {
+                            let import = self
+                                .inventory
+                                .production_import(scope, company, &AUTHORITY)?;
+                            self.inventory
+                                .get_import_material_on(client, &import, item_id)
+                                .await?
+                        } else {
+                            self.inventory
+                                .get_material_on(client, scope, company, item_id)
+                                .await?
+                        };
+                        if source == Source::Live && material.retired {
+                            return Err(bilibi_factory_inventory::Error::MaterialRetired.into());
+                        }
+                    }
+                }
+                (request, resource)
+            }
+            _ => return Err(Error::InvalidExecution),
         };
-        let mut request = validate(scope, &selected, source, completion)?;
-        // A live transform whose recorded lines are the formula's own
-        // quantities explains its native-unit differences from the formula;
-        // an import keeps the caller's variance, because its formula unit
-        // conversion has no exact version to read. A recorded request is not
-        // derived again, so its retry stays identical.
-        let recorded = source == Source::Live
-            && orders::recorded(client, scope, company, &completion.request_id).await?;
-        if source == Source::Live
-            && !recorded
-            && request.variance.is_none()
-            && !request.inputs.is_empty()
-            && !request.outputs.is_empty()
-        {
-            let operation = selected
-                .routing
-                .operations
-                .iter()
-                .find(|operation| operation.code == request.operation_code)
-                .ok_or(Error::InvalidExecution)?;
-            request.variance = crate::formula_variance::derive(
-                &self.inventory,
-                client,
-                scope,
-                company,
-                &selected.formula,
-                operation,
-                &request.inputs,
-                &request.outputs,
-            )
-            .await?;
-            request.derived_variance = request.variance.is_some();
+        if let Some(resource) = resource {
+            let res = if source == Source::Import {
+                let import = self
+                    .inventory
+                    .production_import(scope, company, &AUTHORITY)?;
+                self.product_definition
+                    .get_import_resource_on(client, &import, resource)
+                    .await?
+            } else {
+                self.product_definition
+                    .get_resource_on(client, scope, company, resource)
+                    .await?
+            };
+            if source == Source::Live && !recorded && res.retired {
+                return Err(Error::InvalidExecution);
+            }
+            request.resource_code = res.code.trim().to_owned();
         }
-        let resource = if source == Source::Import {
-            let import = self
-                .inventory
-                .production_import(scope, company, &AUTHORITY)?;
-            self.product_definition
-                .get_import_resource_on(client, &import, request.resource_id)
-                .await?
-        } else {
-            self.product_definition
-                .get_resource_on(client, scope, company, request.resource_id)
-                .await?
-        };
-        request.resource_code = resource.code.trim().to_owned();
         Ok((order, request))
     }
 
-    /// The single owner path for facade, agent preview and plan commit. It
-    /// owns no transaction lifecycle and reacquires all authorization and
-    /// hold facts on the caller's connection under the writable-company lock.
     pub(crate) async fn complete_on(
         &self,
         tx: &mut bilibi_database::MutationTransaction<'_>,
@@ -721,8 +529,6 @@ impl Completer {
             .await
     }
 
-    /// The execution, and whether this call recorded it (`false` for an
-    /// identical retry of a recorded request).
     async fn commit(
         &self,
         tx: &mut bilibi_database::MutationTransaction<'_>,
@@ -744,7 +550,6 @@ impl Completer {
                 other => other.map(|_| ())?,
             }
         }
-        // The company row lock also serializes every Inventory posting.
         require_writable(tx.sql(), scope, company, true).await?;
         let status_row = tx
             .sql()
@@ -756,8 +561,6 @@ impl Completer {
             .ok_or(Error::OrderNotFound)?;
         let current_status = crate::OrderStatus::parse(status_row.get("status"))
             .ok_or(bilibi_database::Error::Invalid)?;
-        // SystemTime's serde representation cannot encode pre-epoch times.
-        // Refuse fallibly, retaining the fingerprint of every valid retry.
         let mut fingerprinted = request.clone();
         if fingerprinted.derived_variance {
             fingerprinted.variance = None;
@@ -859,6 +662,20 @@ impl Completer {
                 })
             })
             .await?;
+        if order.is_custom() {
+            wip_relief::reconcile_order_on(
+                tx,
+                &self.inventory,
+                &self.events,
+                &self.currencies,
+                scope,
+                company,
+                order.id,
+                "cost_adjustment",
+                None,
+            )
+            .await?;
+        }
         Ok((
             orders::get_execution(tx.sql(), scope, company, execution_id).await?,
             true,

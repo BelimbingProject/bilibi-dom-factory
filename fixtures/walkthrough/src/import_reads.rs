@@ -14,7 +14,7 @@ pub(super) async fn run(
     manager: &Scope,
     principal: &Scope,
     evidence: (i64, i64, i64, [i64; 2]),
-    resource_id: i64,
+    resource_id: Option<i64>,
 ) -> Result<(), Error> {
     println!("== import-only material, conversion, yield and backward trace reads");
     let (material, execution, identity, inputs) = evidence;
@@ -144,7 +144,7 @@ pub(super) async fn run(
                 && trace.runs.iter().any(|run| {
                     run.id == execution
                         && run.source == Source::Import
-                        && run.resource.id == resource_id
+                        && run.resource.as_ref().map(|r| r.id) == resource_id
                 })
                 && inputs.iter().all(|input| {
                     trace.material.identities.iter().any(|lot| lot.id == *input)

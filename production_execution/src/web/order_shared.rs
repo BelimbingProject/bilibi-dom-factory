@@ -225,6 +225,20 @@ pub(super) fn product_label(names: &HashMap<i64, (String, String)>, product_id: 
     }
 }
 
+pub(super) fn order_item_label(names: &HashMap<i64, (String, String)>, order: &Order) -> String {
+    let desc = order
+        .description
+        .as_deref()
+        .map(str::trim)
+        .filter(|text| !text.is_empty());
+    match (order.product_id, desc) {
+        (Some(id), Some(extra)) => format!("{} — {extra}", product_label(names, id)),
+        (Some(id), None) => product_label(names, id),
+        (None, Some(text)) => text.to_owned(),
+        (None, None) => "Custom job".to_owned(),
+    }
+}
+
 pub(super) fn push_error(
     summary: &mut ErrorSummary,
     errors: &mut HashMap<String, Vec<String>>,

@@ -16,9 +16,10 @@ pub struct TraceOrder {
     pub id: i64,
     pub code: String,
     pub kind: OrderKind,
-    pub product_id: i64,
-    pub formula_version: i32,
-    pub routing_version: i32,
+    pub product_id: Option<i64>,
+    pub formula_version: Option<i32>,
+    pub routing_version: Option<i32>,
+    pub description: Option<String>,
 }
 
 #[derive(Clone, Debug)]
@@ -26,7 +27,7 @@ pub struct TraceRun {
     pub id: i64,
     pub order: TraceOrder,
     pub operation_code: String,
-    pub resource: Resource,
+    pub resource: Option<Resource>,
     pub started_at: SystemTime,
     pub completed_at: SystemTime,
     pub source: Source,
@@ -59,7 +60,7 @@ pub struct RunYield {
     pub execution_id: i64,
     pub transaction_id: i64,
     pub operation_code: String,
-    pub resource_id: i64,
+    pub resource_id: Option<i64>,
     pub corrected: bool,
     pub correction_transaction_ids: Vec<i64>,
     pub wastage_transaction_ids: Vec<i64>,
@@ -147,19 +148,25 @@ impl ProductionExecution {
         let mut runs = Vec::new();
         for execution in executions {
             let order = orders::get_order(client, scope, company, execution.order_id).await?;
-            if let std::collections::btree_map::Entry::Vacant(entry) =
-                resources.entry(execution.resource_id)
-            {
-                entry.insert(if let Some(import) = import {
-                    self.product_definition
-                        .get_import_resource_on(client, import, execution.resource_id)
-                        .await?
-                } else {
-                    self.product_definition
-                        .get_resource_on(client, scope, company, execution.resource_id)
-                        .await?
-                });
-            }
+            let resource = match execution.resource_id {
+                Some(resource_id) => {
+                    if let std::collections::btree_map::Entry::Vacant(entry) =
+                        resources.entry(resource_id)
+                    {
+                        entry.insert(if let Some(import) = import {
+                            self.product_definition
+                                .get_import_resource_on(client, import, resource_id)
+                                .await?
+                        } else {
+                            self.product_definition
+                                .get_resource_on(client, scope, company, resource_id)
+                                .await?
+                        });
+                    }
+                    Some(resources[&resource_id].clone())
+                }
+                None => None,
+            };
             runs.push(TraceRun {
                 id: execution.id,
                 order: TraceOrder {
@@ -169,9 +176,10 @@ impl ProductionExecution {
                     product_id: order.product_id,
                     formula_version: order.formula_version,
                     routing_version: order.routing_version,
+                    description: order.description,
                 },
                 operation_code: execution.operation_code,
-                resource: resources[&execution.resource_id].clone(),
+                resource,
                 started_at: execution.started_at,
                 completed_at: execution.completed_at,
                 source: execution.source,
@@ -192,8 +200,6 @@ impl ProductionExecution {
             .await
     }
 
-    // Import reads substitute only the authorization path. Both callers use
-    // the same trace traversal, correction chains and PostgreSQL yield sums.
     async fn outcome_client<'db>(
         &self,
         db: &'db Db,
@@ -287,22 +293,28 @@ impl ProductionExecution {
         let mut resources = BTreeMap::new();
         let mut runs = Vec::new();
         for (execution, order) in paired {
-            if let std::collections::btree_map::Entry::Vacant(entry) =
-                resources.entry(execution.resource_id)
-            {
-                entry.insert(if let Some(import) = import {
-                    let client = self
-                        .outcome_client(db, scope, company, Some(import))
-                        .await?;
-                    self.product_definition
-                        .get_import_resource_on(&**client, import, execution.resource_id)
-                        .await?
-                } else {
-                    self.product_definition
-                        .get_resource(db, scope, company, execution.resource_id)
-                        .await?
-                });
-            }
+            let resource = match execution.resource_id {
+                Some(resource_id) => {
+                    if let std::collections::btree_map::Entry::Vacant(entry) =
+                        resources.entry(resource_id)
+                    {
+                        entry.insert(if let Some(import) = import {
+                            let client = self
+                                .outcome_client(db, scope, company, Some(import))
+                                .await?;
+                            self.product_definition
+                                .get_import_resource_on(&**client, import, resource_id)
+                                .await?
+                        } else {
+                            self.product_definition
+                                .get_resource(db, scope, company, resource_id)
+                                .await?
+                        });
+                    }
+                    Some(resources[&resource_id].clone())
+                }
+                None => None,
+            };
             runs.push(TraceRun {
                 id: execution.id,
                 order: TraceOrder {
@@ -312,9 +324,10 @@ impl ProductionExecution {
                     product_id: order.product_id,
                     formula_version: order.formula_version,
                     routing_version: order.routing_version,
+                    description: order.description,
                 },
                 operation_code: execution.operation_code,
-                resource: resources[&execution.resource_id].clone(),
+                resource,
                 started_at: execution.started_at,
                 completed_at: execution.completed_at,
                 source: execution.source,
@@ -424,7 +437,6 @@ impl ProductionExecution {
                 .await?
         };
         let client = self.outcome_client(db, scope, company, import).await?;
-        // Only root captures: Inventory supplies the full correction chain once.
         let wastage_ids: Vec<i64> = client.query("SELECT DISTINCT inventory_transaction_id FROM factory_wastage_records WHERE tenant_id=$1 AND company_id=$2 AND execution_id=$3 AND corrects_id IS NULL AND inventory_transaction_id IS NOT NULL ORDER BY inventory_transaction_id", &[&scope.tenant(), &company, &execution.id]).await?.iter().map(|r| r.get(0)).collect();
         let mut wastage = Vec::new();
         let mut seen = BTreeSet::new();

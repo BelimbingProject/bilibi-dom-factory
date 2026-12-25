@@ -48,6 +48,7 @@ and a company ID; the company must be live and inside the scope's tenant.
 | `list_corrections`, `get_transaction_balance` | `…configuration.view` | corrections of a transaction (and of those), and its balance net of them |
 | `get_identity`, `get_identity_positions`, `trace_backward`, `trace_forward`, `list_identity_draws`, `list_identities`, `list_identities_page_in` | `…configuration.view` | lot and unit genealogy; the list carries on-hand quantity and `available` or `depleted` from stock positions. The page method searches code, SKU, name or location and returns the count of every match. `list_identities` stays capped |
 | `list_material_valuations`, `get_material_valuation`, `list_cost_entries` | `…configuration.view` | company-wide Weighted Average Date (WACD) stock valuation, per-location breakdown and append-only cost ledger entries (also `_on` connection variants) |
+| `order_cost_summary` | `…configuration.view` | per-currency material cost drawn onto an order or batch and net Work in Progress not absorbed into a finished-goods stock item (also `_on` and authority-sealed variants) |
 | `record_cost_basis` | `…configuration.manage` | append-only inflow cost-basis settlement or revision on a receipt, production output or transform output stock entry (requires `reason` when the month is closed; also `_on` transaction variant) |
 | `preview_period_closing`, `list_period_closings`, `get_period_closing` | `…configuration.view` | deterministic dry-run monthly WACD closing preview and immutable closing runs with material summary lines and posted period adjustments (also `_on` connection variants) |
 | `close_period` | `…configuration.manage` | closes an open completed calendar month or posts a superseding recalculation run (`preview_digest` required; `note` required on recalculation), recording append-only `period_adjustment` cost entries (also `_on` transaction variant) |
@@ -482,7 +483,11 @@ reads.
 `get_production_transaction_on` reads a transaction inside a sibling's already
 authorized write without `configuration.view`: it takes the module's registered
 `PostingAuthority`, checks the live company and returns only a transaction that
-authority posted.
+authority posted. `order_cost_summary_on`, `order_cost_summary_for_authority_on`,
+`has_finished_yield_for_authority_on` and `item_wacd_unit_cost_for_authority_on`
+give a sibling production module holding a connection or registered
+`PostingAuthority` exact PostgreSQL order cost totals, finished-yield checks and
+effective-date WACD rates without opening a second pool connection.
 
 ## Settings
 

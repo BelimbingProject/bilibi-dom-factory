@@ -379,20 +379,22 @@ async fn main() -> Result<(), Error> {
                         .repeat(35)
                 ),
             }],
+            ..WorkPlan::default()
         },
         code: "ORD-1".into(),
         kind: OrderKind::Order,
-        product_id: product.product_id,
-        formula_version: 1,
-        routing_version: 1,
+        product_id: Some(product.product_id),
+        formula_version: Some(1),
+        routing_version: Some(1),
         demand_ref: Some("demand-7".into()),
+        ..NewOrder::default()
     };
     let order = pe.create_order(db, &manager, 1, &new_order).await?;
     verify(
         "order keeps its exact revisions and demand reference",
         order.code == "ORD-1"
             && order.kind == OrderKind::Order
-            && (order.formula_version, order.routing_version) == (1, 1)
+            && (order.formula_version, order.routing_version) == (Some(1), Some(1))
             && order.demand_ref.as_deref() == Some("demand-7")
             && pe.get_order(db, &viewer, 1, order.id).await? == order,
     )?;
@@ -462,7 +464,7 @@ async fn main() -> Result<(), Error> {
             &NewOrder {
                 work_plan: Default::default(),
                 code: "ORD-X".into(),
-                formula_version: 9,
+                formula_version: Some(9),
                 ..new_order.clone()
             },
         )
@@ -505,7 +507,7 @@ async fn main() -> Result<(), Error> {
     let blend = |request_id: &str, held_lot: i64| Completion {
         request_id: request_id.into(),
         operation_code: "blend".into(),
-        resource_id: r1,
+        resource_id: Some(r1),
         operator_type: "user".into(),
         operator_id: 1,
         started_at: started,
@@ -592,7 +594,7 @@ async fn main() -> Result<(), Error> {
         "the execution keeps the order's revisions and its inventory transaction",
         first.order_id == order.id
             && first.source == Source::Live
-            && (first.formula_version, first.routing_version) == (1, 1)
+            && (first.formula_version, first.routing_version) == (Some(1), Some(1))
             && first.inputs.len() == 2
             && first.outputs.len() == 2
             && pe.get_execution(db, &viewer, 1, first.id).await?.id == first.id,
@@ -681,7 +683,7 @@ async fn main() -> Result<(), Error> {
             &Completion {
                 request_id: "run-make".into(),
                 operation_code: "make".into(),
-                resource_id: r2,
+                resource_id: Some(r2),
                 inputs: vec![],
                 outputs: vec![StockLine {
                     identity: lot("P-make"),
@@ -938,10 +940,11 @@ async fn main() -> Result<(), Error> {
                 work_plan: Default::default(),
                 code: "ORD-VAR".into(),
                 kind: OrderKind::Order,
-                product_id: vari.product_id,
-                formula_version: 1,
-                routing_version: 1,
+                product_id: Some(vari.product_id),
+                formula_version: Some(1),
+                routing_version: Some(1),
                 demand_ref: None,
+                ..NewOrder::default()
             },
         )
         .await?;
@@ -952,7 +955,7 @@ async fn main() -> Result<(), Error> {
     let weigh = |request_id: &str, quantity: &str, made: &str| Completion {
         request_id: request_id.into(),
         operation_code: "weigh".into(),
-        resource_id: r1,
+        resource_id: Some(r1),
         operator_type: "user".into(),
         operator_id: manager.user(),
         started_at: started,
@@ -1031,7 +1034,7 @@ async fn main() -> Result<(), Error> {
         (
             "a resource the operation does not allow",
             Completion {
-                resource_id: r2,
+                resource_id: Some(r2),
                 ..blend("v-2", aged)
             },
             "Invalid execution",
