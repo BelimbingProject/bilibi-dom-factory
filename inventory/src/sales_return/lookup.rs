@@ -9,6 +9,7 @@ use bilibi_database::MutationTransaction;
 use bilibi_tenancy::Scope;
 use rust_decimal::prelude::FromStr;
 use std::{collections::BTreeMap, time::SystemTime};
+use tokio_postgres::Transaction;
 
 pub(super) struct DeliveryFact {
     pub(super) transaction_id: i64,
@@ -31,52 +32,79 @@ pub(super) enum PostingPlan {
     },
 }
 
+pub(super) struct Deducted {
+    pub(super) recorded: bool,
+    pub(super) pending: bool,
+    pub(super) items: Vec<i64>,
+}
+
+pub(super) async fn lookup_deducted(
+    sql: &Transaction<'_>,
+    tenant: i64,
+    company_id: i64,
+    order_id: i64,
+    product_id: i64,
+) -> std::result::Result<Deducted, tokio_postgres::Error> {
+    let rows = sql
+        .query(
+            "SELECT item_id, bool_or(transaction_id IS NULL) AS pending, \
+                    bool_or(transaction_id IS NOT NULL) AS posted \
+             FROM factory_inventory_delivery_deductions \
+             WHERE tenant_id=$1 AND company_id=$2 AND order_id=$3 AND product_id=$4 \
+             GROUP BY item_id",
+            &[&tenant, &company_id, &order_id, &product_id],
+        )
+        .await?;
+    Ok(Deducted {
+        recorded: !rows.is_empty(),
+        pending: rows.iter().any(|row| row.get("pending")),
+        items: rows
+            .iter()
+            .filter(|row| row.get("posted"))
+            .map(|row| row.get("item_id"))
+            .collect(),
+    })
+}
+
 pub(super) async fn resolve_material(
     tx: &MutationTransaction<'_>,
     scope: &Scope,
     row: &SalesReturn,
     resolution: &ResolveSalesReturn,
+    deducted: &[i64],
 ) -> std::result::Result<(i64, String, i64, Material), Blocker> {
     let tenant = scope.tenant();
     let company_id = row.company_id;
-    let item_id = if let Some(id) = resolution.item_id.or(row.resolved_item_id) {
-        if tx
-            .sql()
-            .query_opt(
-                "SELECT 1 FROM commerce_inventory_items WHERE tenant_id=$1 AND company_id=$2 AND id=$3",
-                &[&tenant, &company_id, &id],
-            )
-            .await?
-            .is_none()
-        {
-            return Err(Blocker::Exception {
-                code: "item_unresolved",
-                field: "item_id",
-                message: format!("Item #{id} does not exist in this company."),
-            });
+    let item_id = match (resolution.item_id, deducted) {
+        (Some(id), _) => {
+            if tx
+                .sql()
+                .query_opt(
+                    "SELECT 1 FROM commerce_inventory_items WHERE tenant_id=$1 AND company_id=$2 AND id=$3",
+                    &[&tenant, &company_id, &id],
+                )
+                .await?
+                .is_none()
+            {
+                return Err(Blocker::Exception {
+                    code: "item_unresolved",
+                    field: "item_id",
+                    message: format!("Item #{id} does not exist in this company."),
+                });
+            }
+            id
         }
-        id
-    } else {
-        let found: Option<i64> = tx
-            .sql()
-            .query_opt(
-                "SELECT item_id FROM factory_inventory_finished_yields \
-                 WHERE tenant_id=$1 AND company_id=$2 AND product_id=$3",
-                &[&tenant, &company_id, &row.product_id],
-            )
-            .await?
-            .map(|r| r.get(0));
-        let Some(id) = found else {
+        (None, [id]) => *id,
+        (None, _) => {
             return Err(Blocker::Exception {
                 code: "item_unresolved",
                 field: "item_id",
                 message: format!(
-                    "Product #{} has no finished-yield material mapping in Product Definition.",
-                    row.product_id
+                    "Order {} deducted more than one item for this product. Choose the item that came back.",
+                    row.order_number
                 ),
             });
-        };
-        id
+        }
     };
 
     let item = items::fetch(tx.sql(), scope, company_id, item_id, false)

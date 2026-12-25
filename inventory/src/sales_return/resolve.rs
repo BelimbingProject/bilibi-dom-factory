@@ -3,7 +3,7 @@
 use super::{
     fetch_on, invalid,
     lookup::{
-        lookup_delivery_facts, resolve_cost, resolve_location, resolve_material,
+        lookup_deducted, lookup_delivery_facts, resolve_cost, resolve_location, resolve_material,
         resolve_posting_plan, resolve_unit, PostingPlan,
     },
     ResolveSalesReturn, SalesReturn, TABLE,
@@ -228,6 +228,29 @@ async fn try_settle(
     let tenant = scope.tenant();
     let company_id = row.company_id;
 
+    let deducted =
+        lookup_deducted(tx.sql(), tenant, company_id, row.order_id, row.product_id).await?;
+    if deducted.pending {
+        return Err(Blocker::Exception {
+            code: "not_deducted",
+            field: "sales_return",
+            message: format!(
+                "The delivery stock deduction for this product on order {} has not posted, so nothing is restocked. Fix the stock, unit or Finished goods issue location the delivery is waiting for, then retry this return once it has posted.",
+                row.order_number
+            ),
+        });
+    }
+    if deducted.items.is_empty() {
+        return Err(Blocker::Exception {
+            code: "not_deducted",
+            field: "sales_return",
+            message: format!(
+                "No stock was deducted for this product on order {}, so nothing is restocked. Dismiss this return. If the goods are back on the shelf, record a count.",
+                row.order_number
+            ),
+        });
+    }
+
     if resolution.location_id.is_none() && row.resolved_location_id.is_none() {
         match row.event_condition.as_deref() {
             Some("damaged") => {
@@ -251,7 +274,7 @@ async fn try_settle(
     }
 
     let (item_id, item_sku, material_id, material) =
-        resolve_material(tx, scope, row, resolution).await?;
+        resolve_material(tx, scope, row, resolution, &deducted.items).await?;
     let location_id = resolve_location(tx, inventory, scope, row, resolution).await?;
     let unit_id = resolve_unit(
         tx,

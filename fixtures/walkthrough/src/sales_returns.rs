@@ -8,8 +8,8 @@ use bilibi_authz::{
 use bilibi_events::Recorded;
 use bilibi_factory_inventory::{
     Decimal, IdentityKind, Inventory, MaterialTyping, NewIdentity, NewItem, NewLocation, NewUnit,
-    PostingRequest, StockLine, DELIVERY_SUBSCRIBER, DELIVERY_WORKER, SALES_RETURN_SUBSCRIBER,
-    SALES_RETURN_WORKER,
+    PostingRequest, ResolveSalesReturn, StockLine, DELIVERY_SUBSCRIBER, DELIVERY_WORKER,
+    SALES_RETURN_SUBSCRIBER, SALES_RETURN_WORKER,
 };
 use bilibi_factory_product_definition::{NewDefinition, ProductDefinition};
 use bilibi_tenancy::{ProofFuture, Scope};
@@ -715,8 +715,12 @@ async fn main() -> Result<(), Error> {
     wait_event_ack(db, svc_key).await?;
     check("service return line acknowledged", true)?;
 
-    // 5. Lot-tracked material without delivery deduction -> generates RET-RET-603-1 at WACD 25.00.
-    let lot_key = "return:603:revision:1:received:line:1";
+    // 5. A bought-in sale from before this upgrade has no deduction: its return
+    // is held, and neither retry nor location choice restocks it or posts COGS.
+    let old_key = "return:603:revision:1:received:line:1";
+    let cost_entries = "SELECT count(*) FROM factory_inventory_cost_entries";
+    let before: i64 = db.get().await?.query_one(cost_entries, &[]).await?.get(0);
+    db.release();
     publish(
         &boundary,
         db,
@@ -724,40 +728,68 @@ async fn main() -> Result<(), Error> {
         &admin,
         "commerce/sales.return_received",
         "return:603",
-        lot_key,
+        old_key,
         &return_payload(
             603,
             "RET-603",
             502,
             "SO-502",
-            Some(prod_lot),
+            Some(prod_plain),
             "1",
-            json!({}),
+            json!({"product_code": "FG-PLAIN"}),
         ),
     )
     .await?;
-    let (_, lot_status, lot_tx) = wait_return_settled(db, lot_key).await?;
+    let (old_id, old_status, old_tx) = wait_return_settled(db, old_key).await?;
+    let held = inventory.get_sales_return(db, &manager, 1, old_id).await?;
     check(
-        "lot-tracked return auto-posted",
-        lot_status == "posted" && lot_tx.is_some(),
+        "return of a never-deducted sale is held with what to do",
+        old_status == "exception"
+            && old_tx.is_none()
+            && held.exception_code.as_deref() == Some("not_deducted")
+            && held
+                .exception_message
+                .as_deref()
+                .is_some_and(|m| m.contains("Dismiss this return")),
     )?;
-    {
-        let c = db.get().await?;
-        let r = c
-            .query_one(
-                "SELECT sr.resolved_lot_code, ce.unit_cost::text FROM factory_inventory_sales_returns sr \
-                 JOIN factory_inventory_cost_entries ce ON ce.transaction_id = sr.transaction_id \
-                 WHERE sr.event_key=$1",
-                &[&lot_key],
-            )
-            .await?;
-        check(
-            "lot code RET-RET-603-1 and WACD 25.00",
-            r.get::<_, Option<String>>(0).as_deref() == Some("RET-RET-603-1")
-                && r.get::<_, String>(1).starts_with("25"),
-        )?;
-    }
+    let forced = inventory
+        .retry_sales_return(
+            db,
+            &manager,
+            1,
+            old_id,
+            &ResolveSalesReturn {
+                item_id: Some(plain_item),
+                location_id: Some(return_loc),
+                ..ResolveSalesReturn::default()
+            },
+        )
+        .await;
+    check(
+        "retry cannot restock a never-deducted sale",
+        forced.is_err(),
+    )?;
+    let after: i64 = db.get().await?.query_one(cost_entries, &[]).await?.get(0);
     db.release();
+    let main_pos = inventory
+        .get_stock_position(db, &manager, 1, plain_item, main_loc)
+        .await?;
+    let ret_pos = inventory
+        .get_stock_position(db, &manager, 1, plain_item, return_loc)
+        .await?;
+    check(
+        "never-deducted return leaves stock and COGS unchanged",
+        before == after
+            && inventory
+                .same_quantity(db, &manager, 1, &main_pos.quantity, "6")
+                .await?
+            && inventory
+                .same_quantity(db, &manager, 1, &ret_pos.quantity, "2")
+                .await?,
+    )?;
+    inventory
+        .acknowledge_sales_return(db, &manager, 1, old_id, "Sold before stock was deducted")
+        .await?;
 
     // 5b. Lot-tracked material WITH delivery deduction (LOT-A deducted automatically) -> return reverses into LOT-A!
     let lot_del_key = "delivery:503:revision:1:delivered:line:1";

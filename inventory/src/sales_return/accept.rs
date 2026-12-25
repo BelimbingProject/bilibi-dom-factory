@@ -1,5 +1,5 @@
 //! Parsing and idempotent acceptance of Commerce sales return events.
-use super::{invalid, EVENT, TABLE};
+use super::{invalid, lookup::lookup_deducted, EVENT, TABLE};
 use crate::{Decimal, Error, Inventory};
 use bilibi_authz::SystemScope;
 use bilibi_database::Change;
@@ -54,21 +54,25 @@ pub(crate) async fn accept_event(
     )?)
     .map_err(|_| invalid("order_line_number", "is too large"))?;
 
-    let Some(material) = inventory
-        .sales_material(
-            sql,
-            scope,
-            company_id,
-            product_id,
-            line.get("product_code").and_then(Value::as_str),
-        )
-        .await?
-    else {
+    let deducted = lookup_deducted(sql, tenant, company_id, order_id, product_id).await?;
+    if !deducted.recorded
+        && inventory
+            .sales_material(
+                sql,
+                scope,
+                company_id,
+                product_id,
+                line.get("product_code").and_then(Value::as_str),
+            )
+            .await?
+            .is_none()
+    {
         return Ok(Vec::new());
+    }
+    let item_id = match deducted.items.as_slice() {
+        [id] => Some(*id),
+        _ => None,
     };
-    // Persist the choice through exceptions and retries, including for a
-    // bought-in item that has no finished yield to look up at posting time.
-    let item_id = material.item_id;
 
     let quantity = positive_decimal(line.get("quantity"), "quantity")?;
     let unit_code = required_text(line.get("unit"), "unit", 32)?;
