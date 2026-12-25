@@ -586,7 +586,7 @@ async fn main() -> Result<(), Error> {
                 .map(String::as_str)
                 == Some("run-1")
             && posted.context.get("order_or_batch").map(String::as_str) == Some("ORD-1")
-            && posted.context.get("work_centre") == Some(&r1.to_string()),
+            && posted.context.get("work_centre").map(String::as_str) == Some("R1"),
     )?;
     verify(
         "the execution keeps the order's revisions and its inventory transaction",
@@ -1931,13 +1931,13 @@ async fn main() -> Result<(), Error> {
             },
         )
         .await?;
+    let consumed_tx = importer
+        .get_transaction(db, consumed.inventory_transaction_id)
+        .await?;
     verify(
         "import-only consumption posts through its authority",
-        importer
-            .get_transaction(db, consumed.inventory_transaction_id)
-            .await?
-            .kind
-            == "consumption",
+        consumed_tx.kind == "consumption"
+            && consumed_tx.context.get("work_centre").map(String::as_str) == Some("R1"),
     )?;
     let before = (
         count("factory_operation_executions").await?,

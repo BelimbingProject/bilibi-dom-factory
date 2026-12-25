@@ -192,6 +192,28 @@ impl Inventory {
             .any(|registered| std::ptr::eq(*registered, authority))
     }
 
+    /// Reads a production transaction posted by `authority` on a sibling's
+    /// already-authorized write connection without requiring `configuration.view`.
+    pub async fn get_production_transaction_on(
+        &self,
+        client: &(impl tokio_postgres::GenericClient + Sync),
+        scope: &Scope,
+        company_id: i64,
+        transaction_id: i64,
+        authority: &'static PostingAuthority,
+    ) -> Result<MaterialTransaction> {
+        let _ = self.registered(authority)?;
+        if company_id < 1 {
+            return Err(Error::CompanyNotFound);
+        }
+        bilibi_company::require_live(client, scope, company_id).await?;
+        let tx = ledger::read(client, scope.tenant(), company_id, transaction_id).await?;
+        if tx.posting_authority.as_deref() != Some(authority.module()) {
+            return Err(Error::TransactionNotFound);
+        }
+        Ok(tx)
+    }
+
     /// Receives stock with source evidence and an optional weigh ticket. A
     /// line may create a lot or unit identity (`identity`).
     pub async fn record_receipt(

@@ -31,7 +31,7 @@ const PAGES: &str = "factory/product_definition.pages";
 type Result<T> = std::result::Result<T, Error>;
 pub struct ProductDefinition {
     mutations: Arc<MutationBoundary>,
-    inventory: Arc<Inventory>,
+    pub(crate) inventory: Arc<Inventory>,
     products: Arc<bilibi_product::Products>,
 }
 

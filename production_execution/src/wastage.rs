@@ -197,7 +197,15 @@ impl ProductionExecution {
             let posted=if correction.is_some() && delta.is_zero(){None}else{
                 let execution=orders::get_execution(tx.sql(),scope,company,capture::id(&row,"execution_id")?).await?;
                 let order=orders::get_order(tx.sql(),scope,company,execution.order_id).await?;
-                let mut context=BTreeMap::new();context.insert("operation_execution".into(),execution.request_id);context.insert("order_or_batch".into(),order.code);context.insert("work_centre".into(),execution.resource_id.to_string());
+                let mut context=BTreeMap::new();context.insert("operation_execution".into(),execution.request_id);context.insert("order_or_batch".into(),order.code);
+                if correction.is_some(){
+                    let root_tx_id=capture::id(&root,"inventory_transaction_id")?;
+                    let root_tx=self.completer.inventory.get_production_transaction_on(tx.sql(),scope,company,root_tx_id,&AUTHORITY).await?;
+                    if let Some(work_centre)=root_tx.context.get("work_centre"){context.insert("work_centre".into(),work_centre.clone());}
+                }else{
+                    let resource=self.completer.product_definition.get_execution_resource_on(tx.sql(),scope,company,execution.resource_id,&AUTHORITY).await?;
+                    context.insert("work_centre".into(),resource.code.trim().to_owned());
+                }
                 let evidence=format!("Wastage {}: {}{}",reason["code"].as_str().unwrap(),reason["label"].as_str().unwrap(),row["note"].as_str().map(|n|format!(" — {n}")).unwrap_or_default());
                 let at=row["occurred_at"].as_str().unwrap();
                 let effective_at=tx.sql().query_one("SELECT $1::text::timestamptz",&[&at]).await?.get(0);
