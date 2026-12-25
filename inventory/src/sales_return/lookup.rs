@@ -310,7 +310,7 @@ pub(super) async fn lookup_delivery_facts(
              WHERE dd.tenant_id = $1 AND dd.company_id = $2 \
                AND dd.order_id = $3 AND dd.item_id = $4 \
                AND dd.transaction_id IS NOT NULL \
-             ORDER BY dd.id ASC",
+             ORDER BY dd.id ASC, te.id ASC",
             &[&tenant, &company_id, &order_id, &item_id],
         )
         .await?;

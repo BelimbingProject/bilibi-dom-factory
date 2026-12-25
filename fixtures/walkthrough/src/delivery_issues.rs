@@ -17,6 +17,7 @@ use bilibi_tenancy::Scope;
 use bilibi_ui::page::{LiveInput, LiveRequest, PageRequest, PageService};
 use serde_json::{json, Value};
 use std::collections::HashMap;
+use std::str::FromStr;
 use std::time::Duration;
 
 bilibi_walkthrough_fixture::inventory::submit! {
@@ -857,20 +858,20 @@ async fn main() -> Result<(), Error> {
     )?;
     stop_jobs(shutdown, running).await?;
 
-    // Stock held only in a lot refuses as insufficient_unidentified_stock, then retry after unidentified receipt deducts.
+    // Oldest-lot-first (FIFO) deduction when delivery carries no lot, plus explicit lot overrides and serialized-unit protection.
     inventory
         .record_receipt(
             db,
             &manager,
             1,
             &PostingRequest {
-                request_id: "fg-lot-only".into(),
-                evidence: "lot finished goods".into(),
+                request_id: "fg-lot-1".into(),
+                evidence: "lot 1 finished goods".into(),
                 lines: vec![StockLine {
                     item_id: item,
                     location_id: Some(location),
                     quantity: Decimal::from(3),
-                    unit_cost: Some(Decimal::from(2)),
+                    unit_cost: Some(Decimal::from(10)),
                     observation: bilibi_factory_inventory::Observation::Declared,
                     identity: Some(NewIdentity {
                         kind: IdentityKind::Lot,
@@ -883,19 +884,202 @@ async fn main() -> Result<(), Error> {
             },
         )
         .await?;
-    let d9_first = "delivery:9:revision:1:delivered:line:1";
+    inventory
+        .record_receipt(
+            db,
+            &manager,
+            1,
+            &PostingRequest {
+                request_id: "fg-lot-2".into(),
+                evidence: "lot 2 finished goods".into(),
+                lines: vec![StockLine {
+                    item_id: item,
+                    location_id: Some(location),
+                    quantity: Decimal::from(4),
+                    unit_cost: Some(Decimal::from(12)),
+                    observation: bilibi_factory_inventory::Observation::Declared,
+                    identity: Some(NewIdentity {
+                        kind: IdentityKind::Lot,
+                        code: "LOT-FG-2".into(),
+                        dimensions: Default::default(),
+                    }),
+                    ..StockLine::default()
+                }],
+                ..PostingRequest::default()
+            },
+        )
+        .await?;
+    // Deliver 2 boxes (= 4 each) with no lot specified -> oldest lot LOT-FG-1 (3) depleted first, then 1 from LOT-FG-2.
+    let d9_fifo = "delivery:9:revision:1:delivered:line:1";
     publish(
         &boundary,
         db,
         &events,
         &manager,
         "delivery:9",
-        d9_first,
-        &delivered(9, "DO-9", 1, Some(product), "2", "each"),
+        d9_fifo,
+        &delivered(9, "DO-9", 1, Some(product), "2", "box"),
     )
     .await?;
     let (shutdown, running) = spawn_jobs(&app, &pool);
-    wait_error(db, d9_first, "insufficient_unidentified_stock").await?;
+    let d9_tx = wait_posted(db, d9_fifo).await?;
+    stop_jobs(shutdown, running).await?;
+    let after_d9_fifo = inventory
+        .get_stock_position(db, &manager, 1, item, location)
+        .await?;
+    check(
+        "unspecified lot delivery deducts converted quantity across oldest lots first",
+        inventory
+            .same_quantity(db, &manager, 1, &after_d9_fifo.quantity, "3")
+            .await?,
+    )?;
+    {
+        let client = db.get().await?;
+        let lot_bals = client
+            .query(
+                "SELECT i.code, COALESCE(sum(e.native_quantity), 0)::text \
+                 FROM factory_inventory_identities i \
+                 LEFT JOIN factory_inventory_transaction_entries e \
+                   ON e.company_id = i.company_id AND e.identity_id = i.id AND e.role = 'stock' \
+                 WHERE i.company_id = 1 AND i.code IN ('LOT-FG-1', 'LOT-FG-2') \
+                 GROUP BY i.code ORDER BY i.code",
+                &[],
+            )
+            .await?;
+        check(
+            "oldest lot LOT-FG-1 depleted to 0 and LOT-FG-2 holds remaining 3",
+            lot_bals.len() == 2
+                && Decimal::from_str(&lot_bals[0].get::<_, String>(1))? == Decimal::ZERO
+                && Decimal::from_str(&lot_bals[1].get::<_, String>(1))? == Decimal::from(3),
+        )?;
+        let cogs_rows = client
+            .query(
+                "SELECT e.payload->>'lot_code', e.payload->>'counterpart_role', e.payload->>'movement_kind' \
+                 FROM factory_inventory_cost_entries ce \
+                 JOIN base_events e ON e.event_key = ('cost_entry:' || ce.id::text) \
+                 WHERE ce.transaction_id = $1 ORDER BY ce.id ASC",
+                &[&d9_tx],
+            )
+            .await?;
+        check(
+            "COGS cost_posted events emitted for LOT-FG-1 and LOT-FG-2",
+            cogs_rows.len() == 2
+                && cogs_rows[0].get::<_, Option<String>>(0).as_deref() == Some("LOT-FG-1")
+                && cogs_rows[1].get::<_, Option<String>>(0).as_deref() == Some("LOT-FG-2")
+                && cogs_rows.iter().all(|r| {
+                    r.get::<_, String>(1) == "cost_of_goods_sold"
+                        && r.get::<_, String>(2) == "delivery_issue"
+                }),
+        )?;
+    }
+    db.release();
+
+    // Receive newer LOT-FG-3 (4 each), then deliver citing LOT-FG-3 explicitly (leaving older LOT-FG-2 untouched).
+    inventory
+        .record_receipt(
+            db,
+            &manager,
+            1,
+            &PostingRequest {
+                request_id: "fg-lot-3".into(),
+                evidence: "lot 3 finished goods".into(),
+                lines: vec![StockLine {
+                    item_id: item,
+                    location_id: Some(location),
+                    quantity: Decimal::from(4),
+                    unit_cost: Some(Decimal::from(15)),
+                    observation: bilibi_factory_inventory::Observation::Declared,
+                    identity: Some(NewIdentity {
+                        kind: IdentityKind::Lot,
+                        code: "LOT-FG-3".into(),
+                        dimensions: Default::default(),
+                    }),
+                    ..StockLine::default()
+                }],
+                ..PostingRequest::default()
+            },
+        )
+        .await?;
+    let mut d91_payload = delivered(91, "DO-91", 1, Some(product), "2", "each");
+    d91_payload["lines"][0]["lot_code"] = json!("LOT-FG-3");
+    let d91_key = "delivery:91:revision:1:delivered:line:1";
+    publish(
+        &boundary,
+        db,
+        &events,
+        &manager,
+        "delivery:91",
+        d91_key,
+        &d91_payload,
+    )
+    .await?;
+    let mut d92_payload = delivered(92, "DO-92", 1, Some(product), "2", "each");
+    d92_payload["lines"][0]["lots"] = json!([
+        { "lot_code": "LOT-FG-3", "quantity": "1" },
+        { "lot_code": "LOT-FG-2", "quantity": "1" }
+    ]);
+    let d92_key = "delivery:92:revision:1:delivered:line:1";
+    publish(
+        &boundary,
+        db,
+        &events,
+        &manager,
+        "delivery:92",
+        d92_key,
+        &d92_payload,
+    )
+    .await?;
+    let (shutdown, running) = spawn_jobs(&app, &pool);
+    wait_posted(db, d91_key).await?;
+    wait_posted(db, d92_key).await?;
+    stop_jobs(shutdown, running).await?;
+    {
+        let client = db.get().await?;
+        let lot_bals = client
+            .query(
+                "SELECT i.code, COALESCE(sum(e.native_quantity), 0)::text \
+                 FROM factory_inventory_identities i \
+                 LEFT JOIN factory_inventory_transaction_entries e \
+                   ON e.company_id = i.company_id AND e.identity_id = i.id AND e.role = 'stock' \
+                 WHERE i.company_id = 1 AND i.code IN ('LOT-FG-2', 'LOT-FG-3') \
+                 GROUP BY i.code ORDER BY i.code",
+                &[],
+            )
+            .await?;
+        check(
+            "explicit lot_code and multi-lot lots deduct exact named lots",
+            lot_bals.len() == 2
+                && Decimal::from_str(&lot_bals[0].get::<_, String>(1))? == Decimal::from(2)
+                && Decimal::from_str(&lot_bals[1].get::<_, String>(1))? == Decimal::from(1),
+        )?;
+    }
+    db.release();
+    let listed = inventory
+        .list_delivery_deductions(db, &manager, 1, false, Some(5))
+        .await?;
+    check(
+        "list_delivery_deductions exposes explicit lots",
+        listed
+            .iter()
+            .any(|d| d.delivery_id == 92 && d.lots.len() == 2 && d.lots[0].lot_code == "LOT-FG-3"),
+    )?;
+
+    // Named lot not yet received waits as identity_not_found, then settles when that lot arrives.
+    let mut d93_payload = delivered(93, "DO-93", 1, Some(product), "1", "each");
+    d93_payload["lines"][0]["lot_code"] = json!("LOT-FG-PENDING");
+    let d93_first = "delivery:93:revision:1:delivered:line:1";
+    publish(
+        &boundary,
+        db,
+        &events,
+        &manager,
+        "delivery:93",
+        d93_first,
+        &d93_payload,
+    )
+    .await?;
+    let (shutdown, running) = spawn_jobs(&app, &pool);
+    wait_error(db, d93_first, "identity_not_found").await?;
     stop_jobs(shutdown, running).await?;
     inventory
         .record_receipt(
@@ -903,36 +1087,144 @@ async fn main() -> Result<(), Error> {
             &manager,
             1,
             &PostingRequest {
-                request_id: "fg-unidentified-topup".into(),
-                evidence: "unidentified stock".into(),
-                lines: vec![line(item, location, 3, 2)],
+                request_id: "fg-lot-pending".into(),
+                evidence: "pending lot received".into(),
+                lines: vec![StockLine {
+                    item_id: item,
+                    location_id: Some(location),
+                    quantity: Decimal::from(2),
+                    unit_cost: Some(Decimal::from(14)),
+                    observation: bilibi_factory_inventory::Observation::Declared,
+                    identity: Some(NewIdentity {
+                        kind: IdentityKind::Lot,
+                        code: "LOT-FG-PENDING".into(),
+                        dimensions: Default::default(),
+                    }),
+                    ..StockLine::default()
+                }],
                 ..PostingRequest::default()
             },
         )
         .await?;
-    let d9_retry = "delivery:9:revision:2:delivered:line:1";
+    let d93_retry = "delivery:93:revision:2:delivered:line:1";
     publish(
         &boundary,
         db,
         &events,
         &manager,
-        "delivery:9",
-        d9_retry,
-        &delivered(9, "DO-9", 1, Some(product), "2", "each"),
+        "delivery:93",
+        d93_retry,
+        &d93_payload,
     )
     .await?;
     let (shutdown, running) = spawn_jobs(&app, &pool);
-    wait_posted(db, d9_retry).await?;
+    wait_posted(db, d93_retry).await?;
     stop_jobs(shutdown, running).await?;
     let after_d9 = inventory
         .get_stock_position(db, &manager, 1, item, location)
         .await?;
     check(
-        "retry after unidentified receipt deducts from unidentified pool",
+        "named lot settles once received",
         inventory
             .same_quantity(db, &manager, 1, &after_d9.quantity, "4")
             .await?,
     )?;
+
+    // Stock held only in a serialized unit identity (kind='unit') still refuses an unnamed draw.
+    let unit_item = inventory
+        .create_material(
+            db,
+            &manager,
+            1,
+            &NewItem {
+                sku: "FG-UNIT".into(),
+                title: "Serialized unit good".into(),
+                status: Some("active".into()),
+                currency_code: Some("MYR".into()),
+                ..NewItem::default()
+            },
+            unit_id,
+            &MaterialTyping::default(),
+        )
+        .await?
+        .item_id;
+    let unit_product = {
+        let client = db.get().await?;
+        core_products::goods(
+            &**client,
+            manager.tenant(),
+            "FG-UNIT",
+            "Serialized unit good",
+        )
+        .await?
+    };
+    db.release();
+    definitions
+        .create_definition(
+            db,
+            &manager,
+            1,
+            &NewDefinition {
+                product_id: unit_product,
+                item_id: unit_item,
+            },
+        )
+        .await?;
+    inventory
+        .record_receipt(
+            db,
+            &manager,
+            1,
+            &PostingRequest {
+                request_id: "fg-serialized-unit".into(),
+                evidence: "serialized unit stock".into(),
+                lines: vec![StockLine {
+                    item_id: unit_item,
+                    location_id: Some(location),
+                    quantity: Decimal::from(1),
+                    unit_cost: Some(Decimal::from(20)),
+                    observation: bilibi_factory_inventory::Observation::Declared,
+                    identity: Some(NewIdentity {
+                        kind: IdentityKind::Unit,
+                        code: "UNIT-FG-1".into(),
+                        dimensions: Default::default(),
+                    }),
+                    ..StockLine::default()
+                }],
+                ..PostingRequest::default()
+            },
+        )
+        .await?;
+    let d94_unnamed = "delivery:94:revision:1:delivered:line:1";
+    publish(
+        &boundary,
+        db,
+        &events,
+        &manager,
+        "delivery:94",
+        d94_unnamed,
+        &delivered(94, "DO-94", 1, Some(unit_product), "1", "each"),
+    )
+    .await?;
+    let (shutdown, running) = spawn_jobs(&app, &pool);
+    wait_error(db, d94_unnamed, "insufficient_unidentified_stock").await?;
+    stop_jobs(shutdown, running).await?;
+    let mut d94_named_payload = delivered(94, "DO-94", 1, Some(unit_product), "1", "each");
+    d94_named_payload["lines"][0]["lot_code"] = json!("UNIT-FG-1");
+    let d94_named = "delivery:94:revision:2:delivered:line:1";
+    publish(
+        &boundary,
+        db,
+        &events,
+        &manager,
+        "delivery:94",
+        d94_named,
+        &d94_named_payload,
+    )
+    .await?;
+    let (shutdown, running) = spawn_jobs(&app, &pool);
+    wait_posted(db, d94_named).await?;
+    stop_jobs(shutdown, running).await?;
 
     // Cancelled worker (actor_refused) leaves deduction pending and retryable via retry_delivery_deduction.
     grants

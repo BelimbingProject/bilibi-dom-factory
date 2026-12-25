@@ -76,7 +76,7 @@ pub use authority::{PostingAuthority, ProductionImport, POSTING_AUTHORITIES};
 pub use balance::{Balance, BalanceConversion, CrossUnitBalance, UnitBalance};
 pub use conversions::Conversion;
 pub use delivery::{
-    DeliveryDeduction, SUBSCRIBER as DELIVERY_SUBSCRIBER, WORKER_ID as DELIVERY_WORKER,
+    DeliveryDeduction, DeliveryLot, SUBSCRIBER as DELIVERY_SUBSCRIBER, WORKER_ID as DELIVERY_WORKER,
 };
 pub use error::{Error, FieldError};
 pub use genealogy::{Identity, IdentityPosition, ListedIdentity, Trace, TraceLink};
@@ -255,6 +255,10 @@ inventory::submit! {
             (
                 "factory-inventory-014-stock-money-rounding",
                 include_str!("../migrations/014-stock-money-rounding.sql"),
+            ),
+            (
+                "factory-inventory-015-delivery-deduction-lots",
+                include_str!("../migrations/015-delivery-deduction-lots.sql"),
             ),
         ],
         services: &[Service {
