@@ -187,7 +187,10 @@ impl OrdersList {
                 .push(("inputmode".into(), "decimal".into()));
             target_qty.errors = errors_for(&self.draft.errors, "order-target-quantity");
 
-            let unit_control = if unit_choices.is_empty() && self.draft.target_unit_id.is_empty() {
+            let unit_control = if (unit_choices.is_empty()
+                || !self.draft.target_unit_code.trim().is_empty())
+                && self.draft.target_unit_id.trim().is_empty()
+            {
                 let mut ucode = grid_field(
                     "order-target-unit-id".into(),
                     "order[target_unit_code]".into(),

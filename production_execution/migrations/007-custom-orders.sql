@@ -121,7 +121,7 @@ CREATE TABLE factory_production_wip_reliefs (
  sales_order_id bigint CHECK (sales_order_id IS NULL OR sales_order_id > 0),
  sales_order_line_number integer CHECK (sales_order_line_number IS NULL OR sales_order_line_number > 0),
  sales_delivery_id bigint,
- reason varchar(32) NOT NULL CHECK (reason IN ('delivery', 'return', 'order_ended', 'order_cancelled', 'cost_adjustment')),
+ reason varchar(32) NOT NULL CHECK (reason IN ('delivery', 'return', 'order_ended', 'cost_adjustment')),
  currency_code varchar(3) NOT NULL CHECK (length(btrim(currency_code)) = 3),
  relieved_amount numeric(48,12) NOT NULL CHECK (relieved_amount <> 0),
  effective_date date NOT NULL,

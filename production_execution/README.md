@@ -159,9 +159,10 @@ Physical stock valuation in `factory/inventory` stays 1:1 with on-hand stock. Fo
 - **Account roles and sign convention.** `account_role = "work_in_progress"`, `counterpart_role = "cost_of_goods_sold"`. Matching `factory/inventory.cost_posted`, negative `amount` decreases Work in Progress (`debit cost_of_goods_sold`, `credit work_in_progress`) and positive `amount` on a sales return restores Work in Progress (`debit work_in_progress`, `credit cost_of_goods_sold`).
 - **Proportional relief and exact remainder (Platform ADR 48).** Open custom orders linked to a confirmed sales order line relieve `unabsorbed_wip` proportionally to `delivered_quantity / ordered_quantity` using Core `Places::rest` (and `Places::split` when multiple open orders share one sales line), so the delivery that completes ordered quantity takes the exact currency remainder with zero rounding drift.
 - **Complete relief on `end_order`.** Ending a custom order (`order.end`, `end_order`, or `End order` on `/factory/orders/{id}`) relieves 100% of any remaining un-relieved Work in Progress to `cost_of_goods_sold` (`reason = "order_ended"`), covering standalone custom jobs, cancelled customer orders or lines, and jobs closed short of full delivery.
-- **Costs that change later are not yet relieved.** A settled or revised cost basis, landed cost or month close that reaches a job's Work in Progress after its last completion, wastage, delivery or end stays in Work in Progress.
+- **Costs that change later.** When a settled or revised cost basis, landed cost, revaluation or month close adds a later entry against a job's Work in Progress, Inventory enqueues the same worker in that transaction, and it relieves the difference (`reason = "cost_adjustment"`) on an ended job, or in proportion on a delivered sales line.
+- **Returns recorded in a later run.** An output line with no typed cost, for a material the custom job has already drawn, is valued at the unit cost the job drew it at, so an offcut returned on its own neither books at zero nor dilutes the material's average cost.
 
-Run `job-shop-orders` on a freshly migrated disposable database to exercise the full custom job-shop flow (raw-material receipt, confirmed sales order intake, one-click custom job creation with zero catalogue setup, unrouted offcut-return transform at exact WACD, inline worker time, viewer cost privacy, partial deliveries, sales return reversal, ADR 48 remainder, cancelled-order and short-delivered `end_order` relief, standalone custom steps and SQL immutability):
+Run `job-shop-orders` on a freshly migrated disposable database to exercise the full custom job-shop flow (raw-material receipt, confirmed sales order intake, one-click custom job creation with zero catalogue setup, unrouted offcut-return transform at exact WACD, inline worker time, viewer cost privacy, partial deliveries, sales return reversal, ADR 48 remainder, cancelled-order and short-delivered `end_order` relief, late-cost relief, a later offcut return, a finished-yield job relieved at end, standalone custom steps and SQL immutability):
 
 ```sh
 BILIBI_FACTORY_FIXTURE=disposable CARGO_TARGET_DIR="$HOME/.cache/bilibi-platform/target" \
@@ -254,7 +255,7 @@ H6 adds headless order creation, lifecycle transitions, live completion and hold
 
 | Operation under `factory.production_execution.` | Access |
 | --- | --- |
-| `order.list` (optional `status`, `kind`, `search`, `limit`, `offset`), `order.get`, `sales_order.list` (optional `sales_order_id`, `search`, `open_only`, `limit`) | `floor.view` (`order.get` adds `material_costs` when the caller also holds `factory.inventory.configuration.view`) |
+| `order.list` (optional `status`, `kind`, `search`, `limit`, `offset`), `order.get`, `sales_order.list` (optional `sales_order_id`, `search`, `open_only`, `limit`) | `floor.view` (`order.get` adds `material_costs` and `wip_reliefs` when the caller also holds `factory.inventory.configuration.view`) |
 | `execution.list`, `execution.list_in_range`, `execution.get`, `hold_override.list` | `floor.view` |
 | `order.create`, `order.release`, `order.start`, `order.end`, `operation.complete` | Reviewed safe write; `configuration.manage` and the facade's sibling grants |
 

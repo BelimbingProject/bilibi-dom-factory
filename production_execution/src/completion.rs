@@ -259,39 +259,51 @@ impl Completer {
                 .record_import_on(tx, &import, &request.inputs, &request.outputs, &posting)
                 .await?);
         }
+        let mut outputs = request.outputs.clone();
+        if order.is_custom() {
+            for out in outputs
+                .iter_mut()
+                .filter(|out| out.unit_cost.is_none() && out.extended_cost.is_none())
+            {
+                out.unit_cost = if request.inputs.iter().any(|inp| inp.item_id == out.item_id) {
+                    Some(
+                        inventory
+                            .item_wacd_unit_cost_for_authority_on(
+                                tx.sql(),
+                                scope,
+                                company,
+                                out.item_id,
+                                request.completed_at,
+                                &AUTHORITY,
+                            )
+                            .await?,
+                    )
+                } else {
+                    inventory
+                        .order_drawn_item_unit_cost_for_authority_on(
+                            tx.sql(),
+                            scope,
+                            company,
+                            &order.code,
+                            out.item_id,
+                            &AUTHORITY,
+                        )
+                        .await?
+                };
+            }
+        }
         Ok(
             match (request.inputs.is_empty(), request.outputs.is_empty()) {
                 (false, false) => {
                     posting.inputs.clone_from(&request.inputs);
-                    posting.outputs.clone_from(&request.outputs);
-                    if order.is_custom() {
-                        for out in &mut posting.outputs {
-                            if out.unit_cost.is_none()
-                                && out.extended_cost.is_none()
-                                && request.inputs.iter().any(|inp| inp.item_id == out.item_id)
-                            {
-                                out.unit_cost = Some(
-                                    inventory
-                                        .item_wacd_unit_cost_for_authority_on(
-                                            tx.sql(),
-                                            scope,
-                                            company,
-                                            out.item_id,
-                                            request.completed_at,
-                                            &AUTHORITY,
-                                        )
-                                        .await?,
-                                );
-                            }
-                        }
-                    }
+                    posting.outputs = outputs;
                     posting.variance.clone_from(&request.variance);
                     inventory
                         .record_transform_on(tx, scope, company, &posting, &AUTHORITY)
                         .await?
                 }
                 (true, false) => {
-                    posting.lines.clone_from(&request.outputs);
+                    posting.lines = outputs;
                     inventory
                         .record_output_on(tx, scope, company, &posting, &AUTHORITY)
                         .await?

@@ -472,7 +472,7 @@ pub(crate) async fn preview(
 pub(crate) async fn close_on(
     tx: &mut MutationTransaction<'_>,
     settings: &Settings,
-    events: &bilibi_events::Events,
+    events: &crate::accounting_events::CostOutbox,
     currencies: &Currencies,
     scope: &Scope,
     company: i64,

@@ -3,7 +3,7 @@ use crate::{
     contributions::{FLOOR_VIEW, MANAGE},
     model::WipRelief,
     orders,
-    wip_relief::reconcile_sales_line_on,
+    wip_relief::{reconcile_order_on, reconcile_sales_line_on},
     Error, ProductionExecution, Result,
 };
 use bilibi_database::{Change, Db, Error as DbError, MutationTransaction};
@@ -46,12 +46,22 @@ inventory::submit! {
 }
 
 fn validate_worker_args(args: Value) -> bilibi_database::Result<Value> {
-    let delivery_ok = args.as_object().is_some_and(|obj| obj.len() == 1)
-        && args
-            .get("sales_delivery_id")
+    let Some(obj) = args.as_object() else {
+        return Err(DbError::Invalid);
+    };
+    let positive = |key: &str| {
+        obj.get(key)
             .and_then(Value::as_i64)
-            .is_some_and(|id| id > 0);
-    if delivery_ok {
+            .is_some_and(|id| id > 0)
+    };
+    let delivery_ok = obj.len() == 1 && positive("sales_delivery_id");
+    let order_ok = obj.len() == 2
+        && positive("company_id")
+        && obj
+            .get("order_code")
+            .and_then(Value::as_str)
+            .is_some_and(|code| !code.is_empty());
+    if delivery_ok || order_ok {
         Ok(args)
     } else {
         Err(DbError::Invalid)
@@ -90,18 +100,25 @@ impl Handler for WipWorker {
                 Err(DbError::Conflict) => return Outcome::Cancel("claim_lost"),
                 Err(_) => return Outcome::Retry("wip_relief_unavailable"),
             };
-            let Some(delivery_id) = args
+            let outcome = if let Some(delivery_id) = args
                 .get("sales_delivery_id")
                 .and_then(Value::as_i64)
                 .filter(|id| *id > 0)
-            else {
+            {
+                self.0
+                    .settle_sales_delivery_on(&mut tx, scope, delivery_id)
+                    .await
+            } else if let (Some(company_id), Some(order_code)) = (
+                args.get("company_id").and_then(Value::as_i64),
+                args.get("order_code").and_then(Value::as_str),
+            ) {
+                self.0
+                    .settle_cost_adjustment_on(&mut tx, scope, company_id, order_code)
+                    .await
+            } else {
                 let _ = tx.rollback().await;
                 return Outcome::Cancel("invalid_arguments");
             };
-            let outcome = self
-                .0
-                .settle_sales_delivery_on(&mut tx, scope, delivery_id)
-                .await;
             match outcome {
                 Ok(()) => match tx.commit().await {
                     Ok(()) => Outcome::Completed,
@@ -199,6 +216,41 @@ impl ProductionExecution {
         })
         .await?;
         Ok(())
+    }
+
+    async fn settle_cost_adjustment_on(
+        &self,
+        tx: &mut MutationTransaction<'_>,
+        scope: &Scope,
+        company_id: i64,
+        order_code: &str,
+    ) -> Result<()> {
+        bilibi_company::authorize_work_target(tx.sql(), scope, company_id, MANAGE).await?;
+        bilibi_company::require_writable(tx.sql(), scope, company_id, true).await?;
+        let Some(row) = tx
+            .sql()
+            .query_opt(
+                "SELECT id FROM factory_production_orders
+                 WHERE tenant_id = $1 AND company_id = $2 AND code = $3
+                   AND formula_version IS NULL AND routing_version IS NULL",
+                &[&scope.tenant(), &company_id, &order_code],
+            )
+            .await?
+        else {
+            return Ok(());
+        };
+        reconcile_order_on(
+            tx,
+            &self.completer.inventory,
+            &self.completer.events,
+            &self.completer.currencies,
+            scope,
+            company_id,
+            row.get("id"),
+            "cost_adjustment",
+            None,
+        )
+        .await
     }
 
     /// Per-currency material cost and unabsorbed Work in Progress for `order_id`.

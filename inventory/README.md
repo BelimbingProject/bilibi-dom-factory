@@ -352,6 +352,12 @@ is refused; keep the static private. Each transaction records the module in
 Execution contributes the production authority (XP1); without it mounted
 nothing is registered and every production posting is refused.
 
+A module can also name a WIP cost worker on its authority with
+`with_wip_cost_worker(worker, system_principal)`. When a later (non-posting)
+cost entry changes the Work in Progress of one of its orders, Inventory
+enqueues that worker with `{"company_id", "order_code"}` in the same
+transaction.
+
 Bilimbi's callers post inside their own `Repo.transaction`, so a module whose
 record must commit with a posting uses the `_on` variants
 (`record_output_on`, `record_transform_on`, `record_production_consumption_on`,
@@ -484,10 +490,11 @@ reads.
 authorized write without `configuration.view`: it takes the module's registered
 `PostingAuthority`, checks the live company and returns only a transaction that
 authority posted. `order_cost_summary_on`, `order_cost_summary_for_authority_on`,
-`has_finished_yield_for_authority_on` and `item_wacd_unit_cost_for_authority_on`
+`has_finished_yield_for_authority_on`, `item_wacd_unit_cost_for_authority_on`
+and `order_drawn_item_unit_cost_for_authority_on`
 give a sibling production module holding a connection or registered
-`PostingAuthority` exact PostgreSQL order cost totals, finished-yield checks and
-effective-date WACD rates without opening a second pool connection.
+`PostingAuthority` exact PostgreSQL order cost totals, finished-yield checks,
+effective-date WACD rates and the rate an order drew an item at without opening a second pool connection.
 
 ## Settings
 

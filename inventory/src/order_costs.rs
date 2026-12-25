@@ -272,6 +272,62 @@ impl Inventory {
         Ok((timezone, summaries))
     }
 
+    /// Current unit cost (per native unit) of what `order_code` has drawn of
+    /// `item_id`, or `None` when it has drawn none. Sealed to a registered
+    /// [`PostingAuthority`] so a later output-only return is valued as drawn.
+    pub async fn order_drawn_item_unit_cost_for_authority_on(
+        &self,
+        client: &(impl GenericClient + Sync),
+        scope: &Scope,
+        company_id: i64,
+        order_code: &str,
+        item_id: i64,
+        authority: &'static PostingAuthority,
+    ) -> Result<Option<rust_decimal::Decimal>, Error> {
+        if !self.posting_authority_registered(authority) {
+            return Err(Error::UnregisteredPostingAuthority);
+        }
+        if company_id < 1 {
+            return Err(Error::CompanyNotFound);
+        }
+        require_live(client, scope, company_id)
+            .await
+            .map_err(map_company)?;
+        let unit_cost: Option<String> = client
+            .query_one(
+                "WITH draws AS (
+                   SELECT -e.native_quantity AS quantity,
+                          COALESCE((
+                            SELECT -sum(c.extended_cost)
+                            FROM factory_inventory_cost_entries c
+                            WHERE c.tenant_id = e.tenant_id AND c.company_id = e.company_id
+                              AND c.transaction_entry_id = e.id
+                          ), 0) AS cost
+                   FROM factory_inventory_transaction_entries e
+                   JOIN factory_inventory_transactions t
+                     ON t.company_id = e.company_id AND t.id = e.transaction_id
+                   JOIN factory_inventory_materials m
+                     ON m.company_id = e.company_id AND m.id = e.material_id
+                   WHERE e.tenant_id = $1 AND e.company_id = $2
+                     AND t.order_or_batch_ref = $3 AND m.item_id = $4
+                     AND e.role = 'stock' AND e.native_quantity < 0
+                 )
+                 SELECT CASE WHEN sum(quantity) > 0 AND sum(cost) >= 0
+                             THEN round(sum(cost) / sum(quantity), 12)::text END
+                 FROM draws",
+                &[&scope.tenant(), &company_id, &order_code, &item_id],
+            )
+            .await?
+            .get(0);
+        unit_cost
+            .map(|value| {
+                value
+                    .parse()
+                    .map_err(|_| bilibi_database::Error::Internal.into())
+            })
+            .transpose()
+    }
+
     /// Whether `product_id` has a stocked finished-goods yield in `company_id`
     /// (meaning `factory/inventory.delivery_issues` owns delivery COGS for lines
     /// of that product). Sealed to a registered [`PostingAuthority`].

@@ -41,6 +41,9 @@ use std::{
 };
 use tokio_postgres::Transaction;
 
+#[path = "core_products.rs"]
+mod core_products;
+
 bilibi_walkthrough_fixture::inventory::submit! {
     Module {
         id: "commerce/sales",
@@ -132,6 +135,9 @@ bilibi_walkthrough_fixture::inventory::submit! {
         },
     )
 }
+
+#[path = "job_shop_orders/follow_ups.rs"]
+mod follow_ups;
 
 type Error = Box<dyn std::error::Error>;
 type State = Box<dyn LiveState<Scope, DbError>>;
@@ -578,7 +584,7 @@ async fn main() -> Result<(), Error> {
             },
         )
         .await?;
-    let _unit_pcs = inventory
+    let unit_pcs = inventory
         .create_unit(
             db,
             &manager.scope,
@@ -1586,6 +1592,19 @@ async fn main() -> Result<(), Error> {
             && jig_events[0]["reason"] == "order_ended"
             && dec(jig_events[0]["amount"].as_str().unwrap()) == dec("-40.00"),
     )?;
+
+    follow_ups::run(
+        app,
+        db,
+        &manager,
+        &follow_ups::Stores {
+            length_unit: unit_mm.id,
+            piece_unit: unit_pcs.id,
+            rack: loc_rack.id,
+            offcuts: loc_offcuts.id,
+        },
+    )
+    .await?;
 
     // Leave one open custom job + one open confirmed sales order line ready for interactive browser proof
     publish_event(

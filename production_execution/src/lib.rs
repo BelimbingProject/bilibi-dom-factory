@@ -58,7 +58,8 @@ const MAXIMUM_LIMIT: i64 = 500;
 // Shared only inside this module: Inventory accepts this contributed address.
 static AUTHORITY: bilibi_factory_inventory::PostingAuthority =
     bilibi_factory_inventory::PostingAuthority::declare("factory/production_execution")
-        .with_import_capability(contributions::IMPORT);
+        .with_import_capability(contributions::IMPORT)
+        .with_wip_cost_worker(wip_relief::WORKER_ID, contributions::WIP_PRINCIPAL);
 inventory::submit! { bilibi_module_registry::Contribution::new(
     bilibi_factory_inventory::POSTING_AUTHORITIES,"factory/production_execution",
     bilibi_module_registry::Provenance {module:"factory/production_execution",source:file!(),line:line!()},

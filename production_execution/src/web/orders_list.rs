@@ -359,6 +359,9 @@ impl OrdersList {
                 let prev_sales_line = self.draft.sales_line.clone();
                 self.apply_create_form(&posted);
                 if self.draft.sales_line != prev_sales_line {
+                    if self.draft.sales_line.is_empty() {
+                        self.draft.target_unit_code.clear();
+                    }
                     self.prefill_from_selected_sales_line();
                 }
                 if self.draft.product_id != prev_product {
