@@ -1,5 +1,4 @@
-//! `/factory/stock`: one list of material movements. Receipts, transfers,
-//! issues and counts are actions on this list, each calling its agent contract.
+//! Stock movements, delivery shortages and inbound exception tabs.
 use super::{
     event, grid,
     posting::{self, Catalog, LocationForm, PostForm, Preset},
@@ -32,6 +31,7 @@ static SPEC: LazyLock<Arc<ListSpec>> = LazyLock::new(|| {
                 Filter::one_of(
                     &[
                         "movements",
+                        "shortages",
                         "exceptions",
                         "transfer_exceptions",
                         "return_exceptions",
@@ -99,6 +99,9 @@ pub(super) struct Stock {
     pub(super) framed: bool,
     pub(super) list: ListState,
     pub(super) columns: ListColumns,
+    pub(super) shortages: Vec<crate::delivery::shortages::Shortage>,
+    pub(super) shortage_count: u64,
+    pub(super) shortage_columns: ListColumns,
     pub(super) rows: Vec<MaterialTransaction>,
     pub(super) companies: Vec<(i64, String)>,
     /// `None` when the request did not name `company`. `Some("")` lists every
@@ -143,6 +146,23 @@ impl Stock {
                 ],
             )
             .map_err(|_| Error::Internal)?,
+            shortages: Vec::new(),
+            shortage_count: 0,
+            shortage_columns: ListColumns::mount(
+                "delivery-shortages",
+                vec![
+                    BuiltinColumn::new("delivery", "Delivery"),
+                    BuiltinColumn::new("sku", "Item"),
+                    {
+                        let mut quantity = BuiltinColumn::new("quantity", "Line quantity");
+                        quantity.align_right = true;
+                        quantity
+                    },
+                    BuiltinColumn::new("location", "Issue location"),
+                    BuiltinColumn::new("action", "Next step"),
+                ],
+            )
+            .map_err(|_| Error::Internal)?,
             rows: Vec::new(),
             companies: Vec::new(),
             company_query: query.get("company").cloned(),
@@ -158,6 +178,25 @@ impl Stock {
         };
         page.load(db, ctx).await?;
         Ok(page)
+    }
+
+    pub(super) fn active_company(&self, desk: Option<i64>) -> Option<i64> {
+        self.company_query
+            .as_deref()
+            .and_then(|id| id.parse().ok())
+            .or(desk)
+    }
+
+    pub(super) fn posting_refusal(&self, desk: Option<i64>) -> Option<&'static str> {
+        (self.active_company(desk) != desk)
+            .then_some("Switch your desk to the selected company to post stock or add locations.")
+    }
+
+    pub(super) fn is_shortages_tab(&self) -> bool {
+        self.list
+            .filters
+            .get("tab")
+            .is_some_and(|tab| tab == "shortages")
     }
 
     pub(super) fn is_exceptions_tab(&self) -> bool {
@@ -206,12 +245,51 @@ impl Stock {
             &allowed,
         );
         self.company_query = Some(selected.map(|id| id.to_string()).unwrap_or_default());
-        let active_company = selected.or(ctx.desk);
+        let active_company = self.active_company(ctx.desk);
+        let shortages_tab = self.is_shortages_tab();
+        self.shortages.clear();
+        self.shortage_count = 0;
+        if let Some(company) = active_company.filter(|id| allowed.contains(id)) {
+            let client = db.get().await?;
+            let limit = if shortages_tab {
+                self.list.page_size as i64
+            } else {
+                0
+            };
+            loop {
+                let result = ctx
+                    .inventory()
+                    .delivery_shortages(
+                        &**client,
+                        ctx.scope,
+                        company,
+                        limit,
+                        self.list.offset() as i64,
+                    )
+                    .await;
+                let Some((rows, total)) = self.notice.take(result)? else {
+                    break;
+                };
+                self.shortage_count = total as u64;
+                self.shortages = rows;
+                if limit == 0
+                    || !self
+                        .list
+                        .clamp_to_last_page(self.shortage_count.div_ceil(self.list.page_size), true)
+                {
+                    break;
+                }
+            }
+        }
         let exception_tab = self.is_exceptions_tab()
             || self.is_transfer_exceptions_tab()
             || self.is_return_exceptions_tab()
             || self.is_landed_cost_exceptions_tab();
-        self.catalog = if exception_tab {
+        if shortages_tab || self.posting_refusal(ctx.desk).is_some() {
+            self.posting = None;
+            self.location = None;
+        }
+        self.catalog = if shortages_tab || exception_tab {
             Catalog::empty()
         } else {
             match ctx.desk {
@@ -448,6 +526,9 @@ impl Stock {
         self.landed_costs
             .load_counts(db, ctx, active_company)
             .await?;
+        if shortages_tab {
+            return Ok(());
+        }
         let kind = self
             .list
             .filters
@@ -542,6 +623,7 @@ impl Stock {
     ) -> Result<()> {
         match event(value)? {
             "clear-flash" => self.notice.flash = None,
+            "shortage_grid" => grid(&mut self.shortage_columns, value)?,
             "grid" => grid(&mut self.columns, value)?,
             "filters" => {
                 let posted = params::form_values_checked(
@@ -618,6 +700,9 @@ impl Stock {
                 }
             }
             name if posting::is_post_event(name) => {
+                if self.is_shortages_tab() || self.posting_refusal(ctx.desk).is_some() {
+                    return Ok(());
+                }
                 if let Some(message) = posting::open_refused(
                     name,
                     ctx.company(),

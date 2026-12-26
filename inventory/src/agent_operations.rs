@@ -177,6 +177,7 @@ fn balance_json(balance: &Balance) -> Value {
 enum Read {
     LocationList,
     LocationGet,
+    DeliveryShortages,
     StockPosition,
     TransactionList,
     TransactionGet,
@@ -220,6 +221,11 @@ impl ReadHandler for Read {
                         .await
                         .map_err(refuse)?,
                 ),
+                Self::DeliveryShortages => {
+                    let (rows,total) = inventory.delivery_shortages(connection, scope, company,
+                        crate::limit(limit(input)?).map_err(refuse)?, offset(input)?).await.map_err(refuse)?;
+                    json!({"rows":rows,"total":total})
+                }
                 Self::StockPosition => position_json(
                     &inventory
                         .get_stock_position_on(
@@ -699,6 +705,15 @@ fn consumption_schema() -> Value {
 fn correction_schema() -> Value {
     posting_schema(TransactionKind::Correction)
 }
+fn shortages_schema() -> Value {
+    object(
+        &["company_id"],
+        json!({"company_id":company_schema(),"limit":limit_schema(),"offset":{"type":"integer","minimum":0}}),
+    )
+}
+fn shortages_output() -> Value {
+    one("Total and rows of unposted delivery lines with SKU, current issue location, lots, last_error and action. Quantity is the full line, not the deficit.")
+}
 fn location_list_schema() -> Value {
     object(
         &["company_id"],
@@ -812,6 +827,7 @@ inventory::submit! { Contribution::new(DEFINITIONS, "factory/inventory.agent", P
     operations: &[
         read!("factory.inventory.location.list", "List stock locations", "List the company's stock locations ordered by code.", ["location","warehouse","stock","bin"], location_list_schema, locations_output, Read::LocationList),
         read!("factory.inventory.location.get", "Read a stock location", "Read one stock location by ID.", ["location","stock"], location_get_schema, location_output, Read::LocationGet),
+        read!("factory.inventory.delivery_shortage.list", "List delivery shortages", "Find delivery lines waiting for stock or a named lot and how to resolve each one.", ["delivery","shortage","stock","lot"], shortages_schema, shortages_output, Read::DeliveryShortages),
         read!("factory.inventory.stock.position", "Read a stock position", "Read the exact stock of one item at one location: the sum of its signed stock entries in the material's native unit.", ["stock","position","on hand","quantity","balance","location","how much stock is left","what is in the warehouse","stock on hand"], position_schema, position_output, Read::StockPosition),
         read!("factory.inventory.transaction.list", "List material transactions", "List the company's Material Transactions, newest first, optionally those containing one item or one kind. Search and offset reach every match. Kind count lists corrections posted from a counted quantity.", ["transaction","ledger","movement","history","receipt","transfer","consumption","correction","count"], transaction_list_schema, transactions_output, Read::TransactionList),
         read!("factory.inventory.transaction.get", "Read a material transaction", "Read one Material Transaction with its signed entries and genealogy links.", ["transaction","ledger","entries"], transaction_schema, transaction_output, Read::TransactionGet),

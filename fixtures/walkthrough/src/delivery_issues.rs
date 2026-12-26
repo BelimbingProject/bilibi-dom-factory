@@ -810,6 +810,44 @@ async fn main() -> Result<(), Error> {
     let (shutdown, running) = spawn_jobs(&app, &pool);
     wait_error(db, d7_first, "insufficient_stock").await?;
     stop_jobs(shutdown, running).await?;
+    let stock = app
+        .services
+        .get::<PageService<Scope, bilibi_database::Error>>("factory/inventory.pages")?;
+    let shortages = HashMap::from([
+        ("company".into(), "1".into()),
+        ("tab".into(), "shortages".into()),
+    ]);
+    let registry = app
+        .services
+        .get::<bilibi_agent_api::Registry>("base/agent_api.registry")?;
+    let key = "factory.inventory.delivery_shortage.list";
+    let input = json!({"company_id":1});
+    let report = registry.read(db, &manager, key, &input).await?;
+    let row = &report["result"]["rows"][0];
+    check(
+        "agent sees the requested quantity and next step at the issue location",
+        row["delivery_number"] == "DO-7"
+            && row["sku"] == "FG-1"
+            && row["quantity"] == "2"
+            && row["location_code"] == "EMPTY"
+            && row["last_error"] == "insufficient_stock"
+            && row["action"]
+                .as_str()
+                .is_some_and(|s| s.contains("receive or transfer")),
+    )?;
+    let html = open_page(db, &stock, &manager, "stock", &shortages).await?;
+    check(
+        "short delivery identifies the line, stock and next step",
+        [
+            "DO-7, line 1",
+            "FG-1",
+            "2 each",
+            "EMPTY",
+            "receive or transfer",
+        ]
+        .iter()
+        .all(|text| html.contains(text)),
+    )?;
     check(
         "delivery:7 recorded with no deduction (short stock at EMPTY)",
         posted_transaction(db, d7_first).await?.is_none(),
@@ -830,6 +868,16 @@ async fn main() -> Result<(), Error> {
     .await?;
     let (shutdown, running) = spawn_jobs(&app, &pool);
     let d7_tx = wait_posted(db, d7_retry).await?;
+    check(
+        "settled delivery leaves shortages",
+        !open_page(db, &stock, &manager, "stock", &shortages)
+            .await?
+            .contains("DO-7, line 1"),
+    )?;
+    check(
+        "agent no longer sees settled delivery",
+        registry.read(db, &manager, key, &input).await?["result"]["total"] == 0,
+    )?;
     let after_d7 = inventory
         .get_stock_position(db, &manager, 1, item, location)
         .await?;
@@ -1081,6 +1129,11 @@ async fn main() -> Result<(), Error> {
     let (shutdown, running) = spawn_jobs(&app, &pool);
     wait_error(db, d93_first, "identity_not_found").await?;
     stop_jobs(shutdown, running).await?;
+    let missing = registry.read(db, &manager, key, &input).await?;
+    check(
+        "agent can identify the missing lot",
+        missing["result"]["rows"][0]["lots"][0]["lot_code"] == "LOT-FG-PENDING",
+    )?;
     inventory
         .record_receipt(
             db,
@@ -1209,6 +1262,12 @@ async fn main() -> Result<(), Error> {
     let (shutdown, running) = spawn_jobs(&app, &pool);
     wait_error(db, d94_unnamed, "insufficient_unidentified_stock").await?;
     stop_jobs(shutdown, running).await?;
+    check(
+        "unidentified stock points to serial numbers",
+        open_page(db, &stock, &manager, "stock", &shortages)
+            .await?
+            .contains("serial numbers belong"),
+    )?;
     let mut d94_named_payload = delivered(94, "DO-94", 1, Some(unit_product), "1", "each");
     d94_named_payload["lines"][0]["lot_code"] = json!("UNIT-FG-1");
     let d94_named = "delivery:94:revision:2:delivered:line:1";
@@ -1346,9 +1405,6 @@ async fn main() -> Result<(), Error> {
         "finished-goods issue location setting is open",
         settings_html.contains("Finished goods issue location"),
     )?;
-    let stock = app
-        .services
-        .get::<PageService<Scope, bilibi_database::Error>>("factory/inventory.pages")?;
     let stock_html = open_page(db, &stock, &manager, "stock", &HashMap::new()).await?;
     check("stock page is open", stock_html.contains("stock-index"))?;
     println!("delivery issues: ok");
