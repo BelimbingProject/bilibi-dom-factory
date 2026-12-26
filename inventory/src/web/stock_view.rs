@@ -490,7 +490,7 @@ fn shortages(page: &mut Stock) -> Result<Html> {
             } else {
                 format!("{} · {lots}", r.sku)
             };
-            FlexRow::new(&format!("{}-{}", r.delivery_id, r.line_number))
+            FlexRow::new(format!("{}-{}", r.delivery_id, r.line_number))
                 .cell(
                     "delivery",
                     Cell::text(format!("{number}, line {}", r.line_number)),
