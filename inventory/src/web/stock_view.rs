@@ -486,8 +486,8 @@ fn shortages(page: &mut Stock) -> Result<Html> {
                     "location",
                     Cell::text(r.location_code.as_deref().unwrap_or("Not set")),
                 )
-                .cell("lots", Cell::text(lots))
-                .cell("action", Cell::text(r.action))
+                .slot("lots", text(&lots))
+                .slot("action", text(r.action))
         })
         .collect();
     let mut table = FlexTable::new(

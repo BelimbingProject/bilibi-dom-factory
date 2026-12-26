@@ -817,6 +817,24 @@ async fn main() -> Result<(), Error> {
         ("company".into(), "1".into()),
         ("tab".into(), "shortages".into()),
     ]);
+    let registry = app
+        .services
+        .get::<bilibi_agent_api::Registry>("base/agent_api.registry")?;
+    let key = "factory.inventory.delivery_shortage.list";
+    let input = json!({"company_id":1});
+    let report = registry.read(db, &manager, key, &input).await?;
+    let row = &report["result"]["rows"][0];
+    check(
+        "agent sees the requested quantity and next step at the issue location",
+        row["delivery_number"] == "DO-7"
+            && row["sku"] == "FG-1"
+            && row["quantity"] == "2"
+            && row["location_code"] == "EMPTY"
+            && row["last_error"] == "insufficient_stock"
+            && row["action"]
+                .as_str()
+                .is_some_and(|s| s.contains("receive or transfer")),
+    )?;
     let html = open_page(db, &stock, &manager, "stock", &shortages).await?;
     check(
         "short delivery identifies the line, stock and next step",
@@ -855,6 +873,10 @@ async fn main() -> Result<(), Error> {
         !open_page(db, &stock, &manager, "stock", &shortages)
             .await?
             .contains("DO-7, line 1"),
+    )?;
+    check(
+        "agent no longer sees settled delivery",
+        registry.read(db, &manager, key, &input).await?["result"]["total"] == 0,
     )?;
     let after_d7 = inventory
         .get_stock_position(db, &manager, 1, item, location)
