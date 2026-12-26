@@ -75,7 +75,7 @@ taken", "Invalid item statuses", "Material type in use").
 
 ## Agent operations
 
-Stock (`/factory/stock`, one movement list) and Lots (`/factory/lots`) are the
+Stock (`/factory/stock`) and Lots (`/factory/lots`) are the
 browser doors for receipts, transfers, issues, counts and lot status. Each
 button calls the same agent contract an agent calls. Production output and
 transforms stay on the shop floor and appear in the stock list. A fresh
@@ -95,6 +95,7 @@ none.
 | --- | --- | --- |
 | `location.list`, `location.get` | read | the facade's `list_locations`, `get_location` |
 | `stock.position` | read | `get_stock_position`: exact stock of an item at a location |
+| `delivery_shortage.list` | read | [Delivery shortages](#delivery-issues) |
 | `transaction.list`, `.get`, `.corrections`, `.balance` | read | `list_transactions` (newest first, `item_id`, optional `kind` including `count`, `limit`), plus `search` and `offset` to reach every match, `get_transaction`, `list_corrections`, `get_transaction_balance` |
 | `identity.get`, `.positions`, `.draws`, `.trace`, `.list` | read | `get_identity`, `get_identity_positions`, `list_identity_draws`, `trace_backward`/`trace_forward` by `direction`, and `list_identities` (kind, available or depleted status, `search`, `offset`; each row includes the item title) |
 | `location.create` | safe write | `create_location` |
@@ -270,7 +271,9 @@ When the event line carries `lots` (`[{lot_code, quantity}]`) or `lot_code`, Inv
 
 A missing location, an unknown unit, an unknown or short named lot (`identity_not_found`, `insufficient_identity_stock`), short location stock (`insufficient_stock`), or stock held only in unnamed `unit` identities (`insufficient_unidentified_stock`) leaves the deduction recorded without a `transaction_id` and records `last_error` / `error_message` while the worker retries. Updating the issue location setting, defining the unit conversion, replenishing stock, publishing a later retry event for the same line, or calling `retry_delivery_deduction` retries the unposted row against current configuration and stock. Once `transaction_id` is set, the same company, delivery and line never deducts again: a repeated event, a later event for that line, or a manual retry does not post a second deduction. The ledger request id is the event key. The posting is an ordinary consumption, so weighted-average cost and `factory/inventory.cost_posted` COGS events (carrying each consumed `lot_id` / `lot_code`) stay on the ledger path. Evidence names the delivery and the order. The shipment reference is the delivery number when that number fits a context reference, otherwise `delivery:<id>`.
 
-Stock shows **Delivery shortages** when the selected company has unposted lines with a stock shortage or an unknown lot or serial number. The same read, `factory.inventory.delivery_shortage.list` (configuration view, `company_id`, optional `limit` and `offset`), returns `total` and `rows` oldest first. Each row identifies the delivery line, SKU, current issue location, requested lots, last failure code and next action. The quantity is the full delivery line in its original unit. Check the balance before replenishing. Posted lines leave the list automatically.
+In Stock, **Delivery shortages** appears when there are matching lines for the selected company, or for the current desk company when the filter is set to all companies. The tab shows a count and a paginated list of unposted lines with a recorded stock shortage or an unknown lot or serial number. Each row shows the delivery line, SKU, requested lots or serial numbers, current issue location and next step. The quantity is the full delivery line in its original unit. Check the balance before replenishing. **Open movements** keeps the company filter and takes you to the Movements tab for stock posting. Posted lines leave the shortage list automatically.
+
+Agents can read the same report with `factory.inventory.delivery_shortage.list` and `factory.inventory.configuration.view`. Pass `company_id` and optionally `limit` and `offset`. The result contains `total` and `rows` in deduction record order, oldest first. Agent rows also include the recorded failure code (`last_error`).
 
 The `factory-inventory` principal has `products.view` to verify SKU matches and `factory.inventory.configuration.manage` to post stock movements. Both work on installation. If a tenant denies the product read, the event stays pending for retry. If it denies posting, the recorded deduction remains unposted.
 
@@ -553,14 +556,16 @@ Every route under `factory/inventory.pages` requires `factory.inventory.configur
 Lists are `FlexTable` over built-in `ListColumns` (column settings, drag
 reorder, row height, compact rows). Units, material types and
 item settings have no sort, filter or pager. Conversions search and page the
-material list. Materials, `/factory/stock` (including each exception tab),
-`/factory/lots` and `/factory/valuation` support search and pagination, and
-`/factory/closings` supports pagination; each total counts every match.
+material list. Materials, Stock Movements, the Stock exception tabs,
+`/factory/lots` and `/factory/valuation` support search and pagination.
+[Delivery shortages](#delivery-issues) and `/factory/closings` support pagination.
 Bilimbi's `data-confirm` on Retire is a
 `ConfirmDialog` ("Retire this unit?", "…material type?", "…material?"). Flash
 and alert texts, element IDs and labels on the configuration pages are Bilimbi's. Stock, Lots and Materials
-stay reachable with no current desk and list every company the role allows. A write on those pages
-still needs a desk, and then the facade's "Company not found" is the refusal.
+stay reachable with no current desk. Their main lists can show every company
+the role allows. A write on those pages needs a desk. When Movements is
+filtered to another company, switch your desk to that company before posting
+stock or adding a location.
 
 ## Schema
 

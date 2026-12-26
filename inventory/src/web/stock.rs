@@ -1,5 +1,4 @@
-//! `/factory/stock`: one list of material movements. Receipts, transfers,
-//! issues and counts are actions on this list, each calling its agent contract.
+//! Stock movements, delivery shortages and inbound exception tabs.
 use super::{
     event, grid,
     posting::{self, Catalog, LocationForm, PostForm, Preset},
