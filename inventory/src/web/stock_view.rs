@@ -244,18 +244,26 @@ pub(super) async fn render(page: &mut Stock, db: &Db, ctx: &Ctx<'_>) -> Result<S
         );
     }
 
+    if shortages_tab {
+        body.push(&shortages(page)?);
+        return posting_view::shell(
+            "stock-index",
+            PageVariant::List,
+            "Stock",
+            DESCRIPTION,
+            Html::EMPTY,
+            link("Open movements", &movements_href)?,
+            &page.notice,
+            body,
+        );
+    }
+
     let materials = usize::from(page.catalog.has_materials);
     let locations = page.catalog.locations.len();
     let allowed = |name: &str| {
-        manage
-            && !(shortages_tab && other_company)
-            && super::posting::open_refused(name, ctx.company(), materials, locations).is_none()
+        manage && super::posting::open_refused(name, ctx.company(), materials, locations).is_none()
     };
-    if shortages_tab {
-        body.push(&shortages(page)?);
-    } else {
-        body.push(&movements(page, db, ctx, manage, &allowed).await?);
-    }
+    body.push(&movements(page, db, ctx, manage, &allowed).await?);
     if let Some(form) = &page.posting {
         body.push(&posting_view::posting_modal(form, &page.catalog)?);
     }
@@ -269,13 +277,13 @@ pub(super) async fn render(page: &mut Stock, db: &Db, ctx: &Ctx<'_>) -> Result<S
     if allowed("open_transfer") {
         buttons.push(action("stock-transfer", "Transfer", "open_transfer", None)?);
     }
-    if !shortages_tab && allowed("open_issue") {
+    if allowed("open_issue") {
         buttons.push(action("stock-issue", "Issue", "open_issue", None)?);
     }
     if allowed("open_count") {
         buttons.push(action("stock-count", "Count", "open_count", None)?);
     }
-    if !shortages_tab && allowed("open_location") {
+    if allowed("open_location") {
         buttons.push(action(
             "stock-location",
             "Add location",
