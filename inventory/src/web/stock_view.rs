@@ -59,36 +59,55 @@ pub(super) async fn render(page: &mut Stock, db: &Db, ctx: &Ctx<'_>) -> Result<S
         "Landed cost exceptions".into()
     };
 
+    let shortages_tab = page.is_shortages_tab();
+    let mut shortages_query = movements_query.clone();
+    shortages_query.insert("tab".into(), "shortages".into());
+    let shortages_href = params::address("/factory/stock", &shortages_query);
+    let shortages_label = format!("Delivery shortages ({})", page.shortage_count);
+    let mut tabs = vec![
+        Tab {
+            id: "stock-tab-movements",
+            ..Tab::patch(
+                &movements_href,
+                "Movements",
+                !shortages_tab
+                    && !exceptions_tab
+                    && !transfers_tab
+                    && !returns_tab
+                    && !landed_costs_tab,
+            )
+        },
+        Tab {
+            id: "stock-tab-exceptions",
+            ..Tab::patch(&exceptions_href, &exceptions_label, exceptions_tab)
+        },
+        Tab {
+            id: "stock-tab-transfer-exceptions",
+            ..Tab::patch(&transfers_href, &transfers_label, transfers_tab)
+        },
+        Tab {
+            id: "stock-tab-return-exceptions",
+            ..Tab::patch(&returns_href, &returns_label, returns_tab)
+        },
+        Tab {
+            id: "stock-tab-landed-cost-exceptions",
+            ..Tab::patch(&landed_costs_href, &landed_costs_label, landed_costs_tab)
+        },
+    ];
+    if page.shortage_count > 0 || shortages_tab {
+        tabs.insert(
+            1,
+            Tab {
+                id: "stock-tab-shortages",
+                ..Tab::patch(&shortages_href, &shortages_label, shortages_tab)
+            },
+        );
+    }
     let mut body = super::render(Tabs {
         id: "stock-tabs",
         label: "Stock views",
         class: "mt-4",
-        tabs: vec![
-            Tab {
-                id: "stock-tab-movements",
-                ..Tab::patch(
-                    &movements_href,
-                    "Movements",
-                    !exceptions_tab && !transfers_tab && !returns_tab && !landed_costs_tab,
-                )
-            },
-            Tab {
-                id: "stock-tab-exceptions",
-                ..Tab::patch(&exceptions_href, &exceptions_label, exceptions_tab)
-            },
-            Tab {
-                id: "stock-tab-transfer-exceptions",
-                ..Tab::patch(&transfers_href, &transfers_label, transfers_tab)
-            },
-            Tab {
-                id: "stock-tab-return-exceptions",
-                ..Tab::patch(&returns_href, &returns_label, returns_tab)
-            },
-            Tab {
-                id: "stock-tab-landed-cost-exceptions",
-                ..Tab::patch(&landed_costs_href, &landed_costs_label, landed_costs_tab)
-            },
-        ],
+        tabs,
     })?;
 
     if exceptions_tab {
@@ -214,6 +233,77 @@ pub(super) async fn render(page: &mut Stock, db: &Db, ctx: &Ctx<'_>) -> Result<S
         );
     }
 
+    let materials = usize::from(page.catalog.has_materials);
+    let locations = page.catalog.locations.len();
+    let allowed = |name: &str| {
+        manage && super::posting::open_refused(name, ctx.company(), materials, locations).is_none()
+    };
+    if shortages_tab {
+        body.push(&shortages(page)?);
+    } else {
+        body.push(&movements(page, db, ctx, manage, &allowed).await?);
+    }
+    if let Some(form) = &page.posting {
+        body.push(&posting_view::posting_modal(form, &page.catalog)?);
+    }
+    if let Some(form) = &page.location {
+        body.push(&posting_view::location_modal(form)?);
+    }
+    let mut buttons = Vec::new();
+    if allowed("open_receipt") {
+        buttons.push(action("stock-receive", "Receive", "open_receipt", None)?);
+    }
+    if allowed("open_transfer") {
+        buttons.push(action("stock-transfer", "Transfer", "open_transfer", None)?);
+    }
+    if allowed("open_issue") {
+        buttons.push(action("stock-issue", "Issue", "open_issue", None)?);
+    }
+    if allowed("open_count") {
+        buttons.push(action("stock-count", "Count", "open_count", None)?);
+    }
+    if allowed("open_location") {
+        buttons.push(action(
+            "stock-location",
+            "Add location",
+            "open_location",
+            None,
+        )?);
+    }
+    let actions = if buttons.is_empty() {
+        Html::EMPTY
+    } else {
+        super::buttons(buttons)?
+    };
+    posting_view::shell(
+        "stock-index",
+        PageVariant::List,
+        "Stock",
+        DESCRIPTION,
+        Html::EMPTY,
+        actions,
+        &page.notice,
+        body,
+    )
+}
+
+fn kind_tone(label: &str) -> BadgeKind {
+    match label {
+        "Receipt" => BadgeKind::Success,
+        "Transfer" => BadgeKind::Plain,
+        "Issue" | "Count" => BadgeKind::Warning,
+        _ => BadgeKind::Neutral,
+    }
+}
+
+async fn movements(
+    page: &mut Stock,
+    db: &Db,
+    ctx: &Ctx<'_>,
+    manage: bool,
+    allowed: &(impl Fn(&str) -> bool + Sync),
+) -> Result<Html> {
+    let mut body = Html::EMPTY;
     let display = super::valuation_shared::display_context(&page.pages, db, ctx.scope).await?;
     let _ = page.columns.load(&page.rows, |row| row.id.to_string());
     let rows = page
@@ -299,11 +389,6 @@ pub(super) async fn render(page: &mut Stock, db: &Db, ctx: &Ctx<'_>) -> Result<S
             ],
         )
     })?);
-    let materials = usize::from(page.catalog.has_materials);
-    let locations = page.catalog.locations.len();
-    let allowed = |name: &str| {
-        manage && super::posting::open_refused(name, ctx.company(), materials, locations).is_none()
-    };
     let empty = if page.list.search.trim().is_empty()
         && form
             .get("kind")
@@ -315,14 +400,14 @@ pub(super) async fn render(page: &mut Stock, db: &Db, ctx: &Ctx<'_>) -> Result<S
             "No stock movements yet",
             "A receipt is the first movement. Counts, transfers and issues follow it on this list.",
         );
-        empty.action = if locations == 0 && allowed("open_location") {
+        empty.action = if page.catalog.locations.is_empty() && allowed("open_location") {
             action(
                 "stock-add-location-empty",
                 "Add a location",
                 "open_location",
                 None,
             )?
-        } else if manage && materials == 0 {
+        } else if manage && !page.catalog.has_materials {
             link("Open materials", "/factory/materials")?
         } else if allowed("open_receipt") {
             action("stock-receive-empty", "Receive stock", "open_receipt", None)?
@@ -365,55 +450,73 @@ pub(super) async fn render(page: &mut Stock, db: &Db, ctx: &Ctx<'_>) -> Result<S
         body: super::render(table)?,
         ..Card::default()
     })?);
-    if let Some(form) = &page.posting {
-        body.push(&posting_view::posting_modal(form, &page.catalog)?);
-    }
-    if let Some(form) = &page.location {
-        body.push(&posting_view::location_modal(form)?);
-    }
-    let mut buttons = Vec::new();
-    if allowed("open_receipt") {
-        buttons.push(action("stock-receive", "Receive", "open_receipt", None)?);
-    }
-    if allowed("open_transfer") {
-        buttons.push(action("stock-transfer", "Transfer", "open_transfer", None)?);
-    }
-    if allowed("open_issue") {
-        buttons.push(action("stock-issue", "Issue", "open_issue", None)?);
-    }
-    if allowed("open_count") {
-        buttons.push(action("stock-count", "Count", "open_count", None)?);
-    }
-    if allowed("open_location") {
-        buttons.push(action(
-            "stock-location",
-            "Add location",
-            "open_location",
-            None,
-        )?);
-    }
-    let actions = if buttons.is_empty() {
-        Html::EMPTY
-    } else {
-        super::buttons(buttons)?
-    };
-    posting_view::shell(
-        "stock-index",
-        PageVariant::List,
-        "Stock",
-        DESCRIPTION,
-        Html::EMPTY,
-        actions,
-        &page.notice,
-        body,
-    )
+
+    Ok(body)
 }
 
-fn kind_tone(label: &str) -> BadgeKind {
-    match label {
-        "Receipt" => BadgeKind::Success,
-        "Transfer" => BadgeKind::Plain,
-        "Issue" | "Count" => BadgeKind::Warning,
-        _ => BadgeKind::Neutral,
+fn shortages(page: &mut Stock) -> Result<Html> {
+    let _ = page.shortage_columns.load(&page.shortages, |r| {
+        format!("{}-{}", r.delivery_id, r.line_number)
+    });
+    let rows = page
+        .shortages
+        .iter()
+        .map(|r| {
+            let number = r
+                .delivery_number
+                .clone()
+                .unwrap_or_else(|| format!("#{}", r.delivery_id));
+            let lots = r
+                .lots
+                .iter()
+                .map(|lot| format!("{} ({} {})", lot.lot_code, lot.quantity, r.unit_code))
+                .collect::<Vec<_>>()
+                .join(", ");
+            FlexRow::new(&format!("{}-{}", r.delivery_id, r.line_number))
+                .cell(
+                    "delivery",
+                    Cell::text(format!("{number}, line {}", r.line_number)),
+                )
+                .cell("sku", Cell::text(&r.sku))
+                .cell(
+                    "quantity",
+                    Cell::text(format!("{} {}", r.quantity, r.unit_code)),
+                )
+                .cell(
+                    "location",
+                    Cell::text(r.location_code.as_deref().unwrap_or("Not set")),
+                )
+                .cell("lots", Cell::text(lots))
+                .cell("action", Cell::text(r.action))
+        })
+        .collect();
+    let mut table = FlexTable::new(
+        "delivery-shortages",
+        page.shortage_columns.flex_columns(),
+        rows,
+    )
+    .phone_columns(&["delivery", "sku", "quantity", "location", "lots", "action"])
+    .pagination(Pagination::new(
+        "shortages-pagination",
+        PageCounts::new(page.list.page, page.list.page_size, page.shortage_count),
+        page_sizes(),
+    ));
+    table.event = "shortage_grid";
+    table.zoom = page.shortage_columns.zoom;
+    table.suggestions = page.shortage_columns.flex_suggestions();
+    table.caption = "Delivery shortages";
+    table.framed = false;
+    if page.shortages.is_empty() {
+        table.empty = Some(TableEmpty::State(EmptyState::missing(
+            "No delivery shortages",
+            "",
+        )));
     }
+    super::render(Card {
+        id: "shortages-card",
+        inner_class: "p-0",
+        class: "mt-4",
+        body: super::render(table)?,
+        ..Card::default()
+    })
 }

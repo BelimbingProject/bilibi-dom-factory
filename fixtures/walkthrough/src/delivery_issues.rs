@@ -810,6 +810,26 @@ async fn main() -> Result<(), Error> {
     let (shutdown, running) = spawn_jobs(&app, &pool);
     wait_error(db, d7_first, "insufficient_stock").await?;
     stop_jobs(shutdown, running).await?;
+    let stock = app
+        .services
+        .get::<PageService<Scope, bilibi_database::Error>>("factory/inventory.pages")?;
+    let shortages = HashMap::from([
+        ("company".into(), "1".into()),
+        ("tab".into(), "shortages".into()),
+    ]);
+    let html = open_page(db, &stock, &manager, "stock", &shortages).await?;
+    check(
+        "short delivery identifies the line, stock and next step",
+        [
+            "DO-7, line 1",
+            "FG-1",
+            "2 each",
+            "EMPTY",
+            "receive or transfer",
+        ]
+        .iter()
+        .all(|text| html.contains(text)),
+    )?;
     check(
         "delivery:7 recorded with no deduction (short stock at EMPTY)",
         posted_transaction(db, d7_first).await?.is_none(),
@@ -830,6 +850,12 @@ async fn main() -> Result<(), Error> {
     .await?;
     let (shutdown, running) = spawn_jobs(&app, &pool);
     let d7_tx = wait_posted(db, d7_retry).await?;
+    check(
+        "settled delivery leaves shortages",
+        !open_page(db, &stock, &manager, "stock", &shortages)
+            .await?
+            .contains("DO-7, line 1"),
+    )?;
     let after_d7 = inventory
         .get_stock_position(db, &manager, 1, item, location)
         .await?;
@@ -1346,9 +1372,6 @@ async fn main() -> Result<(), Error> {
         "finished-goods issue location setting is open",
         settings_html.contains("Finished goods issue location"),
     )?;
-    let stock = app
-        .services
-        .get::<PageService<Scope, bilibi_database::Error>>("factory/inventory.pages")?;
     let stock_html = open_page(db, &stock, &manager, "stock", &HashMap::new()).await?;
     check("stock page is open", stock_html.contains("stock-index"))?;
     println!("delivery issues: ok");

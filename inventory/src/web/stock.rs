@@ -32,6 +32,7 @@ static SPEC: LazyLock<Arc<ListSpec>> = LazyLock::new(|| {
                 Filter::one_of(
                     &[
                         "movements",
+                        "shortages",
                         "exceptions",
                         "transfer_exceptions",
                         "return_exceptions",
@@ -99,6 +100,9 @@ pub(super) struct Stock {
     pub(super) framed: bool,
     pub(super) list: ListState,
     pub(super) columns: ListColumns,
+    pub(super) shortages: Vec<crate::delivery::shortages::Shortage>,
+    pub(super) shortage_count: u64,
+    pub(super) shortage_columns: ListColumns,
     pub(super) rows: Vec<MaterialTransaction>,
     pub(super) companies: Vec<(i64, String)>,
     /// `None` when the request did not name `company`. `Some("")` lists every
@@ -143,6 +147,20 @@ impl Stock {
                 ],
             )
             .map_err(|_| Error::Internal)?,
+            shortages: Vec::new(),
+            shortage_count: 0,
+            shortage_columns: ListColumns::mount(
+                "delivery-shortages",
+                vec![
+                    BuiltinColumn::new("delivery", "Delivery"),
+                    BuiltinColumn::new("sku", "Item"),
+                    BuiltinColumn::new("quantity", "Line quantity"),
+                    BuiltinColumn::new("location", "Issue location"),
+                    BuiltinColumn::new("lots", "Lots or serial numbers"),
+                    BuiltinColumn::new("action", "Next step"),
+                ],
+            )
+            .map_err(|_| Error::Internal)?,
             rows: Vec::new(),
             companies: Vec::new(),
             company_query: query.get("company").cloned(),
@@ -158,6 +176,13 @@ impl Stock {
         };
         page.load(db, ctx).await?;
         Ok(page)
+    }
+
+    pub(super) fn is_shortages_tab(&self) -> bool {
+        self.list
+            .filters
+            .get("tab")
+            .is_some_and(|tab| tab == "shortages")
     }
 
     pub(super) fn is_exceptions_tab(&self) -> bool {
@@ -207,6 +232,40 @@ impl Stock {
         );
         self.company_query = Some(selected.map(|id| id.to_string()).unwrap_or_default());
         let active_company = selected.or(ctx.desk);
+        self.shortages.clear();
+        self.shortage_count = 0;
+        if let Some(company) = active_company.filter(|id| allowed.contains(id)) {
+            let client = db.get().await?;
+            let limit = if self.is_shortages_tab() {
+                self.list.page_size as i64
+            } else {
+                0
+            };
+            loop {
+                let result = ctx
+                    .inventory()
+                    .delivery_shortages(
+                        &**client,
+                        ctx.scope,
+                        company,
+                        limit,
+                        self.list.offset() as i64,
+                    )
+                    .await;
+                let Some((rows, total)) = self.notice.take(result)? else {
+                    break;
+                };
+                self.shortage_count = total as u64;
+                self.shortages = rows;
+                if limit == 0
+                    || !self
+                        .list
+                        .clamp_to_last_page(self.shortage_count.div_ceil(self.list.page_size), true)
+                {
+                    break;
+                }
+            }
+        }
         let exception_tab = self.is_exceptions_tab()
             || self.is_transfer_exceptions_tab()
             || self.is_return_exceptions_tab()
@@ -448,6 +507,9 @@ impl Stock {
         self.landed_costs
             .load_counts(db, ctx, active_company)
             .await?;
+        if self.is_shortages_tab() {
+            return Ok(());
+        }
         let kind = self
             .list
             .filters
@@ -542,6 +604,7 @@ impl Stock {
     ) -> Result<()> {
         match event(value)? {
             "clear-flash" => self.notice.flash = None,
+            "shortage_grid" => grid(&mut self.shortage_columns, value)?,
             "grid" => grid(&mut self.columns, value)?,
             "filters" => {
                 let posted = params::form_values_checked(
