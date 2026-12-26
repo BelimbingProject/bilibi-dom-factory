@@ -72,7 +72,9 @@ impl Inventory {
                 let last_error: String = row.get("last_error");
                 let action = match last_error.as_str() {
                     _ if location.is_none() => "Set the finished goods issue location in Settings.",
-                    "identity_not_found" => "Check the missing lot or serial number against the receipt.",
+                    "identity_not_found" => {
+                        "Check the missing lot or serial number against the receipt."
+                    }
                     "insufficient_identity_stock" => {
                         "Replenish the short lot or check the serial number."
                     }
