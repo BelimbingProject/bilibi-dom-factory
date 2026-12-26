@@ -72,14 +72,14 @@ impl Inventory {
                 let last_error: String = row.get("last_error");
                 let action = match last_error.as_str() {
                     _ if location.is_none() => "Set the finished goods issue location in Settings.",
-                    "identity_not_found" => "Check the lot or serial number on the delivery.",
+                    "identity_not_found" => "Check the missing lot or serial number against the receipt.",
                     "insufficient_identity_stock" => {
-                        "Check the quantity available for each named lot or serial number."
+                        "Replenish the short lot or check the serial number."
                     }
                     "insufficient_unidentified_stock" => {
-                        "Name the serial numbers on the delivery or supply unnumbered stock."
+                        "Check which serial numbers belong on the delivery."
                     }
-                    _ => "Check the balance and receive or transfer any missing stock.",
+                    _ => "Check the balance, then receive or transfer missing stock.",
                 };
                 Shortage {
                     delivery_id: row.get("delivery_id"),

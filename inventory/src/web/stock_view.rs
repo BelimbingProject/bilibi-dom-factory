@@ -63,7 +63,18 @@ pub(super) async fn render(page: &mut Stock, db: &Db, ctx: &Ctx<'_>) -> Result<S
     let mut shortages_query = movements_query.clone();
     shortages_query.insert("tab".into(), "shortages".into());
     let shortages_href = params::address("/factory/stock", &shortages_query);
-    let shortages_label = format!("Delivery shortages ({})", page.shortage_count);
+    let company = page
+        .company_query
+        .as_deref()
+        .and_then(|id| id.parse::<i64>().ok())
+        .or(ctx.desk);
+    let other_company = company != ctx.desk;
+    let mut shortages_label = format!("Delivery shortages ({})", page.shortage_count);
+    if other_company {
+        if let Some((_, name)) = page.companies.iter().find(|(id, _)| Some(*id) == company) {
+            shortages_label.push_str(&format!(" for {name}"));
+        }
+    }
     let mut tabs = vec![
         Tab {
             id: "stock-tab-movements",
@@ -236,7 +247,9 @@ pub(super) async fn render(page: &mut Stock, db: &Db, ctx: &Ctx<'_>) -> Result<S
     let materials = usize::from(page.catalog.has_materials);
     let locations = page.catalog.locations.len();
     let allowed = |name: &str| {
-        manage && super::posting::open_refused(name, ctx.company(), materials, locations).is_none()
+        manage
+            && !(shortages_tab && other_company)
+            && super::posting::open_refused(name, ctx.company(), materials, locations).is_none()
     };
     if shortages_tab {
         body.push(&shortages(page)?);
@@ -256,13 +269,13 @@ pub(super) async fn render(page: &mut Stock, db: &Db, ctx: &Ctx<'_>) -> Result<S
     if allowed("open_transfer") {
         buttons.push(action("stock-transfer", "Transfer", "open_transfer", None)?);
     }
-    if allowed("open_issue") {
+    if !shortages_tab && allowed("open_issue") {
         buttons.push(action("stock-issue", "Issue", "open_issue", None)?);
     }
     if allowed("open_count") {
         buttons.push(action("stock-count", "Count", "open_count", None)?);
     }
-    if allowed("open_location") {
+    if !shortages_tab && allowed("open_location") {
         buttons.push(action(
             "stock-location",
             "Add location",

@@ -1129,6 +1129,11 @@ async fn main() -> Result<(), Error> {
     let (shutdown, running) = spawn_jobs(&app, &pool);
     wait_error(db, d93_first, "identity_not_found").await?;
     stop_jobs(shutdown, running).await?;
+    let missing = registry.read(db, &manager, key, &input).await?;
+    check(
+        "agent can identify the missing lot",
+        missing["result"]["rows"][0]["lots"][0]["lot_code"] == "LOT-FG-PENDING",
+    )?;
     inventory
         .record_receipt(
             db,
@@ -1257,6 +1262,12 @@ async fn main() -> Result<(), Error> {
     let (shutdown, running) = spawn_jobs(&app, &pool);
     wait_error(db, d94_unnamed, "insufficient_unidentified_stock").await?;
     stop_jobs(shutdown, running).await?;
+    check(
+        "unidentified stock points to serial numbers",
+        open_page(db, &stock, &manager, "stock", &shortages)
+            .await?
+            .contains("serial numbers belong"),
+    )?;
     let mut d94_named_payload = delivered(94, "DO-94", 1, Some(unit_product), "1", "each");
     d94_named_payload["lines"][0]["lot_code"] = json!("UNIT-FG-1");
     let d94_named = "delivery:94:revision:2:delivered:line:1";
