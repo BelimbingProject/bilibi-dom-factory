@@ -485,12 +485,17 @@ fn shortages(page: &mut Stock) -> Result<Html> {
                 .map(|lot| format!("{} ({} {})", lot.lot_code, lot.quantity, r.unit_code))
                 .collect::<Vec<_>>()
                 .join(", ");
+            let item = if lots.is_empty() {
+                r.sku.clone()
+            } else {
+                format!("{} · {lots}", r.sku)
+            };
             FlexRow::new(&format!("{}-{}", r.delivery_id, r.line_number))
                 .cell(
                     "delivery",
                     Cell::text(format!("{number}, line {}", r.line_number)),
                 )
-                .cell("sku", Cell::text(&r.sku))
+                .slot("sku", text(&item))
                 .cell(
                     "quantity",
                     Cell::text(format!("{} {}", r.quantity, r.unit_code)),
@@ -499,7 +504,6 @@ fn shortages(page: &mut Stock) -> Result<Html> {
                     "location",
                     Cell::text(r.location_code.as_deref().unwrap_or("Not set")),
                 )
-                .slot("lots", text(&lots))
                 .slot("action", text(r.action))
         })
         .collect();
@@ -508,7 +512,7 @@ fn shortages(page: &mut Stock) -> Result<Html> {
         page.shortage_columns.flex_columns(),
         rows,
     )
-    .phone_columns(&["delivery", "sku", "quantity", "location", "lots", "action"])
+    .phone_columns(&["delivery", "sku", "quantity", "location", "action"])
     .pagination(Pagination::new(
         "shortages-pagination",
         PageCounts::new(page.list.page, page.list.page_size, page.shortage_count),

@@ -154,9 +154,12 @@ impl Stock {
                 vec![
                     BuiltinColumn::new("delivery", "Delivery"),
                     BuiltinColumn::new("sku", "Item"),
-                    BuiltinColumn::new("quantity", "Line quantity"),
+                    {
+                        let mut quantity = BuiltinColumn::new("quantity", "Line quantity");
+                        quantity.align_right = true;
+                        quantity
+                    },
                     BuiltinColumn::new("location", "Issue location"),
-                    BuiltinColumn::new("lots", "Lots or serial numbers"),
                     BuiltinColumn::new("action", "Next step"),
                 ],
             )
