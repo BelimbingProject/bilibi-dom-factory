@@ -181,6 +181,18 @@ impl Stock {
         Ok(page)
     }
 
+    pub(super) fn active_company(&self, desk: Option<i64>) -> Option<i64> {
+        self.company_query
+            .as_deref()
+            .and_then(|id| id.parse().ok())
+            .or(desk)
+    }
+
+    pub(super) fn posting_refusal(&self, desk: Option<i64>) -> Option<&'static str> {
+        (self.active_company(desk) != desk)
+            .then_some("Switch your desk to the selected company to post stock or add locations.")
+    }
+
     pub(super) fn is_shortages_tab(&self) -> bool {
         self.list
             .filters
@@ -234,12 +246,13 @@ impl Stock {
             &allowed,
         );
         self.company_query = Some(selected.map(|id| id.to_string()).unwrap_or_default());
-        let active_company = selected.or(ctx.desk);
+        let active_company = self.active_company(ctx.desk);
+        let shortages_tab = self.is_shortages_tab();
         self.shortages.clear();
         self.shortage_count = 0;
         if let Some(company) = active_company.filter(|id| allowed.contains(id)) {
             let client = db.get().await?;
-            let limit = if self.is_shortages_tab() {
+            let limit = if shortages_tab {
                 self.list.page_size as i64
             } else {
                 0
@@ -273,7 +286,11 @@ impl Stock {
             || self.is_transfer_exceptions_tab()
             || self.is_return_exceptions_tab()
             || self.is_landed_cost_exceptions_tab();
-        self.catalog = if exception_tab {
+        if shortages_tab || self.posting_refusal(ctx.desk).is_some() {
+            self.posting = None;
+            self.location = None;
+        }
+        self.catalog = if shortages_tab || exception_tab {
             Catalog::empty()
         } else {
             match ctx.desk {
@@ -510,7 +527,7 @@ impl Stock {
         self.landed_costs
             .load_counts(db, ctx, active_company)
             .await?;
-        if self.is_shortages_tab() {
+        if shortages_tab {
             return Ok(());
         }
         let kind = self
@@ -684,6 +701,9 @@ impl Stock {
                 }
             }
             name if posting::is_post_event(name) => {
+                if self.is_shortages_tab() || self.posting_refusal(ctx.desk).is_some() {
+                    return Ok(());
+                }
                 if let Some(message) = posting::open_refused(
                     name,
                     ctx.company(),

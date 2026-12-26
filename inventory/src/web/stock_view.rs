@@ -8,9 +8,9 @@ use super::{
 };
 use bilibi_database::{Db, Result};
 use bilibi_ui::{
-    choices, list_state::PageCounts, params, status_badge, BadgeKind, Card, Cell, EmptyState,
-    FilterToolbar, FlexRow, FlexTable, Html, PageVariant, Pagination, RecordLink, Tab, TableEmpty,
-    Tabs, ToolbarControl,
+    choices, list_state::PageCounts, params, status_badge, Alert, BadgeKind, Card, Cell,
+    EmptyState, FilterToolbar, FlexRow, FlexTable, Html, PageVariant, Pagination, RecordLink,
+    StatusKind, Tab, TableEmpty, Tabs, ToolbarControl,
 };
 use std::collections::HashMap;
 
@@ -63,14 +63,10 @@ pub(super) async fn render(page: &mut Stock, db: &Db, ctx: &Ctx<'_>) -> Result<S
     let mut shortages_query = movements_query.clone();
     shortages_query.insert("tab".into(), "shortages".into());
     let shortages_href = params::address("/factory/stock", &shortages_query);
-    let company = page
-        .company_query
-        .as_deref()
-        .and_then(|id| id.parse::<i64>().ok())
-        .or(ctx.desk);
-    let other_company = company != ctx.desk;
+    let company = page.active_company(ctx.desk);
+    let posting_refusal = page.posting_refusal(ctx.desk);
     let mut shortages_label = format!("Delivery shortages ({})", page.shortage_count);
-    if other_company {
+    if posting_refusal.is_some() {
         if let Some((_, name)) = page.companies.iter().find(|(id, _)| Some(*id) == company) {
             shortages_label.push_str(&format!(" for {name}"));
         }
@@ -244,6 +240,14 @@ pub(super) async fn render(page: &mut Stock, db: &Db, ctx: &Ctx<'_>) -> Result<S
         );
     }
 
+    if let Some(message) = posting_refusal {
+        body.push(&super::render(Alert {
+            kind: StatusKind::Info,
+            id: "stock-posting-company",
+            class: "mt-4",
+            body: text(message),
+        })?);
+    }
     if shortages_tab {
         body.push(&shortages(page)?);
         return posting_view::shell(
@@ -260,15 +264,20 @@ pub(super) async fn render(page: &mut Stock, db: &Db, ctx: &Ctx<'_>) -> Result<S
 
     let materials = usize::from(page.catalog.has_materials);
     let locations = page.catalog.locations.len();
+    let can_post = posting_refusal.is_none();
     let allowed = |name: &str| {
-        manage && super::posting::open_refused(name, ctx.company(), materials, locations).is_none()
+        can_post
+            && manage
+            && super::posting::open_refused(name, ctx.company(), materials, locations).is_none()
     };
-    body.push(&movements(page, db, ctx, manage, &allowed).await?);
-    if let Some(form) = &page.posting {
-        body.push(&posting_view::posting_modal(form, &page.catalog)?);
-    }
-    if let Some(form) = &page.location {
-        body.push(&posting_view::location_modal(form)?);
+    body.push(&movements(page, db, ctx, manage && can_post, &allowed).await?);
+    if can_post {
+        if let Some(form) = &page.posting {
+            body.push(&posting_view::posting_modal(form, &page.catalog)?);
+        }
+        if let Some(form) = &page.location {
+            body.push(&posting_view::location_modal(form)?);
+        }
     }
     let mut buttons = Vec::new();
     if allowed("open_receipt") {
