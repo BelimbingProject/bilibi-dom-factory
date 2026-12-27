@@ -96,7 +96,7 @@ pub(super) async fn render_tab(
     let empty = if transfers.company_id.is_none() {
         EmptyState::missing(
             "Select a company",
-            "Choose a workplace in the top bar to view warehouse transfer exceptions.",
+            "Choose a desk to view warehouse transfer exceptions.",
         )
     } else if !list.search.trim().is_empty() || !status_filter.is_empty() {
         let mut empty = EmptyState::missing(

@@ -114,7 +114,7 @@ pub(super) async fn render_tab(
     let empty = if exceptions.company_id.is_none() {
         EmptyState::missing(
             "Select a company",
-            "Choose a workplace in the top bar to view receiving exceptions.",
+            "Choose a desk to view receiving exceptions.",
         )
     } else if !list.search.trim().is_empty() || !status_filter.is_empty() {
         let mut empty = EmptyState::missing(
