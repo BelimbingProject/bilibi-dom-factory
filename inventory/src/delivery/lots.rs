@@ -4,7 +4,7 @@ use crate::{Decimal, Error, Observation, StockLine};
 use rust_decimal::prelude::FromStr;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Map, Value};
-use tokio_postgres::Transaction;
+use tokio_postgres::{GenericClient, Transaction};
 
 const MAX_LINE_QTY: i64 = 1_000_000_000_000;
 
@@ -121,8 +121,10 @@ pub(super) fn from_json(value: Option<Value>) -> Vec<DeliveryLot> {
         .unwrap_or_default()
 }
 
-pub(super) async fn posted_unit(
-    sql: &Transaction<'_>,
+/// The unit a sales line posts in, by exact code: `None` for the material's
+/// native unit, else an active unit with a conversion.
+pub(crate) async fn posted_unit(
+    sql: &(impl GenericClient + Sync),
     tenant: i64,
     company_id: i64,
     material_id: i64,

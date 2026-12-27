@@ -23,6 +23,7 @@ use tokio_postgres::{Row, Transaction};
 mod lots;
 mod posting;
 pub(crate) mod shortages;
+pub(crate) use lots::posted_unit;
 pub use lots::DeliveryLot;
 pub(crate) use posting::worker_service;
 
