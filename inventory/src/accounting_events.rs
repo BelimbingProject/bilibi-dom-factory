@@ -8,7 +8,7 @@
 //! `cost_entry:{id}` and ordered per material
 //! (`subject = "material:{company_id}:{item_id}"`). Finance (or any other
 //! Domain) can subscribe without calling back into Factory.
-use crate::{Error, PostingAuthority};
+use crate::{sales_return::LATER_CORRECTION, Error, PostingAuthority};
 use bilibi_database::MutationTransaction;
 use bilibi_events::{EventType, Events, NewEvent, EVENTS};
 use bilibi_module_registry::{Contribution, Provenance};
@@ -436,7 +436,7 @@ pub(crate) async fn emit_for_cost_entries(
     let rows: Vec<CostEventRow> = tx
         .sql()
         .query(
-            "WITH RECURSIVE root_chain(orig_tx_id, tx_id, corrects_id, kind, posting_authority, work_centre_ref, order_or_batch_ref, operation_execution_ref, shipment_ref) AS (
+            &format!("WITH RECURSIVE root_chain(orig_tx_id, tx_id, corrects_id, kind, posting_authority, work_centre_ref, order_or_batch_ref, operation_execution_ref, shipment_ref) AS (
                SELECT t.id, t.id, t.corrects_transaction_id, t.kind, t.posting_authority,
                       t.work_centre_ref, t.order_or_batch_ref, t.operation_execution_ref, t.shipment_ref
                FROM factory_inventory_transactions t
@@ -501,7 +501,7 @@ pub(crate) async fn emit_for_cost_entries(
                EXISTS(
                  SELECT 1 FROM factory_inventory_sales_returns sr
                  WHERE sr.tenant_id = c.tenant_id AND sr.company_id = c.company_id
-                   AND (sr.transaction_id = t.id OR sr.event_key = t.request_id)
+                   AND (sr.transaction_id = t.id OR sr.event_key = t.request_id OR {LATER_CORRECTION})
                ) AS is_sales_return,
                e.observation,
                (e.native_quantity < 0) AS entry_native_qty_negative,
@@ -583,7 +583,7 @@ pub(crate) async fn emit_for_cost_entries(
                AND c.company_id = $2
                AND c.id = ANY($3)
                AND c.extended_cost <> 0
-             ORDER BY c.id ASC",
+             ORDER BY c.id ASC"),
             &[&tenant, &company_id, &cost_entry_ids, &timezone],
         )
         .await?

@@ -54,6 +54,8 @@ bilibi_walkthrough_fixture::inventory::submit! {
 
 #[path = "core_products.rs"]
 mod core_products;
+#[path = "sales_return_undo.rs"]
+mod undo;
 
 bilibi_walkthrough_fixture::walkthrough_vocabulary!();
 bilibi_walkthrough_fixture::walkthrough_module_roles!();
@@ -195,25 +197,30 @@ async fn wait_delivery_posted(db: &mut bilibi_database::Db, key: &str) -> Result
     Err(format!("delivery {key} not posted").into())
 }
 
-async fn wait_delivery_refused(db: &mut bilibi_database::Db, key: &str) -> Result<(), Error> {
+/// Waits until the delivery is held for `reason`, and returns its record.
+async fn wait_delivery_refused(
+    db: &mut bilibi_database::Db,
+    key: &str,
+    reason: &str,
+) -> Result<i64, Error> {
     for _ in 0..80 {
-        let refused = {
+        let refused: Option<i64> = {
             let client = db.get().await?;
             client
                 .query_opt(
-                    "SELECT 1 FROM factory_inventory_delivery_deductions WHERE event_key=$1 AND last_error='insufficient_stock'",
-                    &[&key],
+                    "SELECT id FROM factory_inventory_delivery_deductions WHERE event_key=$1 AND last_error=$2",
+                    &[&key, &reason],
                 )
                 .await?
-                .is_some()
+                .map(|row| row.get(0))
         };
         db.release();
-        if refused {
-            return Ok(());
+        if let Some(id) = refused {
+            return Ok(id);
         }
         tokio::time::sleep(Duration::from_millis(200)).await;
     }
-    Err(format!("delivery {key} was not refused for stock").into())
+    Err(format!("delivery {key} was not held for {reason}").into())
 }
 
 async fn wait_return_settled(
@@ -1077,7 +1084,7 @@ async fn main() -> Result<(), Error> {
         if quantity == "1" {
             wait_delivery_posted(db, &key).await?;
         } else {
-            wait_delivery_refused(db, &key).await?;
+            wait_delivery_refused(db, &key, "insufficient_stock").await?;
         }
     }
     let mut partial = Vec::new();
@@ -1284,6 +1291,22 @@ async fn main() -> Result<(), Error> {
         "return_exceptions tab renders Sales return location",
         html.contains("Sales return location") && html.contains("RETURNS"),
     )?;
+
+    // 8. Full undo of sales issued from several lots.
+    undo::run(
+        db,
+        &undo::Shop {
+            boundary: &boundary,
+            events: &events,
+            inventory: &inventory,
+            admin: &admin,
+            manager: &manager,
+            unit_id,
+            main_loc,
+            return_loc,
+        },
+    )
+    .await?;
 
     let _ = shutdown.send(true);
     let _ = worker.await;

@@ -21,8 +21,10 @@ mod accept;
 mod lookup;
 mod posting;
 mod resolve;
+mod restore;
 
 pub(crate) use posting::worker_service;
+pub(crate) use restore::LATER_CORRECTION;
 
 pub const EVENT: &str = "commerce/sales.return_received";
 pub const SUBSCRIBER: &str = "factory/inventory.sales_returns";
