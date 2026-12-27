@@ -143,13 +143,13 @@ async fn main() -> Result<(), Error> {
         .batch_execute(
             "INSERT INTO persons(id,tenant_id,name,code,kind,email) VALUES(4,1,'Lee Viewer','factory_viewer','human','lee@example.test') ON CONFLICT DO NOTHING;
              UPDATE users SET person_id=4 WHERE tenant_id=1 AND id=2 AND person_id IS NULL;
-             INSERT INTO user_desks(tenant_id,person_id,company_id) SELECT 1,person_id,1 FROM users WHERE tenant_id=1 AND id=2 ON CONFLICT DO NOTHING;",
+             INSERT INTO user_desks(tenant_id,user_id,company_id) SELECT 1,id,1 FROM users WHERE tenant_id=1 AND id=2 ON CONFLICT DO NOTHING;",
         )
         .await?;
     db.get().await?.batch_execute(
         "INSERT INTO persons(id,tenant_id,name,code,kind,email) VALUES(5,1,'Alex Admin','factory_admin','human','admin@example.test') ON CONFLICT DO NOTHING;
          UPDATE users SET person_id=5 WHERE tenant_id=1 AND id=4 AND person_id IS NULL;
-         INSERT INTO user_desks(tenant_id,person_id,company_id) SELECT 1,person_id,1 FROM users WHERE tenant_id=1 AND id=4 ON CONFLICT DO NOTHING;",
+         INSERT INTO user_desks(tenant_id,user_id,company_id) SELECT 1,id,1 FROM users WHERE tenant_id=1 AND id=4 ON CONFLICT DO NOTHING;",
     ).await?;
     let (manager, _) = login(db, &app, "manager@example.test").await?;
     let (viewer, _) = login(db, &app, "viewer@example.test").await?;

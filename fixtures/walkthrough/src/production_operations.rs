@@ -220,9 +220,7 @@ async fn main() -> Result<(), Error> {
         )
         .await?;
     app.user.link_person(db, &admin.scope, 2, person.id).await?;
-    app.user
-        .set_desk(db, &admin.scope, 1, person.id.get(), true)
-        .await?;
+    app.user.set_desk(db, &admin.scope, 1, 2, true).await?;
     let viewer = actor(db, app, "viewer@example.test").await?;
 
     let client = db.get().await?;

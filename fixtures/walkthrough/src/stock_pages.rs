@@ -179,7 +179,7 @@ async fn main() -> Result<(), Error> {
     db.get().await?.batch_execute(
         "INSERT INTO persons(id,tenant_id,name,code,kind,email) VALUES(4,1,'Lee Viewer','factory_viewer','human','lee@example.test') ON CONFLICT DO NOTHING;
          UPDATE users SET person_id=4 WHERE tenant_id=1 AND id=2 AND person_id IS NULL;
-         INSERT INTO user_desks(tenant_id,person_id,company_id) SELECT 1,person_id,1 FROM users WHERE tenant_id=1 AND id=2 ON CONFLICT DO NOTHING;",
+         INSERT INTO user_desks(tenant_id,user_id,company_id) SELECT 1,id,1 FROM users WHERE tenant_id=1 AND id=2 ON CONFLICT DO NOTHING;",
     ).await?;
     let app = bilibi_web::App::new(&pool, &origin)?;
     app.step_up.set_enforced(false);
@@ -1093,10 +1093,13 @@ async fn main() -> Result<(), Error> {
         "do not have permission",
     )?;
 
-    db.get().await?.execute(
-        "DELETE FROM user_desks WHERE tenant_id=1 AND person_id=(SELECT person_id FROM users WHERE tenant_id=1 AND id=1)",
-        &[],
-    ).await?;
+    db.get()
+        .await?
+        .execute(
+            "DELETE FROM user_desks WHERE tenant_id=1 AND user_id=1",
+            &[],
+        )
+        .await?;
     let undesked = actor(db, &app, "manager@example.test").await?;
     verify(
         "the manager can sign in with no current company",
