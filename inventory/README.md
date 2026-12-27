@@ -135,7 +135,7 @@ registered `PostingAuthority`, which an agent cannot hold. Production context
 keys are not in the schema, and correcting a production transaction is refused
 as `Unregistered posting authority`.
 
-The Inventory pages and AI Connect share the catalog writes for units, material types, materials, conversions and item settings. Find the inputs and record lookups (including `material_type.get` for property definitions and `material.get` for recorded property values) in the registered `factory.inventory.catalog` guide and operation schemas ([`src/catalog_agent.rs`](src/catalog_agent.rs)). The catalog uses the same Inventory view and manage grants as the ledger operations above. Material creation and updates also require the corresponding item grant. Full write results require Inventory view access.
+The Inventory pages and AI Connect share the catalog writes for units, material types, materials and conversions; AI Connect also exposes item settings (managed in System Settings). Find the inputs and record lookups (including `material_type.get` for property definitions and `material.get` for recorded property values) in the registered `factory.inventory.catalog` guide and operation schemas ([`src/catalog_agent.rs`](src/catalog_agent.rs)). The catalog uses the same Inventory view and manage grants as the ledger operations above. Material creation and updates also require the corresponding item grant. Full write results require Inventory view access.
 
 See the [page parity walkthrough](../fixtures/walkthrough/README.md#page-parity) for the shared writes.
 
@@ -545,7 +545,6 @@ Every route under `factory/inventory.pages` requires `factory.inventory.configur
 | `/factory/material-types` | `material_types` | list; New type, Edit, Retire; optional default `Inventory role` and JSON property definitions |
 | `/factory/materials` | `materials` | list with a Company column and filter, search on SKU or name, and pages of 25, 50 or 100 over every match; with no current desk the list is every company the role allows (company 0 is never queried). New material (item, native unit, type, optional `Inventory role` override, lot-tracked toggle, JSON values), Edit, Retire |
 | `/factory/conversions` | `conversions` | materials table with search and pages of 25, 50 or 100 over every match, then the picked material's versions table. The publish modal searches units |
-| `/factory/item-settings` | `item_settings` | the company's own statuses and default currency, beside the effective values |
 | `/factory/valuation` | `valuation` | WACD stock valuation balances (with cut-off date and location breakdown), append-only cost ledger tab, and Settle cost basis modal calling `factory.inventory.cost_basis.record` via `PageContracts` |
 | `/factory/closings` | `closings` | live monthly WACD closing and recalculation preview, Close period / Post recalculation modal calling `factory.inventory.closing.record` via `PageContracts`, and immutable closing-run inspection |
 | `/factory/stock` | `stock` | movement list (`Movements` tab) with search, kind filter and pages of 25, 50 or 100 over every match (the total counts every match), the `Receiving exceptions` tab for Supply Chain purchase receipts, the `Transfer exceptions` tab for Supply Chain warehouse transfer order events, the `Return exceptions` tab for Commerce sales returns (retry, manual resolution, `Sales return location` configuration and dismissal), and the `Landed cost exceptions` tab for Supply Chain landed cost events (retry and dismissal). Each exception tab searches and pages every match, and its resolve and location modals search materials, locations, units and lots. Receive stock, Transfer stock, Issue stock and Record a count call `receipt.record`, `transfer.record`, `consumption.record` and `correction.record`; the material, lot and movement choosers search every record. A new location calls `location.create` (with optional default `cost_center`). Production output and transforms are listed and posted on the shop floor. A receipt sends quantity, location, source reference, an optional lot or unit code and an optional unit cost, and does not send a weigh ticket. A count that leaves the lot or unit blank uses the unidentified quantity at that material and location as the book |
@@ -554,8 +553,8 @@ Every route under `factory/inventory.pages` requires `factory.inventory.configur
 | `/factory/lots/{id}` | `lot` | one identity, its positions, draws and traces; transfer, issue and count use the same contracts as Stock |
 
 Lists are `FlexTable` over built-in `ListColumns` (column settings, drag
-reorder, row height, compact rows). Units, material types and
-item settings have no sort, filter or pager. Conversions search and page the
+reorder, row height, compact rows). Units and material types have no sort,
+filter or pager. Conversions search and page the
 material list. Materials, Stock Movements, the Stock exception tabs,
 `/factory/lots` and `/factory/valuation` support search and pagination.
 [Delivery shortages](#delivery-issues) and `/factory/closings` support pagination.

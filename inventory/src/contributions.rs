@@ -180,8 +180,8 @@ inventory::submit! { Contribution::new(DEFINITIONS, RETURN_LOCATION_KEY, provena
     editor: Some(Editor { group: "Factory", label: "Sales return location", help: "Location code holding Commerce sales returns until inspected, such as RETURNS, or leave empty to hold them as exceptions.", capability: Some(CONFIGURATION_MANAGE), reveal_duration_ms: 5_000 }),
 })) }
 
-// Bilimbi `priv/web_routes.exs`: five pages behind the configuration view
-// capability. Each is checked again on every live event.
+// Inventory pages behind the configuration view capability. Each is checked
+// again on every live event.
 macro_rules! page {
     ($id:literal, $path:literal, $operation:literal) => {
         inventory::submit! { Contribution::new(ROUTES, $id, provenance!(), &Route { company_scope: bilibi_module_registry::contributions::CompanyScope::Company,
@@ -196,11 +196,6 @@ page!(
     "material_types"
 );
 page!("factory/inventory.units", "/factory/units", "units");
-page!(
-    "factory/inventory.item_settings",
-    "/factory/item-settings",
-    "item_settings"
-);
 page!(
     "factory/inventory.conversions",
     "/factory/conversions",
@@ -245,7 +240,6 @@ inventory::submit! { Contribution::new(bilibi_module_registry::contributions::PA
         ("save_material", "factory.inventory.material.update"),
         ("retire_material", "factory.inventory.material.retire"),
         ("save_conversion", "factory.inventory.conversion.define"),
-        ("save_settings", "factory.inventory.item_settings.configure"),
         ("save_cost_basis", crate::agent_valuation::COST_BASIS_CONTRACT),
         ("commit_closing", crate::agent_valuation::CLOSING_RECORD_CONTRACT),
         ("record_receipt", "factory.inventory.receipt.record"),

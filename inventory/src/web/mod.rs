@@ -1,16 +1,15 @@
 //! The Inventory pages (`factory/inventory.pages`), ported from Bilimbi's
-//! `Bilimbi.Factory.Inventory.Web.{Units,MaterialTypes,Materials,Conversions,
-//! ItemSettings}Live`: `/factory/units`, `/factory/material-types`,
-//! `/factory/materials`, `/factory/conversions` and `/factory/item-settings`.
-//! Stock and Lots add `/factory/stock`, `/factory/stock/{id}`, `/factory/lots`
-//! and `/factory/lots/{id}`.
+//! `Bilimbi.Factory.Inventory.Web.{Units,MaterialTypes,Materials,Conversions}Live`:
+//! `/factory/units`, `/factory/material-types`, `/factory/materials` and
+//! `/factory/conversions`. Stock and Lots add `/factory/stock`,
+//! `/factory/stock/{id}`, `/factory/lots` and `/factory/lots/{id}`.
 //!
 //! Every page is a mounted state over the [`Inventory`] facade. The route guard
 //! checks `factory.inventory.configuration.view` on each request and live event;
 //! each write-shaped event checks `…configuration.manage`, then calls the shared
 //! operation. The owner rechecks that capability inside the transaction. Lists
-//! are the shared `FlexTable` over built-in `ListColumns`. Units, material types,
-//! conversions and item settings have no sort. Conversions, Materials, Stock
+//! are the shared `FlexTable` over built-in `ListColumns`. Units, material types
+//! and conversions have no sort. Conversions, Materials, Stock
 //! and Lots search and page over every matching row. A retirement waits for a
 //! `ConfirmDialog`, which replaces `data-confirm`.
 use crate::{
@@ -36,7 +35,6 @@ use std::sync::Arc;
 mod closings;
 mod closings_view;
 mod conversions;
-mod item_settings;
 mod lot;
 mod lot_view;
 mod lots;
@@ -468,7 +466,6 @@ enum Screen {
     MaterialTypes(material_types::MaterialTypes),
     Materials(materials::Materials),
     Conversions(conversions::Conversions),
-    ItemSettings(item_settings::ItemSettings),
     Valuation(Box<valuation::Valuation>),
     Closings(Box<closings::Closings>),
     Stock(Box<stock::Stock>),
@@ -499,9 +496,6 @@ impl Screen {
             "materials" => Self::Materials(materials::Materials::open(db, ctx, query).await?),
             "conversions" => {
                 Self::Conversions(conversions::Conversions::open(db, ctx, query).await?)
-            }
-            "item_settings" => {
-                Self::ItemSettings(item_settings::ItemSettings::open(db, ctx).await?)
             }
             "valuation" => {
                 Self::Valuation(Box::new(valuation::Valuation::open(db, ctx, query).await?))
@@ -540,7 +534,6 @@ impl Screen {
             Self::MaterialTypes(page) => page.load(db, ctx).await,
             Self::Materials(page) => page.load(db, ctx).await,
             Self::Conversions(page) => page.refresh(db, ctx).await,
-            Self::ItemSettings(page) => page.load(db, ctx).await,
             Self::Valuation(page) => page.load(db, ctx).await,
             Self::Closings(page) => page.load(db, ctx).await,
             Self::Stock(page) => page.load(db, ctx).await,
@@ -580,7 +573,6 @@ impl Screen {
             Self::MaterialTypes(page) => page.event(db, ctx, credential, value).await,
             Self::Materials(page) => page.event(db, ctx, credential, value).await,
             Self::Conversions(page) => page.event(db, ctx, credential, value).await,
-            Self::ItemSettings(page) => page.event(db, ctx, credential, value).await,
             Self::Valuation(page) => page.event(db, ctx, credential, value).await,
             Self::Closings(page) => page.event(db, ctx, credential, value).await,
             Self::Stock(page) => page.event(db, ctx, credential, value).await,
@@ -596,7 +588,6 @@ impl Screen {
             Self::MaterialTypes(page) => page.render(db, ctx).await,
             Self::Materials(page) => page.render(db, ctx).await,
             Self::Conversions(page) => page.render(db, ctx).await,
-            Self::ItemSettings(page) => page.render(db, ctx).await,
             Self::Valuation(page) => page.render(db, ctx).await,
             Self::Closings(page) => page.render(db, ctx).await,
             Self::Stock(page) => page.render(db, ctx).await,
@@ -657,7 +648,6 @@ impl Page<Scope, Error> for Pages {
             "material_types" => "Material types",
             "materials" => "Materials",
             "conversions" => "Conversions",
-            "item_settings" => "Material settings",
             "valuation" => "Inventory valuation",
             "closings" => "Period closings",
             "stock" => "Stock",
