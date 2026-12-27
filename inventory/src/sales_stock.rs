@@ -6,6 +6,7 @@ use bilibi_product::Product;
 use tokio_postgres::{GenericClient, Transaction};
 
 pub(crate) struct SalesMaterial {
+    pub(crate) id: i64,
     pub(crate) item_id: i64,
     pub(crate) retired: bool,
 }
@@ -27,7 +28,7 @@ async fn stock_item(
                SELECT item_id FROM factory_inventory_finished_yields
                WHERE tenant_id=$1 AND company_id=$2 AND product_id=$3
              )
-             SELECT m.item_id, m.retired_at IS NOT NULL AS retired,
+             SELECT m.id, m.item_id, m.retired_at IS NOT NULL AS retired,
                     NOT EXISTS (SELECT FROM defined) AS by_sku
              FROM factory_inventory_materials m
              WHERE m.tenant_id=$1 AND m.company_id=$2 AND m.item_id=COALESCE(
@@ -45,6 +46,7 @@ async fn stock_item(
         .map(|row| {
             (
                 SalesMaterial {
+                    id: row.get("id"),
                     item_id: row.get("item_id"),
                     retired: row.get("retired"),
                 },

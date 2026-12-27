@@ -8,13 +8,14 @@ use bilibi_authz::{
 };
 use bilibi_database::Db;
 use bilibi_factory_inventory::{
-    CostBasisRequest, Decimal, Inventory, MaterialTyping, NewItem, NewLocation, NewUnit,
-    Observation, PostingRequest, StockLine,
+    CostBasisRequest, Decimal, IdentityKind, Inventory, MaterialTyping, NewIdentity, NewItem,
+    NewLocation, NewUnit, Observation, PostingRequest, StockLine,
 };
 use bilibi_factory_product_definition::{NewDefinition, ProductDefinition};
 use bilibi_ports::{PortError, Ports};
 use bilibi_tenancy::Scope;
 use serde_json::{json, Value};
+use std::collections::BTreeMap;
 
 #[path = "core_products.rs"]
 mod core_products;
@@ -523,13 +524,196 @@ async fn main() -> Result<(), Error> {
     undo.reason = Some("Received by mistake".into());
     undo.corrects_transaction_id = Some(mistake);
     undo.lines[0].unit_cost = Some(Decimal::ZERO);
-    inventory.record_correction(db, &manager, 1, &undo).await?;
+    let undo_tx = inventory
+        .record_correction(db, &manager, 1, &undo)
+        .await?
+        .id;
     costs!(
         "a receipt taken back in full no longer counts",
         late,
         "ea",
         february,
         known("70", "ea", "2026-01-07")
+    );
+    let mut redo = stock.posting("late-3-redo", "2026-01-08", item, 5);
+    redo.reason = Some("Reversal entered in error".into());
+    redo.corrects_transaction_id = Some(undo_tx);
+    redo.lines[0].unit_cost = Some(Decimal::ZERO);
+    let redo_tx = inventory
+        .record_correction(db, &manager, 1, &redo)
+        .await?
+        .id;
+    costs!(
+        "a later reversal of the reversal does not affect an earlier pricing date",
+        late,
+        "ea",
+        "2026-01-07",
+        known("70", "ea", "2026-01-07")
+    );
+    no_cost!(
+        "reversing the reversal of an unpriced receipt withholds the cost again",
+        late,
+        "ea",
+        february,
+        NO_COST
+    );
+    let mut part1 = stock.posting("late-3-part-1", "2026-01-09", item, -3);
+    part1.reason = Some("Partial take-back".into());
+    part1.corrects_transaction_id = Some(redo_tx);
+    part1.lines[0].unit_cost = Some(Decimal::ZERO);
+    let part1_tx = inventory
+        .record_correction(db, &manager, 1, &part1)
+        .await?
+        .id;
+    no_cost!(
+        "a partial chained reversal still leaves unpriced stock",
+        late,
+        "ea",
+        february,
+        NO_COST
+    );
+    let mut part2 = stock.posting("late-3-part-2", "2026-01-09", item, -2);
+    part2.reason = Some("Final take-back".into());
+    part2.corrects_transaction_id = Some(part1_tx);
+    part2.lines[0].unit_cost = Some(Decimal::ZERO);
+    inventory.record_correction(db, &manager, 1, &part2).await?;
+    costs!(
+        "a two-step chained reversal clears the unpriced receipt",
+        late,
+        "ea",
+        february,
+        known("70", "ea", "2026-01-09")
+    );
+
+    // Entry-scoped netting: a correction matches only its own location and identity.
+    let other_location = inventory
+        .create_location(
+            db,
+            &manager,
+            1,
+            &NewLocation {
+                code: "ALT".into(),
+                name: "Alternate store".into(),
+                cost_center: None,
+            },
+        )
+        .await?
+        .id;
+    let (scoped, scoped_item) = stock.resale(db, "SCOPED-COST").await?;
+    let mut split_receipt = stock.posting("scoped-1", "2026-01-05", scoped_item, 10);
+    split_receipt.lines[0].extended_cost = Some(Decimal::from(800));
+    split_receipt.lines.push(StockLine {
+        item_id: scoped_item,
+        location_id: Some(other_location),
+        quantity: Decimal::from(5),
+        observation: Observation::Declared,
+        ..StockLine::default()
+    });
+    let split_tx = inventory
+        .record_receipt(db, &manager, 1, &split_receipt)
+        .await?
+        .id;
+    no_cost!(
+        "an unpriced line in a multi-line receipt withholds the cost",
+        scoped,
+        "ea",
+        february,
+        NO_COST
+    );
+    let mut wrong_loc = stock.posting("scoped-1-main", "2026-01-06", scoped_item, -5);
+    wrong_loc.reason = Some("Adjust priced location".into());
+    wrong_loc.corrects_transaction_id = Some(split_tx);
+    wrong_loc.lines[0].unit_cost = Some(Decimal::from(80));
+    inventory
+        .record_correction(db, &manager, 1, &wrong_loc)
+        .await?;
+    no_cost!(
+        "correcting a different location does not clear an unpriced line",
+        scoped,
+        "ea",
+        february,
+        NO_COST
+    );
+    let mut reverse_alt = stock.posting("scoped-1-alt", "2026-01-07", scoped_item, -5);
+    reverse_alt.reason = Some("Reverse unpriced line".into());
+    reverse_alt.corrects_transaction_id = Some(split_tx);
+    reverse_alt.lines[0].location_id = Some(other_location);
+    reverse_alt.lines[0].unit_cost = Some(Decimal::ZERO);
+    inventory
+        .record_correction(db, &manager, 1, &reverse_alt)
+        .await?;
+    costs!(
+        "reversing the unpriced line at its own location restores the cost",
+        scoped,
+        "ea",
+        february,
+        known("80", "ea", "2026-01-07")
+    );
+
+    let (lot_scoped, lot_item) = stock.resale(db, "LOT-SCOPED").await?;
+    let mut lot_receipt = stock.posting("lot-scoped-1", "2026-01-05", lot_item, 10);
+    lot_receipt.lines[0].extended_cost = Some(Decimal::from(800));
+    lot_receipt.lines[0].identity = Some(NewIdentity {
+        kind: IdentityKind::Lot,
+        code: "LOT-PRICED".into(),
+        dimensions: BTreeMap::new(),
+    });
+    lot_receipt.lines.push(StockLine {
+        item_id: lot_item,
+        location_id: Some(location),
+        quantity: Decimal::from(5),
+        observation: Observation::Declared,
+        identity: Some(NewIdentity {
+            kind: IdentityKind::Lot,
+            code: "LOT-UNPRICED".into(),
+            dimensions: BTreeMap::new(),
+        }),
+        ..StockLine::default()
+    });
+    let lot_posted = inventory
+        .record_receipt(db, &manager, 1, &lot_receipt)
+        .await?;
+    let priced_lot = lot_posted
+        .entries
+        .iter()
+        .find(|entry| entry.role == "stock" && entry.recorded_quantity == Some(Decimal::from(10)))
+        .and_then(|entry| entry.identity_id)
+        .ok_or("no priced lot")?;
+    let unpriced_lot = lot_posted
+        .entries
+        .iter()
+        .find(|entry| entry.role == "stock" && entry.recorded_quantity == Some(Decimal::from(5)))
+        .and_then(|entry| entry.identity_id)
+        .ok_or("no unpriced lot")?;
+    let mut wrong_lot = stock.posting("lot-scoped-wrong", "2026-01-06", lot_item, -5);
+    wrong_lot.reason = Some("Adjust priced lot".into());
+    wrong_lot.corrects_transaction_id = Some(lot_posted.id);
+    wrong_lot.lines[0].identity_id = Some(priced_lot);
+    wrong_lot.lines[0].unit_cost = Some(Decimal::from(80));
+    inventory
+        .record_correction(db, &manager, 1, &wrong_lot)
+        .await?;
+    no_cost!(
+        "correcting a different lot does not clear an unpriced lot",
+        lot_scoped,
+        "ea",
+        february,
+        NO_COST
+    );
+    let mut reverse_lot = stock.posting("lot-scoped-undo", "2026-01-07", lot_item, -5);
+    reverse_lot.reason = Some("Reverse unpriced lot".into());
+    reverse_lot.corrects_transaction_id = Some(lot_posted.id);
+    reverse_lot.lines[0].identity_id = Some(unpriced_lot);
+    reverse_lot.lines[0].unit_cost = Some(Decimal::ZERO);
+    inventory
+        .record_correction(db, &manager, 1, &reverse_lot)
+        .await?;
+    costs!(
+        "reversing the unpriced lot restores the cost",
+        lot_scoped,
+        "ea",
+        february,
+        known("80", "ea", "2026-01-07")
     );
 
     // Sold out: the last cost stands, and an old unpriced receipt is gone.

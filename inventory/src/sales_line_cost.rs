@@ -4,7 +4,7 @@
 //!
 //! The caller needs only the selling module's margin right in the company. A cost that cannot be established is answered as `missing` with a
 //! reason, never as zero: a price set against a cost of zero sells at a loss.
-use crate::{agent_operations, delivery::posted_unit, materials, settings, Error, Inventory};
+use crate::{agent_operations, delivery::posted_unit, settings, Error, Inventory};
 use bilibi_company::authorize_work_target;
 use bilibi_database::Error as DatabaseError;
 use bilibi_module_registry::{Contribution, Provenance};
@@ -80,9 +80,9 @@ const fn missing(reason: &'static str) -> LineCost {
 /// understate the cost. Only the kinds `record_cost_basis` can settle count,
 /// so there is always a way to clear it, and one taken back in full does not.
 const COST: &str = "
-WITH moved AS MATERIALIZED (
-  SELECT e.id, e.transaction_id, e.native_quantity, t.kind, t.corrects_transaction_id,
-         (t.effective_at AT TIME ZONE $5)::date AS day
+WITH RECURSIVE moved AS MATERIALIZED (
+  SELECT e.id, e.transaction_id, e.location_id, e.identity_id, e.native_quantity,
+         t.kind, (t.effective_at AT TIME ZONE $5)::date AS day
   FROM factory_inventory_transaction_entries e
   JOIN factory_inventory_transactions t ON t.company_id=e.company_id AND t.id=e.transaction_id
   WHERE e.tenant_id=$1 AND e.company_id=$2 AND e.material_id=$3 AND e.role='stock'
@@ -110,17 +110,42 @@ WITH moved AS MATERIALIZED (
 ), rates AS (
   SELECT DISTINCT ON (transaction_entry_id) transaction_entry_id, unit_cost
   FROM costs WHERE is_rate ORDER BY transaction_entry_id, id DESC
+), unpriced_inflows AS MATERIALIZED (
+  SELECT m.transaction_id, m.location_id, m.identity_id,
+         sum(m.native_quantity) AS native_quantity
+  FROM moved m
+  CROSS JOIN pool
+  LEFT JOIN rates r ON r.transaction_entry_id=m.id
+  WHERE m.kind IN ('receipt','output','transform') AND m.native_quantity > 0
+    AND (pool.emptied_on IS NULL OR m.day > pool.emptied_on)
+    AND COALESCE(r.unit_cost, 0) = 0
+  GROUP BY m.transaction_id, m.location_id, m.identity_id
+), corrections(root_id, id) AS (
+  SELECT u.transaction_id, t.id
+  FROM (SELECT DISTINCT transaction_id FROM unpriced_inflows) u
+  JOIN factory_inventory_transactions t
+    ON t.tenant_id=$1 AND t.company_id=$2 AND t.kind='correction'
+   AND t.corrects_transaction_id=u.transaction_id
+   AND (t.effective_at AT TIME ZONE $5)::date <= $4::text::date
+  UNION
+  SELECT c.root_id, t.id
+  FROM corrections c
+  JOIN factory_inventory_transactions t
+    ON t.tenant_id=$1 AND t.company_id=$2 AND t.kind='correction'
+   AND t.corrects_transaction_id=c.id
+   AND (t.effective_at AT TIME ZONE $5)::date <= $4::text::date
 ), priced AS (
   SELECT effective_on,
          round(CASE WHEN qty > 0 THEN value * factor / qty ELSE last_rate * factor END, 12) AS unit_cost,
          EXISTS (
-           SELECT FROM moved m LEFT JOIN rates r ON r.transaction_entry_id=m.id
-           WHERE m.kind IN ('receipt','output','transform') AND m.native_quantity > 0
-             AND (pool.emptied_on IS NULL OR m.day > pool.emptied_on)
-             AND COALESCE(r.unit_cost, 0) = 0
-             AND (SELECT sum(x.native_quantity) FROM moved x
-                  WHERE (x.transaction_id=m.transaction_id AND x.native_quantity > 0)
-                     OR x.corrects_transaction_id=m.transaction_id) > 0
+           SELECT FROM unpriced_inflows u
+           WHERE u.native_quantity + COALESCE((
+             SELECT sum(x.native_quantity)
+             FROM moved x
+             JOIN corrections c ON c.root_id=u.transaction_id AND c.id=x.transaction_id
+             WHERE x.location_id=u.location_id
+               AND x.identity_id IS NOT DISTINCT FROM u.identity_id
+           ), 0) > 0
          ) AS unpriced
   FROM pool
 )
@@ -148,9 +173,7 @@ impl Inventory {
         if material.retired {
             return Ok(missing("The stock item for this product is retired."));
         }
-        let (material_id, _) =
-            materials::fetch(client, scope, company, material.item_id, "").await?;
-        let unit = match posted_unit(client, tenant, company, material_id, line.unit.trim()).await {
+        let unit = match posted_unit(client, tenant, company, material.id, line.unit.trim()).await {
             Ok(unit) => unit,
             Err(Error::Invalid(_)) => {
                 return Ok(missing("Factory has no conversion for this unit."));
@@ -164,7 +187,7 @@ impl Inventory {
                 &[
                     &tenant,
                     &company,
-                    &material_id,
+                    &material.id,
                     &line.price_on,
                     &timezone,
                     &unit,
