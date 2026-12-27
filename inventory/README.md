@@ -279,6 +279,37 @@ The `factory-inventory` principal has `products.view` to verify SKU matches and 
 
 The `delivery-issues` walkthrough covers bought-in lots, duplicate deliveries, service codes and mismatched products. The `sales-returns` walkthrough follows a bought-in item from receipt through delivery and return.
 
+## Sales line cost port
+
+`factory/inventory.sales_line_cost` answers what one unit of a sales line costs, so a selling module can show margin while someone quotes. It is a read port (`apps/base/ports/README.md`): one line per call, on the caller's client and scope, with no stock or cost writes. Inventory names no selling module's crate.
+
+The caller needs `commerce.sales.margin.view` for the company, checked with Core Company's `authorize_work_target`: the tenant must operate the company, and a desk there is neither needed nor enough. The selling module declares that right and decides who holds it. No Inventory or product right is needed, and Inventory's own rights do not replace it. A caller without the right is refused; a malformed request is `Invalid`.
+
+```json
+{"company_id":1,"product_id":42,"unit":"ea","quantity":"2","price_on":"2026-12-28","currency_code":"USD"}
+```
+
+`product_id` is the Core product, `unit` the line's unit code, `quantity` a positive decimal string in that unit, `price_on` the pricing date and `currency_code` the document currency. Quantity and document currency are validated but do not change the answer: the caller multiplies and converts.
+
+```json
+{"unit_cost":"80","currency_code":"MYR","unit":"ea","effective_on":"2026-12-28","basis":"Inventory weighted average"}
+```
+
+- `unit_cost` is per one of the requested unit, in the material's currency, positive, with up to 12 decimals and no rounding to money. A converted unit is worked out from the stock value, not from the rounded native rate.
+- `effective_on` is the date of the last cost entry on or before `price_on`, in the valuation timezone.
+- The product finds its stock item as a delivery does (see "Delivery issues"), and the unit must be one a delivery could post: the native unit or an active unit with a conversion, by exact code.
+- The cost is the company-wide weighted average as of `price_on`. A sold-out material keeps its last booked rate, as on the Valuation page.
+
+A cost that cannot be established is never zero:
+
+```json
+{"missing":"Some stock of this product has no cost yet."}
+```
+
+The reasons are: no stock item for the product, a retired stock item, no conversion for the unit, no valuation on the pricing date, and unpriced stock. Stock is unpriced while any receipt or output since the company last ran out is still booked at no cost, even when other stock has one, because its zero would pull the average down and understate the cost. Settling it with `record_cost_basis`, or taking the posting back in full, clears it. The ledger does not tell free goods from goods whose cost is still to come, so free goods withhold the cost too. Counted corrections at zero cost do not.
+
+The `sales-line-cost` walkthrough covers each of these.
+
 ## Sales returns
 
 Commerce records `commerce/sales.return_received` (versions 1 and 2) when a sales return is marked received, one event per line. Inventory subscribes as `factory/inventory.sales_returns` and enqueues `factory/inventory/sales-return` as the `factory-inventory` principal. It does not depend on Commerce crates or read Commerce tables, and consumes each event idempotently by `event_key` and `(company_id, return_id, line_number)`.

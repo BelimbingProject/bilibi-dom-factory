@@ -63,6 +63,7 @@ mod posting_cost;
 mod property;
 mod receiving;
 mod revaluation;
+mod sales_line_cost;
 mod sales_return;
 mod sales_stock;
 mod settings;

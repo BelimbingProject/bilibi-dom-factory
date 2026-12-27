@@ -106,6 +106,11 @@ and the Stock landed cost exceptions tab. It exits nonzero when a check fails.
 every stock movement is booked in its currency's units (MYR, JPY and KWD), so
 stock value and the amounts sent to the ledger agree, and that a closing adds no
 rounding adjustment. It exits nonzero when a figure differs.
+`BILIBI_FACTORY_FIXTURE=disposable cargo run --bin sales-line-cost` asks the
+[sales line cost port](inventory/README.md#sales-line-cost-port) as a salesperson
+with only the margin right: as-of valuations, unit conversions, unmapped
+products, unpriced stock, a company the caller has no desk at, and callers
+without the right. It exits nonzero when an answer differs.
 
 For XI3, use a separate freshly migrated disposable database and run
 `BILIBI_FACTORY_FIXTURE=disposable cargo run --bin genealogy`. It registers a

@@ -145,3 +145,8 @@ path = "src/job_shop_orders.rs"
 
 [dependencies.bilibi-locale]
 path = "../../../../base/locale"
+
+# Sales line cost port: valuation, conversion, missing costs and access, as the selling module asks.
+[[bin]]
+name = "sales-line-cost"
+path = "src/sales_line_cost.rs"
