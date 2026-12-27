@@ -62,6 +62,7 @@ fn sales_return_json(row: &SalesReturn, review: bool) -> Value {
         "exception_code": row.exception_code,
         "exception_message": row.exception_message,
         "transaction_id": row.transaction_id,
+        "transaction_ids": row.transaction_ids,
         "identity_id": row.identity_id,
         "delivery_transaction_id": row.delivery_transaction_id,
     });
@@ -72,6 +73,7 @@ fn sales_return_json(row: &SalesReturn, review: bool) -> Value {
     }
     if review {
         map.remove("transaction_id");
+        map.remove("transaction_ids");
         map.remove("identity_id");
         map.remove("delivery_transaction_id");
     }

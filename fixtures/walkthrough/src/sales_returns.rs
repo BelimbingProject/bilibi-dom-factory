@@ -1311,92 +1311,320 @@ async fn main() -> Result<(), Error> {
     )
     .await?;
 
-    // A full undo can restore every issued lot without asking which came back.
-    inventory
-        .record_receipt(
+    let pack = inventory
+        .create_unit(
             db,
             &manager,
             1,
-            &PostingRequest {
-                request_id: "seed-two-lots".into(),
-                evidence: "Seed two lots".into(),
-                lines: [("LOT-B", 1), ("LOT-C", 3)]
-                    .into_iter()
-                    .map(|(code, qty)| StockLine {
-                        item_id: lot_item,
-                        location_id: Some(main_loc),
-                        quantity: Decimal::from(qty),
-                        observation: bilibi_factory_inventory::Observation::Declared,
-                        unit_cost: Some(Decimal::from(25)),
-                        identity: Some(NewIdentity {
-                            kind: IdentityKind::Lot,
-                            code: code.into(),
-                            dimensions: Default::default(),
-                        }),
-                        ..StockLine::default()
-                    })
-                    .collect(),
-                ..PostingRequest::default()
+            &NewUnit {
+                code: "pack".into(),
+                name: "Pack".into(),
             },
         )
-        .await?;
-    let key = "delivery:550:revision:1:delivered:line:1";
-    let mut delivery = delivery_payload(550, 550, prod_lot, "4");
-    delivery["lines"][0]["product_code"] = json!("FG-LOT");
-    delivery["lines"][0]["lots"] = json!([
-        {"lot_code":"LOT-B","quantity":"1"},
-        {"lot_code":"LOT-C","quantity":"3"}
-    ]);
-    publish(
-        &boundary,
-        db,
-        &events,
-        &admin,
-        "commerce/sales.delivery_delivered",
-        "delivery:550",
-        key,
-        &delivery,
-    )
-    .await?;
-    let issue = wait_delivery_posted(db, key).await?;
-    let key = "return:650:revision:1:received:line:1";
-    publish(
-        &boundary,
-        db,
-        &events,
-        &admin,
-        "commerce/sales.return_received",
-        "return:650",
-        key,
-        &return_payload(
-            650,
-            "RET-650",
-            550,
-            "SO-550",
-            Some(prod_lot),
-            "4",
-            json!({}),
-        ),
-    )
-    .await?;
-    let (_, status, undo) = wait_return_settled(db, key).await?;
-    let restored: bool = db.get().await?.query_one(
-        "SELECT count(*) = 2 AND bool_and(r.location_id = $3 AND r.native_quantity = -i.native_quantity
-                                         AND rc.extended_cost = -ic.extended_cost)
-         FROM factory_inventory_transaction_entries i
-         JOIN factory_inventory_transaction_entries r ON r.identity_id = i.identity_id
-         JOIN factory_inventory_cost_entries ic ON ic.transaction_entry_id = i.id AND ic.entry_kind = 'posting'
-         JOIN factory_inventory_cost_entries rc ON rc.transaction_entry_id = r.id AND rc.entry_kind = 'posting'
-         JOIN factory_inventory_sales_returns sr ON sr.transaction_id = r.transaction_id
-         WHERE i.transaction_id = $1 AND r.transaction_id = $2 AND sr.delivery_transaction_id = $1
-           AND sr.identity_id IS NULL AND sr.resolved_lot_code IS NULL",
-        &[&issue, &undo, &return_loc],
-    ).await?.get(0);
-    db.release();
-    check(
-        "full undo restores both lots and their costs at RETURNS",
-        status == "posted" && restored,
-    )?;
+        .await?
+        .id;
+    let case_unit = inventory
+        .create_unit(
+            db,
+            &manager,
+            1,
+            &NewUnit {
+                code: "undo-case".into(),
+                name: "Case".into(),
+            },
+        )
+        .await?
+        .id;
+    for (split, order_id, return_id, sku) in [
+        (true, 550, 650, "FG-SPLIT-PACK"),
+        (false, 552, 652, "FG-SINGLE"),
+    ] {
+        let (factor, lot_quantity, seed_rate) = if split {
+            (
+                Decimal::new(333_333_333_333, 12),
+                Decimal::new(166_666_666_667, 12),
+                Decimal::ZERO,
+            )
+        } else {
+            (Decimal::from(2), Decimal::ONE, Decimal::from(2))
+        };
+        let (return_unit, returned_quantity, expected_native, first_cost, last_cost, average_cost) =
+            if split {
+                ("pack", "1", "0.166666666667", "0.01", "0.00", "0.03")
+            } else {
+                ("undo-case", "0.5", "1", "2", "2", "2")
+            };
+        let item = inventory
+            .create_material(
+                db,
+                &manager,
+                1,
+                &NewItem {
+                    sku: sku.into(),
+                    title: "Lot-tracked return fixture".into(),
+                    status: Some("active".into()),
+                    currency_code: Some("MYR".into()),
+                    ..NewItem::default()
+                },
+                unit_id,
+                &MaterialTyping {
+                    lot_tracked: true,
+                    ..MaterialTyping::default()
+                },
+            )
+            .await?
+            .item_id;
+        let product = {
+            let client = db.get().await?;
+            core_products::goods(
+                &**client,
+                manager.tenant(),
+                sku,
+                "Lot-tracked return fixture",
+            )
+            .await?
+        };
+        db.release();
+        definitions
+            .create_definition(
+                db,
+                &manager,
+                1,
+                &NewDefinition {
+                    product_id: product,
+                    item_id: item,
+                },
+            )
+            .await?;
+        inventory
+            .define_conversion(db, &manager, 1, item, pack, factor)
+            .await?;
+        if !split {
+            inventory
+                .define_conversion(db, &manager, 1, item, case_unit, Decimal::from(4))
+                .await?;
+        }
+        inventory
+            .record_receipt(
+                db,
+                &manager,
+                1,
+                &PostingRequest {
+                    request_id: format!("seed-two-lots-{order_id}"),
+                    evidence: "Seed two lots".into(),
+                    lines: ["LOT-B", "LOT-C"]
+                        .into_iter()
+                        .map(|code| StockLine {
+                            item_id: item,
+                            location_id: Some(main_loc),
+                            quantity: lot_quantity,
+                            observation: bilibi_factory_inventory::Observation::Declared,
+                            unit_cost: Some(seed_rate),
+                            identity: Some(NewIdentity {
+                                kind: IdentityKind::Lot,
+                                code: code.into(),
+                                dimensions: Default::default(),
+                            }),
+                            ..StockLine::default()
+                        })
+                        .collect(),
+                    ..PostingRequest::default()
+                },
+            )
+            .await?;
+
+        let delayed_return_id = if split {
+            None
+        } else {
+            let key = format!("return:{return_id}:revision:1:received:line:1");
+            publish(
+                &boundary,
+                db,
+                &events,
+                &admin,
+                "commerce/sales.return_received",
+                &format!("return:{return_id}"),
+                &key,
+                &return_payload(
+                    return_id,
+                    &format!("RET-{return_id}"),
+                    order_id,
+                    &format!("SO-{order_id}"),
+                    Some(product),
+                    returned_quantity,
+                    json!({"unit": return_unit, "product_code": sku}),
+                ),
+            )
+            .await?;
+            let (id, status, movement) = wait_return_settled(db, &key).await?;
+            check(
+                "return waits for its delivery deduction",
+                status == "exception" && movement.is_none(),
+            )?;
+            Some(id)
+        };
+        let allocations = if split {
+            vec![
+                (
+                    order_id,
+                    "0.5",
+                    json!([{"lot_code":"LOT-B","quantity":"0.5"}]),
+                ),
+                (
+                    order_id + 1,
+                    "0.5",
+                    json!([{"lot_code":"LOT-C","quantity":"0.5"}]),
+                ),
+            ]
+        } else {
+            vec![(
+                order_id,
+                "1",
+                json!([
+                    {"lot_code":"LOT-B","quantity":"0.5"},
+                    {"lot_code":"LOT-C","quantity":"0.5"}
+                ]),
+            )]
+        };
+        let mut issues = Vec::new();
+        let part_count = allocations.len();
+        for (part, (delivery_id, quantity, lots)) in allocations.into_iter().enumerate() {
+            let key = format!("delivery:{delivery_id}:revision:1:delivered:line:1");
+            let mut delivery = delivery_payload(delivery_id, order_id, product, quantity);
+            delivery["part_index"] = json!(part + 1);
+            delivery["part_count"] = json!(part_count);
+            delivery["lines"][0]["unit"] = json!("pack");
+            delivery["lines"][0]["product_code"] = json!(sku);
+            delivery["lines"][0]["lots"] = lots;
+            publish(
+                &boundary,
+                db,
+                &events,
+                &admin,
+                "commerce/sales.delivery_delivered",
+                &format!("delivery:{delivery_id}"),
+                &key,
+                &delivery,
+            )
+            .await?;
+            issues.push(wait_delivery_posted(db, &key).await?);
+        }
+        if split {
+            inventory
+                .record_receipt(
+                    db,
+                    &manager,
+                    1,
+                    &PostingRequest {
+                        request_id: "revalue-two-lots".into(),
+                        evidence: "Same-day receipt revalues earlier issues".into(),
+                        lines: vec![StockLine {
+                            item_id: item,
+                            location_id: Some(main_loc),
+                            quantity: Decimal::new(1, 12),
+                            extended_cost: Some(Decimal::new(1, 2)),
+                            identity: Some(NewIdentity {
+                                kind: IdentityKind::Lot,
+                                code: "LOT-D".into(),
+                                dimensions: Default::default(),
+                            }),
+                            ..StockLine::default()
+                        }],
+                        ..PostingRequest::default()
+                    },
+                )
+                .await?;
+            inventory
+                .define_conversion(db, &manager, 1, item, pack, Decimal::ONE)
+                .await?;
+        }
+
+        for (return_id, quantity, expected_status) in [
+            (return_id, returned_quantity, "posted"),
+            (return_id + 1, "0.0001", "exception"),
+        ] {
+            let id = if let Some(id) = delayed_return_id.filter(|_| expected_status == "posted") {
+                inventory
+                    .retry_sales_return(db, &manager, 1, id, &ResolveSalesReturn::default())
+                    .await?;
+                id
+            } else {
+                let key = format!("return:{return_id}:revision:1:received:line:1");
+                publish(
+                    &boundary,
+                    db,
+                    &events,
+                    &admin,
+                    "commerce/sales.return_received",
+                    &format!("return:{return_id}"),
+                    &key,
+                    &return_payload(
+                        return_id,
+                        &format!("RET-{return_id}"),
+                        order_id,
+                        &format!("SO-{order_id}"),
+                        Some(product),
+                        quantity,
+                        json!({"unit": return_unit, "product_code": sku}),
+                    ),
+                )
+                .await?;
+                let (id, status, _) = wait_return_settled(db, &key).await?;
+                check(
+                    "return respects the original deduction cap",
+                    status == expected_status,
+                )?;
+                id
+            };
+            if expected_status != "posted" {
+                continue;
+            }
+
+            // The same-day receipt adds one cent to the pool. Replay charges it
+            // to the first half-pack. At the common rate each half-pack rounds to a cent.
+            let restored: bool = db.get().await?.query_one(
+                "WITH actual AS (
+                     SELECT i.code, t.corrects_transaction_id AS parent, e.location_id,
+                            e.recorded_quantity, e.native_quantity, e.recorded_unit_id,
+                            v.version, c.extended_cost
+                     FROM factory_inventory_transactions t
+                     JOIN factory_inventory_transaction_entries e ON e.transaction_id=t.id AND e.role='stock'
+                     LEFT JOIN factory_inventory_identities i ON i.id=e.identity_id
+                     LEFT JOIN factory_inventory_unit_conversions v ON v.id=e.conversion_id
+                     LEFT JOIN factory_inventory_cost_entries c
+                       ON c.transaction_entry_id=e.id AND c.entry_kind='posting'
+                     WHERE t.sales_return_id=$1
+                 ), expected AS (
+                     SELECT 'LOT-B' AS code, $2::bigint AS parent, $4::bigint AS location_id,
+                            0.5 AS recorded_quantity, $6::text::numeric AS native_quantity,
+                            $5::bigint AS recorded_unit_id, 1 AS version, $7::text::numeric AS extended_cost
+                     UNION ALL SELECT 'LOT-C', $3, $4, 0.5, $6::text::numeric, $5, 1, $8::text::numeric
+                 )
+                 SELECT NOT EXISTS (TABLE actual EXCEPT ALL TABLE expected)
+                    AND NOT EXISTS (TABLE expected EXCEPT ALL TABLE actual)
+                    AND (SELECT count(*)=$9 AND bool_and(t.kind='correction' AND t.effective_at=GREATEST(
+                             sr.occurred_at, (SELECT max(src.effective_at)
+                             FROM factory_inventory_transactions src WHERE src.id IN ($2,$3))))
+                         FROM factory_inventory_transactions t
+                         JOIN factory_inventory_sales_returns sr ON sr.id=t.sales_return_id
+                         WHERE sr.id=$1)
+                    AND (SELECT identity_id IS NULL AND resolved_lot_code IS NULL
+                                AND delivery_transaction_id IS NOT DISTINCT FROM
+                                    CASE WHEN $2=$3 THEN $2 ELSE NULL END
+                                AND resolved_unit_cost=$10::text::numeric
+                         FROM factory_inventory_sales_returns WHERE id=$1)",
+                &[
+                    &id, &issues[0], &issues[issues.len() - 1], &return_loc, &pack,
+                    &expected_native, &first_cost, &last_cost, &(part_count as i64), &average_cost,
+                ],
+            ).await?.get(0);
+            db.release();
+            check(
+                "full undo restores exactly both lots with their booked costs and source deliveries",
+                restored,
+            )?;
+        }
+    }
 
     let _ = shutdown.send(true);
     let _ = worker.await;

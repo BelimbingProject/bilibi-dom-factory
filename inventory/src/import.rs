@@ -206,7 +206,7 @@ impl Inventory {
             kind,
             &request,
             Some(import.authority),
-            Some(import),
+            Some(ledger::PostingOrigin::Import(import)),
         )
         .await
     }

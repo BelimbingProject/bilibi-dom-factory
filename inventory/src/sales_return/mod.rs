@@ -105,6 +105,7 @@ pub struct SalesReturn {
     pub exception_code: Option<String>,
     pub exception_message: Option<String>,
     pub transaction_id: Option<i64>,
+    pub transaction_ids: Vec<i64>,
     pub identity_id: Option<i64>,
     pub delivery_transaction_id: Option<i64>,
     pub created_at: SystemTime,
@@ -183,7 +184,11 @@ pub(crate) const COLUMNS: &str = "id,company_id,event_key,occurred_at,\
     resolved_item_id,resolved_location_id,resolved_unit_id,resolved_lot_code,\
     resolved_unit_cost::text AS resolved_unit_cost,\
     status,exception_code,exception_message,transaction_id,identity_id,delivery_transaction_id,\
-    created_at,updated_at";
+    created_at,updated_at, ARRAY(SELECT t.id FROM factory_inventory_transactions t \
+        WHERE t.tenant_id=factory_inventory_sales_returns.tenant_id \
+          AND t.company_id=factory_inventory_sales_returns.company_id \
+          AND (t.sales_return_id=factory_inventory_sales_returns.id \
+               OR t.id=factory_inventory_sales_returns.transaction_id) ORDER BY t.id) AS transaction_ids";
 
 pub(crate) fn read_row(row: &Row) -> Result<SalesReturn, Error> {
     let status_str: &str = row.get("status");
@@ -217,6 +222,7 @@ pub(crate) fn read_row(row: &Row) -> Result<SalesReturn, Error> {
         exception_code: row.get("exception_code"),
         exception_message: row.get("exception_message"),
         transaction_id: row.get("transaction_id"),
+        transaction_ids: row.get("transaction_ids"),
         identity_id: row.get("identity_id"),
         delivery_transaction_id: row.get("delivery_transaction_id"),
         created_at: row.get("created_at"),

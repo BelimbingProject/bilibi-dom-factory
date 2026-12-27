@@ -36,6 +36,7 @@ pub(crate) struct StockEntryPlan<'a> {
     pub native_quantity: &'a str,
     pub unit_cost: Option<Decimal>,
     pub extended_cost: Option<Decimal>,
+    pub booked_cost: Option<&'a str>,
 }
 
 pub(crate) struct PostingCostInput<'a> {
@@ -216,14 +217,14 @@ async fn explicit_inflow_cost(
     client: &(impl GenericClient + Sync),
     native_quantity: &str,
     unit_cost: Option<Decimal>,
-    extended_cost: Option<Decimal>,
+    extended_cost: Option<&str>,
     scale: i32,
 ) -> Result<(String, String), Error> {
     let row = client
         .query_one(
             "WITH calc AS (
                SELECT CASE
-                 WHEN $3::numeric IS NOT NULL THEN round($3::numeric, 12)
+                 WHEN $3::text::numeric IS NOT NULL THEN $3::text::numeric
                  WHEN $2::numeric IS NOT NULL THEN round(abs($1::text::numeric) * $2::numeric, $4::int)
                  ELSE 0::numeric
                END AS ext
@@ -337,7 +338,10 @@ pub(crate) async fn plan_posting_costs(
                     tx.sql(),
                     entry.native_quantity,
                     entry.unit_cost,
-                    entry.extended_cost,
+                    entry
+                        .extended_cost
+                        .map(|total| total.to_string())
+                        .as_deref(),
                     input.money.scale(&currencies[&entry.material_id]),
                 )
                 .await?;
@@ -505,7 +509,10 @@ async fn plan_transform_costs(
                 tx.sql(),
                 entry.native_quantity,
                 entry.unit_cost,
-                entry.extended_cost,
+                entry
+                    .extended_cost
+                    .map(|total| total.to_string())
+                    .as_deref(),
                 money.scale(cur),
             )
             .await?;

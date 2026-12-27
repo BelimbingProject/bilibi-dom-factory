@@ -1,8 +1,8 @@
 //! Material, location, unit, delivery-cost, and lot resolution for Commerce sales returns.
-use super::{resolve::Blocker, ResolveSalesReturn, SalesReturn, LATER_CORRECTION};
+use super::{resolve::Blocker, ResolveSalesReturn, SalesReturn};
 use crate::{
     contributions, items,
-    ledger_request::{IdentityKind, NewIdentity},
+    ledger_request::{IdentityKind, NewIdentity, StockLine},
     materials, posting_cost, settings, Decimal, Error, Inventory, Material,
 };
 use bilibi_database::MutationTransaction;
@@ -13,16 +13,37 @@ use tokio_postgres::Transaction;
 
 pub(super) struct DeliveryFact {
     pub(super) transaction_id: i64,
-    pub(super) identity_id: Option<i64>,
-    pub(super) lot_code: Option<String>,
-    pub(super) unit_cost: Option<Decimal>,
-    pub(super) extended_cost: Option<String>,
+    pub(super) entry_id: i64,
+    identity_id: Option<i64>,
+    lot_code: Option<String>,
+    unit_cost: Option<Decimal>,
+    extended_cost: Option<String>,
     pub(super) native_quantity: String,
+    delivery_quantity: String,
+    delivery_unit_id: Option<i64>,
+    recorded_quantity: Decimal,
+    recorded_unit_id: i64,
+    conversion_version: Option<i32>,
+}
+
+impl DeliveryFact {
+    pub(super) fn restore(&self, line: &StockLine) -> StockLine {
+        StockLine {
+            identity_id: self.identity_id,
+            quantity: self.recorded_quantity,
+            unit_id: Some(self.recorded_unit_id),
+            conversion_version: self.conversion_version,
+            ..line.clone()
+        }
+    }
 }
 
 pub(super) enum PostingPlan {
     Receipt {
         new_identity: Option<NewIdentity>,
+        resolved_lot_code: Option<String>,
+    },
+    Restore {
         resolved_lot_code: Option<String>,
     },
     Correction {
@@ -315,13 +336,16 @@ pub(super) async fn lookup_delivery_facts(
     let rows = tx
         .sql()
         .query(
-            "SELECT dd.transaction_id, te.identity_id, iden.code AS lot_code, \
+            "SELECT dd.transaction_id, te.id AS entry_id, te.identity_id, iden.code AS lot_code, \
+                    dd.quantity::text AS delivery_quantity, dd.unit_id AS delivery_unit_id, \
                     ce.unit_cost::text AS unit_cost, ce.extended_cost::text AS extended_cost, \
-                    te.native_quantity::text AS native_quantity \
+                    te.recorded_quantity, te.recorded_unit_id, cv.version, te.native_quantity::text AS native_quantity \
              FROM factory_inventory_delivery_deductions dd \
              JOIN factory_inventory_transaction_entries te \
                ON te.tenant_id = dd.tenant_id AND te.company_id = dd.company_id \
-              AND te.transaction_id = dd.transaction_id AND te.role = 'stock' \
+              AND te.transaction_id = dd.transaction_id AND te.role = 'stock' AND te.native_quantity < 0 \
+             LEFT JOIN factory_inventory_unit_conversions cv \
+               ON cv.tenant_id = te.tenant_id AND cv.company_id = te.company_id AND cv.id = te.conversion_id \
              LEFT JOIN factory_inventory_cost_entries ce \
                ON ce.tenant_id = dd.tenant_id AND ce.company_id = dd.company_id \
               AND ce.transaction_entry_id = te.id AND ce.entry_kind = 'posting' \
@@ -344,11 +368,17 @@ pub(super) async fn lookup_delivery_facts(
                 .map(|d| d.normalize());
             DeliveryFact {
                 transaction_id: r.get("transaction_id"),
+                entry_id: r.get("entry_id"),
+                delivery_quantity: r.get("delivery_quantity"),
+                delivery_unit_id: r.get("delivery_unit_id"),
                 identity_id: r.get("identity_id"),
                 lot_code: r.get("lot_code"),
                 unit_cost,
                 extended_cost: r.get("extended_cost"),
                 native_quantity: r.get("native_quantity"),
+                recorded_quantity: r.get("recorded_quantity"),
+                recorded_unit_id: r.get("recorded_unit_id"),
+                conversion_version: r.get("version"),
             }
         })
         .collect())
@@ -433,18 +463,53 @@ pub(super) async fn resolve_cost(
     .map_err(Blocker::from)
 }
 
-/// The lot the reviewer or the event names, if any.
 pub(super) fn requested_lot_code<'a>(
     row: &'a SalesReturn,
     resolution: &'a ResolveSalesReturn,
 ) -> Option<&'a str> {
-    [
-        &resolution.lot_code,
-        &row.resolved_lot_code,
-        &row.event_lot_code,
-    ]
-    .into_iter()
-    .find_map(|code| code.as_deref().map(str::trim).filter(|v| !v.is_empty()))
+    resolution
+        .lot_code
+        .as_deref()
+        .map(str::trim)
+        .filter(|v| !v.is_empty())
+        .or_else(|| {
+            row.resolved_lot_code
+                .as_deref()
+                .map(str::trim)
+                .filter(|v| !v.is_empty())
+        })
+        .or_else(|| {
+            row.event_lot_code
+                .as_deref()
+                .map(str::trim)
+                .filter(|v| !v.is_empty())
+        })
+}
+
+pub(super) fn original_lot_restoration(
+    material: &Material,
+    row: &SalesReturn,
+    resolution: &ResolveSalesReturn,
+    facts: &[DeliveryFact],
+    full_undo: bool,
+) -> Option<PostingPlan> {
+    if !full_undo || !material.lot_tracked || requested_lot_code(row, resolution).is_some() {
+        return None;
+    }
+    let first = facts.first()?;
+    let identity_id = first.identity_id?;
+    if facts.iter().any(|fact| fact.identity_id.is_none()) {
+        return None;
+    }
+    let resolved_lot_code = if facts
+        .iter()
+        .all(|fact| fact.identity_id == Some(identity_id))
+    {
+        first.lot_code.clone()
+    } else {
+        None
+    };
+    Some(PostingPlan::Restore { resolved_lot_code })
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -544,7 +609,7 @@ pub(super) async fn resolve_posting_plan(
             tenant,
         )
         .await?;
-        if covered {
+        if covered.fits {
             return Ok(PostingPlan::Correction {
                 delivery_tx_id: *delivery_tx_id,
                 identity_id: Some(*lot_id),
@@ -586,6 +651,11 @@ pub(super) async fn resolve_posting_plan(
     })
 }
 
+pub(super) struct Coverage {
+    pub(super) fits: bool,
+    pub(super) full_undo: bool,
+}
+
 #[allow(clippy::too_many_arguments)]
 pub(super) async fn within_deducted(
     tx: &MutationTransaction<'_>,
@@ -596,38 +666,54 @@ pub(super) async fn within_deducted(
     delivery_facts: &[DeliveryFact],
     identity_id: Option<i64>,
     tenant: i64,
-) -> std::result::Result<bool, tokio_postgres::Error> {
+) -> std::result::Result<Coverage, tokio_postgres::Error> {
     let taken: Vec<String> = delivery_facts
         .iter()
         .filter(|f| identity_id.is_none() || f.identity_id == identity_id)
         .map(|f| f.native_quantity.clone())
         .collect();
-    let issued: Vec<i64> = delivery_facts.iter().map(|f| f.transaction_id).collect();
-    Ok(tx
+    let deliveries: BTreeMap<_, _> = delivery_facts
+        .iter()
+        .map(|fact| (fact.transaction_id, fact))
+        .collect();
+    let original_quantities: Vec<_> = deliveries
+        .values()
+        .filter(|fact| fact.delivery_unit_id == unit_id)
+        .map(|fact| fact.delivery_quantity.clone())
+        .collect();
+    let same_unit = !deliveries.is_empty() && original_quantities.len() == deliveries.len();
+    let coverage = tx
         .sql()
         .query_one(
-            &format!(
-                "SELECT round($6::text::numeric * COALESCE((
-                      SELECT factor FROM factory_inventory_unit_conversions
-                      WHERE company_id=$2 AND material_id=$3 AND unit_id=$7 AND tenant_id=$1
-                      ORDER BY version DESC LIMIT 1
-                    ), 1), 12)
-                    <= COALESCE((SELECT sum(abs(q::numeric)) FROM unnest($8::text[]) AS q), 0)
-                     - COALESCE((
-                         SELECT sum(te.native_quantity)
-                         FROM factory_inventory_sales_returns sr
-                         JOIN factory_inventory_transactions t
-                           ON t.tenant_id = sr.tenant_id AND t.company_id = sr.company_id
-                          AND (t.id = sr.transaction_id
-                            OR (t.corrects_transaction_id = ANY($11) AND {LATER_CORRECTION}))
-                         JOIN factory_inventory_transaction_entries te
-                           ON te.tenant_id = t.tenant_id AND te.company_id = t.company_id
-                          AND te.transaction_id = t.id AND te.role = 'stock'
-                         WHERE sr.tenant_id=$1 AND sr.company_id=$2 AND sr.order_id=$4
-                           AND sr.resolved_item_id=$5 AND sr.product_id=$10
-                           AND ($9::bigint IS NULL OR te.identity_id=$9)
-                       ), 0)"
-            ),
+            "WITH returned AS (
+                 SELECT sum(te.native_quantity) AS quantity
+                 FROM factory_inventory_sales_returns sr
+                 JOIN factory_inventory_transactions t
+                   ON t.tenant_id=sr.tenant_id AND t.company_id=sr.company_id
+                  AND (t.sales_return_id=sr.id OR t.id=sr.transaction_id
+                    OR t.request_id = sr.event_key || ':' || t.corrects_transaction_id)
+                 JOIN factory_inventory_transaction_entries te
+                   ON te.tenant_id=t.tenant_id AND te.company_id=t.company_id
+                  AND te.transaction_id=t.id AND te.role='stock'
+                 WHERE sr.tenant_id=$1 AND sr.company_id=$2 AND sr.order_id=$4
+                   AND sr.resolved_item_id=$5 AND sr.product_id=$10
+                   AND ($9::bigint IS NULL OR te.identity_id=$9)
+             ), amounts AS (
+                 SELECT round($6::text::numeric * COALESCE((
+                     SELECT factor FROM factory_inventory_unit_conversions
+                     WHERE company_id=$2 AND material_id=$3 AND unit_id=$7 AND tenant_id=$1
+                     ORDER BY version DESC LIMIT 1
+                 ), 1), 12) AS requested,
+                 COALESCE((SELECT sum(abs(q::numeric)) FROM unnest($8::text[]) AS q), 0) AS issued,
+                 COALESCE((SELECT quantity FROM returned), 0) AS returned
+             )
+             SELECT requested <= issued - returned,
+                    returned = 0 AND (
+                        requested = issued
+                        OR ($11 AND $6::text::numeric =
+                            (SELECT sum(q::numeric) FROM unnest($12::text[]) AS q))
+                    )
+             FROM amounts",
             &[
                 &tenant,
                 &row.company_id,
@@ -639,11 +725,15 @@ pub(super) async fn within_deducted(
                 &taken,
                 &identity_id,
                 &row.product_id,
-                &issued,
+                &same_unit,
+                &original_quantities,
             ],
         )
-        .await?
-        .get(0))
+        .await?;
+    Ok(Coverage {
+        fits: coverage.get(0),
+        full_undo: coverage.get(1),
+    })
 }
 
 async fn find_lot_id(
