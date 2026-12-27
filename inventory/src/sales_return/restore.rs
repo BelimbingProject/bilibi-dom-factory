@@ -133,7 +133,7 @@ pub(super) async fn post(
     // two would no longer cancel.
     let last_issue = deliveries.iter().map(|(_, at)| *at).max();
     if last_issue > request.effective_at {
-        request.effective_at = last_issue.map(|at| at.min(SystemTime::now()));
+        request.effective_at = last_issue.filter(|at| *at <= SystemTime::now());
         request
             .evidence
             .push_str(" Dated when its delivery left stock.");
@@ -146,53 +146,59 @@ pub(super) async fn post(
     };
     let event_key = request.request_id.clone();
     let mut posted = Vec::with_capacity(deliveries.len());
-    // Oldest delivery first, reading each booked value just before taking it
-    // back: a correction can change the cost of a later delivery on its day.
-    for (delivery_id, _) in deliveries {
-        if !posted.is_empty() {
-            // LATER_CORRECTION finds these again.
-            request.request_id = format!("{event_key}:{delivery_id}");
-        }
-        request.corrects_transaction_id = Some(delivery_id);
-        request.lines = issued_lines(tx, tenant, company_id, delivery_id, line, &shares).await?;
-        match ledger::post(
-            tx,
-            &inventory.settings,
-            &inventory.events,
-            &inventory.currencies,
-            scope,
-            company_id,
-            TransactionKind::Correction,
-            &request,
-            None,
-            None,
-        )
-        .await
-        {
-            Ok(correction) => posted.push(correction.id),
-            Err(error) => {
-                // The worker records a refusal and commits. Never let that
-                // commit keep only some of the deliveries.
-                if !posted.is_empty() {
-                    tx.poison();
-                }
-                return Err(error.into());
+    let result: Result<String, Blocker> = async {
+        // Oldest delivery first, reading each booked value just before taking it
+        // back: a correction can change the cost of a later delivery on its day.
+        for (delivery_id, _) in deliveries {
+            if !posted.is_empty() {
+                // LATER_CORRECTION finds these again.
+                request.request_id = format!("{event_key}:{delivery_id}");
             }
+            request.corrects_transaction_id = Some(delivery_id);
+            request.lines =
+                issued_lines(tx, tenant, company_id, delivery_id, line, &shares).await?;
+            let correction = ledger::post(
+                tx,
+                &inventory.settings,
+                &inventory.events,
+                &inventory.currencies,
+                scope,
+                company_id,
+                TransactionKind::Correction,
+                &request,
+                None,
+                None,
+            )
+            .await?;
+            posted.push(correction.id);
+        }
+        if priced {
+            Ok(line.unit_cost.unwrap_or_default().to_string())
+        } else {
+            Ok(tx
+                .sql()
+                .query_one(
+                    "SELECT round(sum(p.extended_cost) / sum(p.native_quantity), 12)::text \
+                     FROM factory_inventory_cost_entries p \
+                     WHERE p.tenant_id=$1 AND p.company_id=$2 AND p.transaction_id = ANY($3) \
+                       AND p.entry_kind='posting'",
+                    &[&tenant, &company_id, &posted],
+                )
+                .await?
+                .get(0))
         }
     }
-    let unit_cost = if priced {
-        line.unit_cost.unwrap_or_default().to_string()
-    } else {
-        tx.sql()
-            .query_one(
-                "SELECT round(sum(p.extended_cost) / sum(p.native_quantity), 12)::text \
-                 FROM factory_inventory_cost_entries p \
-                 WHERE p.tenant_id=$1 AND p.company_id=$2 AND p.transaction_id = ANY($3) \
-                   AND p.entry_kind='posting'",
-                &[&tenant, &company_id, &posted],
-            )
-            .await?
-            .get(0)
+    .await;
+    let unit_cost = match result {
+        Ok(unit_cost) => unit_cost,
+        Err(error) => {
+            // The worker records a refusal and commits. Never let that
+            // commit keep only some of the deliveries.
+            if !posted.is_empty() {
+                tx.poison();
+            }
+            return Err(error);
+        }
     };
     Ok(Restored {
         transaction_id: posted[0],
