@@ -1,5 +1,5 @@
 //! Material, location, unit, delivery-cost, and lot resolution for Commerce sales returns.
-use super::{resolve::Blocker, ResolveSalesReturn, SalesReturn};
+use super::{resolve::Blocker, ResolveSalesReturn, SalesReturn, LATER_CORRECTION};
 use crate::{
     contributions, items,
     ledger_request::{IdentityKind, NewIdentity},
@@ -433,6 +433,20 @@ pub(super) async fn resolve_cost(
     .map_err(Blocker::from)
 }
 
+/// The lot the reviewer or the event names, if any.
+pub(super) fn requested_lot_code<'a>(
+    row: &'a SalesReturn,
+    resolution: &'a ResolveSalesReturn,
+) -> Option<&'a str> {
+    [
+        &resolution.lot_code,
+        &row.resolved_lot_code,
+        &row.event_lot_code,
+    ]
+    .into_iter()
+    .find_map(|code| code.as_deref().map(str::trim).filter(|v| !v.is_empty()))
+}
+
 #[allow(clippy::too_many_arguments)]
 pub(super) async fn resolve_posting_plan(
     tx: &MutationTransaction<'_>,
@@ -468,21 +482,7 @@ pub(super) async fn resolve_posting_plan(
         });
     }
 
-    let explicit = explicit_override
-        .or_else(|| {
-            row.resolved_lot_code
-                .as_deref()
-                .map(str::trim)
-                .filter(|v| !v.is_empty())
-        })
-        .or_else(|| {
-            row.event_lot_code
-                .as_deref()
-                .map(str::trim)
-                .filter(|v| !v.is_empty())
-        });
-
-    if let Some(explicit_code) = explicit {
+    if let Some(explicit_code) = requested_lot_code(row, resolution) {
         if explicit_code.len() > 255 {
             return Err(Blocker::Exception {
                 code: "lot_invalid",
@@ -602,10 +602,12 @@ pub(super) async fn within_deducted(
         .filter(|f| identity_id.is_none() || f.identity_id == identity_id)
         .map(|f| f.native_quantity.clone())
         .collect();
+    let issued: Vec<i64> = delivery_facts.iter().map(|f| f.transaction_id).collect();
     Ok(tx
         .sql()
         .query_one(
-            "SELECT round($6::text::numeric * COALESCE((
+            &format!(
+                "SELECT round($6::text::numeric * COALESCE((
                       SELECT factor FROM factory_inventory_unit_conversions
                       WHERE company_id=$2 AND material_id=$3 AND unit_id=$7 AND tenant_id=$1
                       ORDER BY version DESC LIMIT 1
@@ -614,13 +616,18 @@ pub(super) async fn within_deducted(
                      - COALESCE((
                          SELECT sum(te.native_quantity)
                          FROM factory_inventory_sales_returns sr
+                         JOIN factory_inventory_transactions t
+                           ON t.tenant_id = sr.tenant_id AND t.company_id = sr.company_id
+                          AND (t.id = sr.transaction_id
+                            OR (t.corrects_transaction_id = ANY($11) AND {LATER_CORRECTION}))
                          JOIN factory_inventory_transaction_entries te
-                           ON te.tenant_id = sr.tenant_id AND te.company_id = sr.company_id
-                          AND te.transaction_id = sr.transaction_id AND te.role = 'stock'
+                           ON te.tenant_id = t.tenant_id AND te.company_id = t.company_id
+                          AND te.transaction_id = t.id AND te.role = 'stock'
                          WHERE sr.tenant_id=$1 AND sr.company_id=$2 AND sr.order_id=$4
                            AND sr.resolved_item_id=$5 AND sr.product_id=$10
                            AND ($9::bigint IS NULL OR te.identity_id=$9)
-                       ), 0)",
+                       ), 0)"
+            ),
             &[
                 &tenant,
                 &row.company_id,
@@ -632,6 +639,7 @@ pub(super) async fn within_deducted(
                 &taken,
                 &identity_id,
                 &row.product_id,
+                &issued,
             ],
         )
         .await?
