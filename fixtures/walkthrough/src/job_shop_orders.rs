@@ -502,10 +502,10 @@ async fn main() -> Result<(), Error> {
                  ), u AS (
                    UPDATE users u SET person_id = p.id FROM p
                    WHERE u.tenant_id = p.tenant_id AND u.id = $1 AND u.person_id IS NULL
-                   RETURNING u.tenant_id, u.person_id
+                   RETURNING u.tenant_id, u.id
                  )
-                 INSERT INTO user_desks(tenant_id, person_id, company_id)
-                 SELECT tenant_id, person_id, 1 FROM u
+                 INSERT INTO user_desks(tenant_id, user_id, company_id)
+                 SELECT tenant_id, id, 1 FROM u
                  ON CONFLICT DO NOTHING",
                 &[&user_id],
             )

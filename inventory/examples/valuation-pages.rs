@@ -104,9 +104,9 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                  RETURNING id,tenant_id
              ), u AS (
                  UPDATE users u SET person_id=p.id FROM p WHERE u.tenant_id=p.tenant_id AND u.id=2
-                 RETURNING u.tenant_id,u.person_id
-             ) INSERT INTO user_desks(tenant_id,person_id,company_id)
-               SELECT tenant_id,person_id,1 FROM u ON CONFLICT DO NOTHING;",
+                 RETURNING u.tenant_id,u.id
+             ) INSERT INTO user_desks(tenant_id,user_id,company_id)
+               SELECT tenant_id,id,1 FROM u ON CONFLICT DO NOTHING;",
         )
         .await?;
 

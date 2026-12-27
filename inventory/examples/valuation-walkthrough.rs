@@ -190,12 +190,12 @@ async fn main() -> Result<(), BoxError> {
              ), u AS (
                  UPDATE users u SET person_id=p.id FROM p
                  WHERE u.tenant_id=p.tenant_id AND p.code='val_operator_' || u.id
-                 RETURNING u.tenant_id,u.id,u.person_id
-             ) INSERT INTO user_desks(tenant_id,person_id,company_id)
-               SELECT tenant_id,person_id,1 FROM u
-               UNION ALL SELECT tenant_id,person_id,2 FROM u WHERE id=4
+                 RETURNING u.tenant_id,u.id
+             ) INSERT INTO user_desks(tenant_id,user_id,company_id)
+               SELECT tenant_id,id,1 FROM u
+               UNION ALL SELECT tenant_id,id,2 FROM u WHERE id=4
                ON CONFLICT DO NOTHING;
-             INSERT INTO user_desks(tenant_id,person_id,company_id)
+             INSERT INTO user_desks(tenant_id,user_id,company_id)
                VALUES (1,1,2),(1,1,4) ON CONFLICT DO NOTHING;",
         )
         .await?;
