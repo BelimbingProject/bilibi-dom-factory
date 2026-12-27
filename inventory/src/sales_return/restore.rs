@@ -97,10 +97,6 @@ pub(super) async fn is_full_undo(
 /// Posts one correction for each delivery. `request` carries what they share,
 /// `line` their item, location and unit cost. `priced` means the reviewer set
 /// that cost; otherwise each issue is taken back at its booked value.
-#[expect(
-    clippy::too_many_arguments,
-    reason = "each is one independent input of the settlement"
-)]
 pub(super) async fn post(
     tx: &mut MutationTransaction<'_>,
     inventory: &Inventory,
