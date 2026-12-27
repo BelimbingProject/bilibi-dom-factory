@@ -14,6 +14,7 @@ use tokio_postgres::Transaction;
 pub(super) struct DeliveryFact {
     pub(super) transaction_id: i64,
     pub(super) entry_id: i64,
+    pub(super) effective_at: SystemTime,
     identity_id: Option<i64>,
     lot_code: Option<String>,
     unit_cost: Option<Decimal>,
@@ -337,10 +338,12 @@ pub(super) async fn lookup_delivery_facts(
         .sql()
         .query(
             "SELECT dd.transaction_id, te.id AS entry_id, te.identity_id, iden.code AS lot_code, \
-                    dd.quantity::text AS delivery_quantity, dd.unit_id AS delivery_unit_id, \
+                    dd.quantity::text AS delivery_quantity, dd.unit_id AS delivery_unit_id, t.effective_at, \
                     ce.unit_cost::text AS unit_cost, ce.extended_cost::text AS extended_cost, \
                     te.recorded_quantity, te.recorded_unit_id, cv.version, te.native_quantity::text AS native_quantity \
              FROM factory_inventory_delivery_deductions dd \
+             JOIN factory_inventory_transactions t \
+               ON t.tenant_id = dd.tenant_id AND t.company_id = dd.company_id AND t.id = dd.transaction_id \
              JOIN factory_inventory_transaction_entries te \
                ON te.tenant_id = dd.tenant_id AND te.company_id = dd.company_id \
               AND te.transaction_id = dd.transaction_id AND te.role = 'stock' AND te.native_quantity < 0 \
@@ -369,6 +372,7 @@ pub(super) async fn lookup_delivery_facts(
             DeliveryFact {
                 transaction_id: r.get("transaction_id"),
                 entry_id: r.get("entry_id"),
+                effective_at: r.get("effective_at"),
                 delivery_quantity: r.get("delivery_quantity"),
                 delivery_unit_id: r.get("delivery_unit_id"),
                 identity_id: r.get("identity_id"),

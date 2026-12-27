@@ -301,7 +301,12 @@ async fn try_settle(
     if !coverage.fits && restoration.is_none() {
         return Err(not_deducted(row));
     }
-    let effective_at = row.occurred_at.min(SystemTime::now());
+    let mut effective_at = row.occurred_at.min(SystemTime::now());
+    if restoration.is_some() {
+        if let Some(latest_issue) = delivery_facts.iter().map(|fact| fact.effective_at).max() {
+            effective_at = effective_at.max(latest_issue);
+        }
+    }
     let use_booked_cost =
         restoration.is_some() && resolution.unit_cost.is_none() && row.resolved_unit_cost.is_none();
     let unit_cost = if use_booked_cost {
