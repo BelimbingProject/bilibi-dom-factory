@@ -1311,6 +1311,93 @@ async fn main() -> Result<(), Error> {
     )
     .await?;
 
+    // A full undo can restore every issued lot without asking which came back.
+    inventory
+        .record_receipt(
+            db,
+            &manager,
+            1,
+            &PostingRequest {
+                request_id: "seed-two-lots".into(),
+                evidence: "Seed two lots".into(),
+                lines: [("LOT-B", 1), ("LOT-C", 3)]
+                    .into_iter()
+                    .map(|(code, qty)| StockLine {
+                        item_id: lot_item,
+                        location_id: Some(main_loc),
+                        quantity: Decimal::from(qty),
+                        observation: bilibi_factory_inventory::Observation::Declared,
+                        unit_cost: Some(Decimal::from(25)),
+                        identity: Some(NewIdentity {
+                            kind: IdentityKind::Lot,
+                            code: code.into(),
+                            dimensions: Default::default(),
+                        }),
+                        ..StockLine::default()
+                    })
+                    .collect(),
+                ..PostingRequest::default()
+            },
+        )
+        .await?;
+    let key = "delivery:550:revision:1:delivered:line:1";
+    let mut delivery = delivery_payload(550, 550, prod_lot, "4");
+    delivery["lines"][0]["product_code"] = json!("FG-LOT");
+    delivery["lines"][0]["lots"] = json!([
+        {"lot_code":"LOT-B","quantity":"1"},
+        {"lot_code":"LOT-C","quantity":"3"}
+    ]);
+    publish(
+        &boundary,
+        db,
+        &events,
+        &admin,
+        "commerce/sales.delivery_delivered",
+        "delivery:550",
+        key,
+        &delivery,
+    )
+    .await?;
+    let issue = wait_delivery_posted(db, key).await?;
+    let key = "return:650:revision:1:received:line:1";
+    publish(
+        &boundary,
+        db,
+        &events,
+        &admin,
+        "commerce/sales.return_received",
+        "return:650",
+        key,
+        &return_payload(
+            650,
+            "RET-650",
+            550,
+            "SO-550",
+            Some(prod_lot),
+            "4",
+            json!({}),
+        ),
+    )
+    .await?;
+    let (_, status, undo) = wait_return_settled(db, key).await?;
+    let restored: bool = db.get().await?.query_one(
+        "SELECT count(*) = 2 AND bool_and(r.location_id = $3 AND r.native_quantity = -i.native_quantity
+                                         AND rc.extended_cost = -ic.extended_cost)
+         FROM factory_inventory_transaction_entries i
+         JOIN factory_inventory_transaction_entries r ON r.identity_id = i.identity_id
+         JOIN factory_inventory_cost_entries ic ON ic.transaction_entry_id = i.id AND ic.entry_kind = 'posting'
+         JOIN factory_inventory_cost_entries rc ON rc.transaction_entry_id = r.id AND rc.entry_kind = 'posting'
+         JOIN factory_inventory_sales_returns sr ON sr.transaction_id = r.transaction_id
+         WHERE i.transaction_id = $1 AND r.transaction_id = $2 AND sr.delivery_transaction_id = $1
+           AND sr.identity_id IS NULL AND sr.resolved_lot_code IS NULL",
+        &[&issue, &undo, &return_loc],
+    ).await?.get(0);
+    db.release();
+    check(
+        "full undo restores both lots and their costs at RETURNS",
+        status == "posted" && restored,
+    )?;
+
     let _ = shutdown.send(true);
     let _ = worker.await;
     Ok(())
