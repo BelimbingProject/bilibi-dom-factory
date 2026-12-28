@@ -471,7 +471,11 @@ impl Conversions {
         } else {
             EmptyState::missing(
                 "No materials",
-                "Register a material before defining conversions.",
+                if manage {
+                    "Register a material before defining conversions."
+                } else {
+                    ""
+                },
             )
         };
         let none = rows.is_empty();
@@ -550,7 +554,11 @@ impl Conversions {
         if none {
             table.empty = Some(TableEmpty::State(EmptyState::missing(
                 "No conversions",
-                "Publish the first factor for this material.",
+                if manage {
+                    "Publish the first factor for this material."
+                } else {
+                    ""
+                },
             )));
         }
         let heading_actions = if manage {

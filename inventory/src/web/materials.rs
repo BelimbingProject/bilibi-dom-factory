@@ -717,7 +717,14 @@ impl Materials {
             )?;
             empty
         } else {
-            EmptyState::missing("No materials", "Create a unit and a material to begin.")
+            EmptyState::missing(
+                "No materials",
+                if manage {
+                    "Create a unit and a material to begin."
+                } else {
+                    ""
+                },
+            )
         };
         let none = rows.is_empty();
         let mut table = FlexTable::new("materials-table", self.columns.flex_columns(), rows)

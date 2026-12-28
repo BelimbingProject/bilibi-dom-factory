@@ -66,10 +66,10 @@ and a company ID; the company must be live and inside the scope's tenant.
 | `retry_landed_cost`, `acknowledge_landed_cost` | `…configuration.manage` | retries a landed cost exception or dismisses it with a reason |
 | `posting_authority_registered` | none | whether a reference is a contributed authority |
 
-Every read and write needs an explicit desk in the target company and a company that is not
-archived; it runs in one `MutationBoundary` transaction, so each change is
-audited under its table name, and the capability is checked again inside the
-transaction. A record of another company is reported as not found. Failures are
+The target must be an operating company within the caller's grants. A desk
+selects a company on the page. The facade checks the explicit target even when
+the caller has no desk there. Each write checks the capability again inside
+one `MutationBoundary` transaction and audits every affected row. A record of another company is reported as not found. Failures are
 `Error`: its texts are Bilimbi's ("Unit not found", "Code has already been
 taken", "Invalid item statuses", "Material type in use").
 

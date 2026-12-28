@@ -251,7 +251,14 @@ impl Units {
             &self.columns,
             "grid",
             rows,
-            EmptyState::missing("No units", "Create a unit to use it with a material."),
+            EmptyState::missing(
+                "No units",
+                if manage {
+                    "Create a unit to use it with a material."
+                } else {
+                    ""
+                },
+            ),
             true,
         )?);
         if self.confirming.is_some() {

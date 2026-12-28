@@ -286,7 +286,7 @@ pub(super) async fn render(page: &mut Stock, db: &Db, ctx: &Ctx<'_>) -> Result<S
             }
             && super::posting::open_refused(name, ctx.company(), materials, locations).is_none()
     };
-    body.push(&movements(page, db, ctx, manage && can_post, &allowed).await?);
+    body.push(&movements(page, db, ctx, can_post, &allowed).await?);
     if can_post {
         if let Some(form) = &page.posting {
             body.push(&posting_view::posting_modal(form, &page.catalog, manage)?);
@@ -346,7 +346,7 @@ async fn movements(
     page: &mut Stock,
     db: &Db,
     ctx: &Ctx<'_>,
-    manage: bool,
+    can_post: bool,
     allowed: &(impl Fn(&str) -> bool + Sync),
 ) -> Result<Html> {
     let mut body = Html::EMPTY;
@@ -453,7 +453,10 @@ async fn movements(
                 "open_location",
                 None,
             )?
-        } else if manage && !page.catalog.has_materials {
+        } else if can_post
+            && !page.catalog.has_materials
+            && ctx.can(db, crate::contributions::CATALOG_MANAGE).await?
+        {
             link("Open materials", "/factory/materials")?
         } else if allowed("open_receipt") {
             action("stock-receive-empty", "Receive stock", "open_receipt", None)?

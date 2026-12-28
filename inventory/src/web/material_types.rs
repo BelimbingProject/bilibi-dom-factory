@@ -314,7 +314,14 @@ impl MaterialTypes {
             &self.columns,
             "grid",
             rows,
-            EmptyState::missing("No material types", "Create a type to define properties."),
+            EmptyState::missing(
+                "No material types",
+                if manage {
+                    "Create a type to define properties."
+                } else {
+                    ""
+                },
+            ),
             true,
         )?);
         if self.confirming.is_some() {
