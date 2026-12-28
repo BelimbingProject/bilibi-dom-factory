@@ -47,6 +47,7 @@ bilibi-queue = { path = "../../../../base/queue" }
 bilibi-database-pool = { path = "../../../../base/database/pool" }
 bilibi-person = { path = "../../../../core/person" }
 bilibi-tenancy = { path = "../../../../base/tenancy" }
+bilibi-user = { path = "../../../../core/user" }
 bilibi-factory-inventory = { path = "../../inventory" }
 bilibi-factory-product-definition = { path = "../../product_definition" }
 bilibi-factory-production-execution = { path = "../../production_execution" }

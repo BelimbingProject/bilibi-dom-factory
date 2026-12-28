@@ -1,7 +1,10 @@
 //! Bilimbi.Factory.ProductDefinition.Contributions: the vocabulary, the
 //! Factory menu item, the two page routes and the Core product panel. Resource types has no menu
 //! item in Bilimbi either: the Resources page links to it.
-use bilibi_authz::{CapabilityDefinition as C, RoleDefinition, VocabularyContribution, VOCABULARY};
+use bilibi_authz::{
+    CapabilityDefinition as C, OrdinaryJobs, RoleDefinition, VocabularyContribution, ORDINARY_JOBS,
+    VOCABULARY,
+};
 use bilibi_menu::{MenuItem, Requirement};
 use bilibi_module_registry::contributions::{
     Access, Embed, EmbedContext, Method, Route, EMBEDS, ROUTES,
@@ -20,6 +23,10 @@ inventory::submit! { Contribution::new(VOCABULARY,"factory/product_definition",P
     ],
     system_principals:&[],
 }) }
+// Ordinary business jobs: an administrator may maintain these accounts.
+inventory::submit! { Contribution::new(ORDINARY_JOBS,"factory/product_definition",Provenance {
+    module:"factory/product_definition",source:file!(),line:line!(),
+}, &OrdinaryJobs(&["engineering", "production"])) }
 
 bilibi_menu::contribute!(
     "factory/product_definition",
