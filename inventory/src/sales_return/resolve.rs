@@ -551,7 +551,6 @@ async fn try_settle(
     .await
 }
 
-#[allow(clippy::too_many_arguments)]
 async fn mark_posted(
     tx: &mut MutationTransaction<'_>,
     tenant: i64,

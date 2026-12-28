@@ -15,12 +15,12 @@ pub(super) fn restore_source_entries<'a>(
     {
         return Err(invalid("lines", "must match the original stock entries"));
     }
-    entries
-        .chunks_exact_mut(2)
+    let (pairs, _) = entries.as_chunks_mut::<2>();
+    pairs
+        .iter_mut()
         .zip(source_ids)
         .enumerate()
-        .map(|(index, (pair, id))| {
-            let stock = &mut pair[0];
+        .map(|(index, ([stock, counterpart], id))| {
             let source = original
                 .entries
                 .iter()
@@ -36,7 +36,9 @@ pub(super) fn restore_source_entries<'a>(
                 })
                 .ok_or(Error::TransactionEntryNotFound)?;
             stock.native_quantity = negate(&source.native_quantity);
-            pair[1].native_quantity.clone_from(&source.native_quantity);
+            counterpart
+                .native_quantity
+                .clone_from(&source.native_quantity);
             match override_amounts {
                 Some(amounts) => Ok(amounts[index].as_str()),
                 None => Ok(source
