@@ -413,7 +413,7 @@ rolls back. Production Execution completes an operation this way.
 
 ## Capabilities
 
-The [facade table](#owner-contract) lists permissions by operation. Tenant Owner holds all Factory keys. The reserved `commerce.inventory.manage` key has no operation and belongs to no job. Staff carries no Factory grants.
+The [facade table](#owner-contract) lists permissions by operation. Tenant Owner holds all Factory keys. The reserved `commerce.inventory.manage` key has no operation and belongs to no job. Staff carries no Factory grants. **Engineering**, **Production** and **Warehouse** are marked as ordinary jobs (`ORDINARY_JOBS`), so a Tenant Admin can maintain accounts holding them; **Finance** stays unmarked and keeps Tenant Owner checks.
 
 ### Upgrade notes for agents
 
@@ -434,7 +434,7 @@ Assign Staff separately. Finance, Production and Engineering include tenant-wide
 - Use [Production Execution](../production_execution/README.md#facade) for separate order control, correction, hold and import grants. A person with several duties may hold several roles.
 - Commerce quotes call [the sales cost port](#sales-line-cost-port) as the salesperson with `commerce.sales.margin.view`. The production panel on a Commerce sales order uses the person's Factory floor read and order control grants. Core Products uses the person's Product Definition grants for the manufacturing panel. Check any Planning or integration actions that call Factory as a person against the same operation table. Commerce deliveries and returns and Supply Chain receipts, reversals, transfers and landed costs run asynchronously under the Inventory worker. Posting those events does not require giving inventory control to the sender.
 
-Run `BILIBI_FACTORY_FIXTURE=disposable cargo run --bin job-roles` from the mounted walkthrough on a freshly migrated disposable database. It assigns the installed roles explicitly, moves a priced lot across locations, settles its cost basis, previews and closes a period, completes an operation, records floor work and checks the limits of each job. Run `sales-line-cost` on another fresh database to check margin access.
+Run `BILIBI_FACTORY_FIXTURE=disposable cargo run --bin job-roles` from the mounted walkthrough on a freshly migrated disposable database. It assigns the installed roles explicitly, moves a priced lot across locations, settles its cost basis, previews and closes a period, completes an operation, records floor work, checks the limits of each job, and checks that a Tenant Admin can maintain Engineering, Warehouse and Production accounts while Finance stays with Tenant Owner. Run `sales-line-cost` on another fresh database to check margin access.
 
 ## Inventory valuation and monthly closing
 
