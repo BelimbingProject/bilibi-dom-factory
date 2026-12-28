@@ -78,12 +78,25 @@ inventory::submit! { Contribution::new(VOCABULARY, "factory/inventory", provenan
         RoleDefinition::extension("tenant_owner", CAPABILITIES),
         RoleDefinition::extension("engineering", &[CONFIGURATION_VIEW, CATALOG_MANAGE, ITEM_CREATE, ITEM_LIST, ITEM_UPDATE, ITEM_VIEW]),
         RoleDefinition::extension("production", &[CONFIGURATION_VIEW, ITEM_LIST, ITEM_VIEW, PRODUCTION_POST]),
-        // Supply Chain contributes the same code and name. Authz unions the
-        // grants, and a standalone mount still has one assignable Warehouse.
+        // Supply Chain and Finance contribute the same codes and names. Authz
+        // unions the grants, and a standalone mount still has each assignable
+        // role.
         RoleDefinition {
             code: "warehouse", name: "Warehouse",
             description: "Receive goods, transfer stock, pick and pack shipments.",
             grant_all: false, capabilities: &[CONFIGURATION_VIEW, ITEM_LIST, ITEM_VIEW, STOCK_POST],
+        },
+        RoleDefinition {
+            code: "finance", name: "Finance",
+            description: "Keep the books, issue invoices, pay suppliers, post payroll, approve journals and close periods.",
+            grant_all: false,
+            capabilities: &[
+                CONFIGURATION_VIEW,
+                ITEM_LIST,
+                ITEM_VIEW,
+                VALUATION_VIEW,
+                CONFIGURATION_MANAGE,
+            ],
         },
     ],
     system_principals: &[SystemPrincipalDefinition { name: DELIVERY_PRINCIPAL, capabilities: &[CONFIGURATION_MANAGE, STOCK_POST, bilibi_product::VIEW] }],

@@ -81,16 +81,17 @@ async fn main() -> Result<(), Error> {
     let admin = login(db, &app, "ai@agent.my").await?;
     let c = bilibi_walkthrough_fixture::checking().await?;
     desks::assign_viewer_and_manager(db, &[]).await?;
-    c.batch_execute("INSERT INTO user_desks(tenant_id,user_id,company_id) VALUES (1,2,2),(1,7,1) ON CONFLICT DO NOTHING").await?;
+    c.batch_execute("INSERT INTO user_desks(tenant_id,user_id,company_id) VALUES (1,2,2),(1,4,1),(1,7,1) ON CONFLICT DO NOTHING").await?;
 
     // Remove the fixture's example roles. Give Staff separately, with no desk
-    // on the fourth account and a company limit on Warehouse only.
+    // on the Staff-only account and a company limit on Warehouse only.
     let boundary = app
         .services
         .get::<MutationBoundary>("base/database.mutations")?;
     for (user, old, job) in [
         (1, 1, "engineering"),
         (2, 2, "warehouse"),
+        (4, 4, "finance"),
         (7, 3, "production"),
         (3, 3, ""),
     ] {
@@ -126,6 +127,7 @@ async fn main() -> Result<(), Error> {
     let staff = login(db, &app, "staff@example.test").await?;
     let engineer = login(db, &app, "manager@example.test").await?;
     let warehouse = login(db, &app, "viewer@example.test").await?;
+    let finance = login(db, &app, "admin@example.test").await?;
     let operator = login(db, &app, "contractor@example.test").await?;
     assert!(staff.current_company().is_none());
     denied(
@@ -135,6 +137,20 @@ async fn main() -> Result<(), Error> {
     denied(
         "Staff reading formulas",
         definitions.list_resource_types(db, &staff, 1, None).await,
+    );
+    denied(
+        "Finance creating a unit",
+        stock
+            .create_unit(
+                db,
+                &finance,
+                1,
+                &NewUnit {
+                    code: "G".into(),
+                    name: "Gram".into(),
+                },
+            )
+            .await,
     );
 
     println!("Engineering publishes a product with two materials");
@@ -212,7 +228,7 @@ async fn main() -> Result<(), Error> {
         .publish_formula(db, &engineer, 1, product, &formula)
         .await?;
     definitions.publish_routing(db,&engineer,1,product,&json!({"operations":[{"code":"MAKE","sequence":1,"inputs":[raw],"outputs":[finished],"allowed_resource_ids":[resource.id]}]})).await?;
-    for reader in [&operator, &warehouse] {
+    for reader in [&operator, &warehouse, &finance] {
         denied(
             "rewriting the production formula",
             definitions
@@ -253,7 +269,7 @@ async fn main() -> Result<(), Error> {
         }],
         ..Default::default()
     };
-    for reader in [&staff, &engineer, &operator] {
+    for reader in [&staff, &engineer, &operator, &finance] {
         denied(
             "adding stock without a warehouse job",
             stock.record_receipt(db, reader, 1, &receipt).await,
@@ -278,7 +294,7 @@ async fn main() -> Result<(), Error> {
         evidence: "Invoice 134".into(),
         reason: None,
     };
-    stock.record_cost_basis(db, &admin, 1, &basis).await?;
+    stock.record_cost_basis(db, &finance, 1, &basis).await?;
     receipt.request_id = "priced".into();
     receipt.lines[0].unit_cost = Some(Decimal::from(1));
     denied(
@@ -307,12 +323,23 @@ async fn main() -> Result<(), Error> {
         .chain(&replay.entries)
         .all(|e| e.extended_cost.is_none() && e.unit_cost.is_none()));
     assert!(stock
-        .get_transaction(db, &admin, 1, moved.id)
+        .get_transaction(db, &finance, 1, moved.id)
         .await?
         .entries
         .iter()
         .any(|e| e.extended_cost.as_deref() == Some("48.000000000000")));
-    println!("Warehouse moved four units once and the controller sees their value");
+    let valued = stock
+        .get_material_valuation(db, &finance, 1, raw, None)
+        .await?;
+    assert_eq!(
+        valued.summary.unit_cost.parse::<Decimal>()?,
+        Decimal::from(12)
+    );
+    assert_eq!(
+        valued.summary.total_value.parse::<Decimal>()?,
+        Decimal::from(120)
+    );
+    println!("Warehouse moved four units once and Finance sees their value");
 
     let order = NewOrder {
         code: "RUN-1".into(),
@@ -330,6 +357,10 @@ async fn main() -> Result<(), Error> {
     denied(
         "Staff reading an order",
         floor.get_order(db, &staff, 1, order.id).await,
+    );
+    denied(
+        "Finance reading an order",
+        floor.get_order(db, &finance, 1, order.id).await,
     );
     denied(
         "Production releasing its own work",
@@ -373,7 +404,7 @@ async fn main() -> Result<(), Error> {
             .complete_operation(db, &operator, 1, order.id, Source::Live, &priced)
             .await,
     );
-    for reader in [&staff, &engineer, &warehouse] {
+    for reader in [&staff, &engineer, &warehouse, &finance] {
         denied(
             "posting production without the job",
             floor
@@ -449,6 +480,10 @@ async fn main() -> Result<(), Error> {
             stock.get_material_valuation(db, actor, 1, raw, None).await,
         );
         denied(
+            "previewing a period closing",
+            stock.preview_period_closing(db, actor, 1, 2026, 1).await,
+        );
+        denied(
             "revising the cost basis",
             stock.record_cost_basis(db, actor, 1, &basis).await,
         );
@@ -484,6 +519,25 @@ async fn main() -> Result<(), Error> {
                 .await,
         );
     }
+    let preview = stock
+        .preview_period_closing(db, &finance, 1, 2026, 1)
+        .await?;
+    let closing = stock
+        .close_period(
+            db,
+            &finance,
+            1,
+            &ClosePeriodRequest {
+                request_id: "month".into(),
+                period_year: 2026,
+                period_month: 1,
+                preview_digest: preview.preview_digest,
+                note: None,
+            },
+        )
+        .await?;
+    assert_eq!(closing.summary.period, "2026-01");
+    println!("Finance previewed and closed {}", closing.summary.period);
     grants
         .set_direct(
             db,
@@ -531,7 +585,7 @@ async fn main() -> Result<(), Error> {
         )
         .await?;
     println!(
-        "Verified Staff, Engineering, Warehouse and Production. Order {}, lot {}, movement {}",
+        "Verified Staff, Engineering, Warehouse, Finance and Production. Order {}, lot {}, movement {}",
         order.id, lot, moved.id
     );
     Ok(())
