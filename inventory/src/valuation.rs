@@ -147,18 +147,6 @@ pub(crate) async fn get_valuation(
     as_of: Option<&str>,
 ) -> Result<MaterialValuationDetail, Error> {
     access::valuation(client, scope, company).await?;
-    get_valuation_authorized(client, settings, currencies, scope, company, item_id, as_of).await
-}
-
-pub(crate) async fn get_valuation_authorized(
-    client: &(impl GenericClient + Sync),
-    settings: &Settings,
-    currencies: &Currencies,
-    scope: &Scope,
-    company: i64,
-    item_id: i64,
-    as_of: Option<&str>,
-) -> Result<MaterialValuationDetail, Error> {
     let as_of = as_of.map(valid_iso_date).transpose()?;
     let timezone = settings::valuation_timezone(client, settings, scope, company).await?;
     let (material_id, _) = materials::fetch(client, scope, company, item_id, "").await?;

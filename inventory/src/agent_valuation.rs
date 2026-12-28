@@ -449,7 +449,7 @@ impl WriteHandler for ValuationWrite {
                         .record_cost_basis_on(tx, scope, company, &request)
                         .await
                         .map_err(refuse)?;
-                    let after = crate::valuation::get_valuation_authorized(
+                    let after = crate::valuation::get_valuation(
                         tx.sql(),
                         &inv.settings,
                         &inv.currencies,

@@ -84,7 +84,7 @@ async fn record_cost_basis_on(
     company: i64,
     request: &CostBasisRequest,
 ) -> Result<CostEntry, Error> {
-    access::writable(tx.sql(), scope, company).await?;
+    access::valuation_writable(tx.sql(), scope, company).await?;
     let request = validate_cost_basis(request)?;
     let timezone = settings::valuation_timezone(tx.sql(), settings, scope, company).await?;
     let tenant = scope.tenant();

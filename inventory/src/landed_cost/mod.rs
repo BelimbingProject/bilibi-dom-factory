@@ -475,7 +475,7 @@ impl Inventory {
         company_id: i64,
         id: i64,
     ) -> Result<LandedCostEvent, Error> {
-        access::writable(tx.sql(), scope, company_id).await?;
+        access::valuation_writable(tx.sql(), scope, company_id).await?;
         let row = fetch_on(tx.sql(), scope.tenant(), company_id, id, true).await?;
         if matches!(
             row.status,
@@ -527,7 +527,7 @@ impl Inventory {
         id: i64,
         reason: &str,
     ) -> Result<LandedCostEvent, Error> {
-        access::writable(tx.sql(), scope, company_id).await?;
+        access::valuation_writable(tx.sql(), scope, company_id).await?;
         let row = fetch_on(tx.sql(), scope.tenant(), company_id, id, true).await?;
         if matches!(
             row.status,

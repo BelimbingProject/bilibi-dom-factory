@@ -386,7 +386,7 @@ pub(crate) async fn retry_on(
     id: i64,
     resolution: &ResolvePurchaseReceipt,
 ) -> Result<PurchaseReceipt, Error> {
-    access::writable(tx.sql(), scope, company_id).await?;
+    access::valuation_writable(tx.sql(), scope, company_id).await?;
     let row = fetch_on(tx.sql(), scope.tenant(), company_id, id, true).await?;
     if !matches!(
         row.status,
@@ -407,7 +407,7 @@ pub(crate) async fn acknowledge_on(
     id: i64,
     reason: &str,
 ) -> Result<PurchaseReceipt, Error> {
-    access::writable(tx.sql(), scope, company_id).await?;
+    access::valuation_writable(tx.sql(), scope, company_id).await?;
     let reason = reason.trim();
     if reason.is_empty() {
         return Err(invalid("reason", "can't be blank"));

@@ -542,6 +542,44 @@ async fn main() -> Result<(), Error> {
         .set_direct(
             db,
             &admin,
+            finance.user(),
+            "factory.inventory.valuation.view",
+            Some(Direct::Deny),
+        )
+        .await?;
+    denied(
+        "settling a cost basis without valuation view",
+        stock.record_cost_basis(db, &finance, 1, &basis).await,
+    );
+    denied(
+        "closing a period without valuation view",
+        stock
+            .close_period(
+                db,
+                &finance,
+                1,
+                &ClosePeriodRequest {
+                    request_id: "month".into(),
+                    period_year: 2026,
+                    period_month: 1,
+                    ..Default::default()
+                },
+            )
+            .await,
+    );
+    grants
+        .set_direct(
+            db,
+            &admin,
+            finance.user(),
+            "factory.inventory.valuation.view",
+            None,
+        )
+        .await?;
+    grants
+        .set_direct(
+            db,
+            &admin,
             warehouse.user(),
             "factory.inventory.stock.post",
             Some(Direct::Deny),

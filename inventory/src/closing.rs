@@ -478,7 +478,7 @@ pub(crate) async fn close_on(
     company: i64,
     request: &ClosePeriodRequest,
 ) -> Result<(PeriodClosing, Vec<PlannedCostAdjustment>), Error> {
-    access::writable(tx.sql(), scope, company).await?;
+    access::valuation_writable(tx.sql(), scope, company).await?;
     let request = validate_request(request)?;
     let tenant = scope.tenant();
     let actor = scope.actor().user();
