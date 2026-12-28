@@ -130,7 +130,7 @@ pub(super) async fn render_tab(
     let empty = if returns.company_id.is_none() {
         EmptyState::missing(
             "Select a company",
-            "Choose a workplace in the top bar to view sales return exceptions.",
+            "Choose a desk to view sales return exceptions.",
         )
     } else if !list.search.trim().is_empty() || !status_filter.is_empty() {
         let mut empty = EmptyState::missing(

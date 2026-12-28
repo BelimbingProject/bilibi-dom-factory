@@ -1140,6 +1140,39 @@ async fn main() -> Result<(), Error> {
         )?;
     }
 
+    // The desk wording was picked in the interface copy review (Bilibi PR #1953).
+    let mut stock = mount(db, &pages, &undesked, "stock", HashMap::new()).await?;
+    for (tab, message) in [
+        ("exceptions", "Choose a desk to view receiving exceptions."),
+        (
+            "transfer_exceptions",
+            "Choose a desk to view warehouse transfer exceptions.",
+        ),
+        (
+            "return_exceptions",
+            "Choose a desk to view sales return exceptions.",
+        ),
+        (
+            "landed_cost_exceptions",
+            "Choose a desk to view landed cost exceptions.",
+        ),
+    ] {
+        let html = stock
+            .update(LiveRequest {
+                db,
+                scope: &undesked.scope,
+                credential: &undesked.token,
+                input: LiveInput::Params(&HashMap::from([("tab".into(), tab.into())])),
+            })
+            .await?
+            .html;
+        has(
+            &format!("{tab} with no current company says to choose a desk"),
+            &html,
+            message,
+        )?;
+    }
+
     println!("stock and lot pages: verified");
     if let Ok(bind) = std::env::var("BIND_ADDR") {
         let listener = tokio::net::TcpListener::bind(bind).await?;
