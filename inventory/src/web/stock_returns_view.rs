@@ -9,6 +9,7 @@ use super::{
         AcknowledgeReturnForm, ResolveReturnForm, ReturnExceptions, ReturnLocationForm,
         ACKNOWLEDGE_FIELDS, RESOLVE_FIELDS, RETURN_LOCATION_FIELDS,
     },
+    stock_view::ExceptionRights,
     text,
     valuation_shared::format_quantity,
     Ctx, Pages,
@@ -16,9 +17,10 @@ use super::{
 use crate::{SalesReturn, SalesReturnStatus};
 use bilibi_database::{Db, Error, Result};
 use bilibi_ui::{
-    choices, list_state::PageCounts, status_badge, BadgeKind, Button, ButtonVariant, Card, Cell,
-    EmptyState, Fact, Facts, Field, FilterToolbar, FlexRow, FlexTable, Form, Html, IconButton,
-    InputKind, ListState, Modal, ModalWidth, Pagination, RecordLink, TableEmpty, ToolbarControl,
+    choices, list_state::PageCounts, status_badge, Alert, BadgeKind, Button, ButtonVariant, Card,
+    Cell, EmptyState, Fact, Facts, Field, FilterToolbar, FlexRow, FlexTable, Form, Html,
+    IconButton, InputKind, ListState, Modal, ModalWidth, Pagination, RecordLink, StatusKind,
+    TableEmpty, ToolbarControl,
 };
 
 pub(super) async fn render_tab(
@@ -29,8 +31,10 @@ pub(super) async fn render_tab(
     list: &ListState,
     catalog: &Catalog,
     framed: bool,
-    manage: bool,
+    rights: ExceptionRights,
 ) -> Result<Html> {
+    let can_dismiss = rights.can_dismiss_priced();
+    let can_retry = rights.can_post_priced();
     let display = super::valuation_shared::display_context(pages, db, ctx.scope).await?;
     let _ = returns
         .columns
@@ -39,7 +43,7 @@ pub(super) async fn render_tab(
     let mut out = Html::EMPTY;
     let default_loc_label = returns.default_location.as_deref().unwrap_or("Not set");
     let mut facts_actions = Vec::new();
-    if manage && returns.company_id.is_some() {
+    if rights.manage && returns.company_id.is_some() {
         facts_actions.push(action(
             "stock-return-location-btn",
             "Set return location",
@@ -71,6 +75,19 @@ pub(super) async fn render_tab(
         body: summary_body,
         ..Card::default()
     })?);
+
+    let has_exception = returns
+        .rows
+        .iter()
+        .any(|row| row.status == SalesReturnStatus::Exception);
+    if has_exception && !can_retry {
+        out.push(&render(Alert {
+            kind: StatusKind::Info,
+            id: "return-exception-access",
+            class: "mt-4",
+            body: text("Retrying or resolving a return exception needs both Finance and a stock-posting job such as Warehouse."),
+        })?);
+    }
 
     let form = list.filters_form();
     let status_filter = form.get("return_status").map(String::as_str).unwrap_or("");
@@ -107,7 +124,7 @@ pub(super) async fn render_tab(
     let rows = returns
         .rows
         .iter()
-        .map(|row| render_row(row, &display, catalog, framed, compact, manage))
+        .map(|row| render_row(row, &display, catalog, framed, compact, rights))
         .collect::<Result<Vec<_>>>()?;
 
     let empty = if returns.company_id.is_none() {
@@ -149,7 +166,7 @@ pub(super) async fn render_tab(
     table.suggestions = returns.columns.flex_suggestions();
     table.caption = "Sales return log";
     table.framed = false;
-    table.actions = manage;
+    table.actions = can_dismiss;
     if returns.rows.is_empty() {
         table.empty = Some(TableEmpty::State(empty));
     }
@@ -161,13 +178,13 @@ pub(super) async fn render_tab(
         ..Card::default()
     })?);
 
-    if let Some(modal) = &returns.location_modal {
+    if let Some(modal) = returns.location_modal.as_ref().filter(|_| rights.manage) {
         out.push(&render_location_modal(modal)?);
     }
-    if let Some(modal) = &returns.resolve_modal {
+    if let Some(modal) = returns.resolve_modal.as_ref().filter(|_| can_retry) {
         out.push(&render_resolve_modal(modal)?);
     }
-    if let Some(modal) = &returns.acknowledge_modal {
+    if let Some(modal) = returns.acknowledge_modal.as_ref().filter(|_| can_dismiss) {
         out.push(&render_acknowledge_modal(modal)?);
     }
     Ok(out)
@@ -179,8 +196,10 @@ fn render_row(
     catalog: &Catalog,
     framed: bool,
     compact: bool,
-    manage: bool,
+    rights: ExceptionRights,
 ) -> Result<FlexRow> {
+    let can_dismiss = rights.can_dismiss_priced();
+    let can_retry = rights.can_post_priced();
     let id_str = row.id.to_string();
     let title = format!("Return #{} · Line {}", row.return_number, row.line_number);
     let return_cell = if compact {
@@ -238,30 +257,36 @@ fn render_row(
         .slot("detail", detail_slot);
     flex.dom_id = Some(format!("return-exception-row-{id_str}"));
 
-    if manage && row.status == SalesReturnStatus::Exception {
+    if row.status == SalesReturnStatus::Exception {
         let mut row_actions = Vec::new();
-        row_actions.push(render(IconButton {
-            id: &format!("retry-return-{id_str}"),
-            event: "retry_sales_return",
-            name: "id",
-            value: &id_str,
-            ..IconButton::new("arrow-path", "Retry return")
-        })?);
-        row_actions.push(render(IconButton {
-            id: &format!("resolve-return-{id_str}"),
-            event: "open_resolve_return",
-            name: "id",
-            value: &id_str,
-            ..IconButton::new("pencil", "Resolve and restock")
-        })?);
-        row_actions.push(render(IconButton {
-            id: &format!("acknowledge-return-{id_str}"),
-            event: "open_acknowledge_return",
-            name: "id",
-            value: &id_str,
-            ..IconButton::new("x-mark", "Dismiss exception")
-        })?);
-        flex.actions = buttons(row_actions)?;
+        if can_retry {
+            row_actions.push(render(IconButton {
+                id: &format!("retry-return-{id_str}"),
+                event: "retry_sales_return",
+                name: "id",
+                value: &id_str,
+                ..IconButton::new("arrow-path", "Retry return")
+            })?);
+            row_actions.push(render(IconButton {
+                id: &format!("resolve-return-{id_str}"),
+                event: "open_resolve_return",
+                name: "id",
+                value: &id_str,
+                ..IconButton::new("pencil", "Resolve and restock")
+            })?);
+        }
+        if can_dismiss {
+            row_actions.push(render(IconButton {
+                id: &format!("acknowledge-return-{id_str}"),
+                event: "open_acknowledge_return",
+                name: "id",
+                value: &id_str,
+                ..IconButton::new("x-mark", "Dismiss exception")
+            })?);
+        }
+        if !row_actions.is_empty() {
+            flex.actions = buttons(row_actions)?;
+        }
     }
 
     Ok(flex)

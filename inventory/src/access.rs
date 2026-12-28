@@ -119,6 +119,14 @@ pub(crate) async fn valuation_writable(
     writable(client, scope, company_id).await
 }
 
+pub(crate) async fn stock_writable(
+    client: &(impl GenericClient + Sync),
+    scope: &Scope,
+    company_id: i64,
+) -> Result<(), Error> {
+    writable_for(client, scope, company_id, crate::contributions::STOCK_POST).await
+}
+
 // Valuation is tenant-scoped. Decide once for a whole page of already
 // authorized stock records, including a page spanning several companies.
 pub(crate) async fn show_costs(

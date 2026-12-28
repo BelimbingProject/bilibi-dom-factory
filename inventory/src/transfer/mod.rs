@@ -376,6 +376,7 @@ pub(crate) async fn retry_on(
     resolution: &ResolveWarehouseTransfer,
 ) -> Result<WarehouseTransfer, Error> {
     access::writable(tx.sql(), scope, company_id).await?;
+    access::stock_writable(tx.sql(), scope, company_id).await?;
     let row = fetch_on(tx.sql(), scope.tenant(), company_id, id, true).await?;
     if !matches!(
         row.status,

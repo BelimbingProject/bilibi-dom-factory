@@ -282,6 +282,7 @@ impl Inventory {
             |tx| {
                 async {
                 access::writable(tx.sql(), scope, company_id).await?;
+                access::stock_writable(tx.sql(), scope, company_id).await?;
                 let found_company: Option<i64> = tx
                     .sql()
                     .query_opt(
@@ -511,6 +512,7 @@ impl Inventory {
             .ok_or(Error::TransactionNotFound)?
             .get(0);
         access::writable(tx.sql(), scope, company_id).await?;
+        access::stock_writable(tx.sql(), scope, company_id).await?;
         let row = tx
             .sql()
             .query_opt(

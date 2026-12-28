@@ -128,6 +128,20 @@ impl<'a> Ctx<'a> {
             .allowed)
     }
 
+    async fn can_in(&self, db: &Db, company_id: Option<i64>, capability: &str) -> Result<bool> {
+        let Some(company_id) = company_id.filter(|id| *id > 0) else {
+            return Ok(false);
+        };
+        let client = db.get().await?;
+        match bilibi_company::authorize_work_target(&**client, self.scope, company_id, capability)
+            .await
+        {
+            Ok(_) => Ok(true),
+            Err(Error::Forbidden | Error::NotFound | Error::Invalid) => Ok(false),
+            Err(error) => Err(error),
+        }
+    }
+
     async fn can_view(&self, db: &bilibi_database::Db) -> Result<bool> {
         self.can(db, CONFIGURATION_VIEW).await
     }

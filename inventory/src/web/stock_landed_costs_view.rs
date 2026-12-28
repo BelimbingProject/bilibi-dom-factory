@@ -12,9 +12,10 @@ use super::{
 use crate::{money::StockMoney, LandedCostEvent, LandedCostEventKind, LandedCostEventStatus};
 use bilibi_database::{Db, Result};
 use bilibi_ui::{
-    choices, list_state::PageCounts, status_badge, BadgeKind, Button, ButtonVariant, Card, Cell,
-    EmptyState, Fact, Facts, Field, FilterToolbar, FlexRow, FlexTable, Form, Html, IconButton,
-    InputKind, ListState, Modal, ModalWidth, Pagination, RecordLink, TableEmpty, ToolbarControl,
+    choices, list_state::PageCounts, status_badge, Alert, BadgeKind, Button, ButtonVariant, Card,
+    Cell, EmptyState, Fact, Facts, Field, FilterToolbar, FlexRow, FlexTable, Form, Html,
+    IconButton, InputKind, ListState, Modal, ModalWidth, Pagination, RecordLink, StatusKind,
+    TableEmpty, ToolbarControl,
 };
 
 pub(super) async fn render_tab(
@@ -46,6 +47,20 @@ pub(super) async fn render_tab(
         body: summary_body,
         ..Card::default()
     })?);
+
+    if !manage
+        && landed_costs
+            .rows
+            .iter()
+            .any(|row| row.status == LandedCostEventStatus::Exception)
+    {
+        out.push(&render(Alert {
+            kind: StatusKind::Info,
+            id: "landed-cost-exception-access",
+            class: "mt-4",
+            body: text("Retrying or dismissing a landed cost exception needs Finance."),
+        })?);
+    }
 
     let form = list.filters_form();
     let status_filter = form
@@ -141,7 +156,7 @@ pub(super) async fn render_tab(
         ..Card::default()
     })?);
 
-    if let Some(modal) = &landed_costs.acknowledge_modal {
+    if let Some(modal) = landed_costs.acknowledge_modal.as_ref().filter(|_| manage) {
         out.push(&render_acknowledge_modal(modal)?);
     }
     Ok(out)

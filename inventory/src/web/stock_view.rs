@@ -14,6 +14,27 @@ use bilibi_ui::{
 };
 use std::collections::HashMap;
 
+#[derive(Clone, Copy)]
+pub(super) struct ExceptionRights {
+    pub(super) manage: bool,
+    pub(super) costs: bool,
+    pub(super) post: bool,
+}
+
+impl ExceptionRights {
+    pub(super) fn can_dismiss_priced(self) -> bool {
+        self.manage && self.costs
+    }
+
+    pub(super) fn can_post_priced(self) -> bool {
+        self.manage && self.costs && self.post
+    }
+
+    pub(super) fn can_post_transfer(self) -> bool {
+        self.manage && self.post
+    }
+}
+
 pub(super) async fn render(page: &mut Stock, db: &Db, ctx: &Ctx<'_>) -> Result<String> {
     let manage = ctx.can_manage(db).await?;
     let post = ctx.can(db, crate::contributions::STOCK_POST).await?;
@@ -131,6 +152,17 @@ pub(super) async fn render(page: &mut Stock, db: &Db, ctx: &Ctx<'_>) -> Result<S
     })?;
 
     if exceptions_tab {
+        let rights = ExceptionRights {
+            manage,
+            costs,
+            post: ctx
+                .can_in(
+                    db,
+                    page.exceptions.company_id,
+                    crate::contributions::STOCK_POST,
+                )
+                .await?,
+        };
         body.push(
             &super::stock_exceptions_view::render_tab(
                 &mut page.exceptions,
@@ -140,7 +172,7 @@ pub(super) async fn render(page: &mut Stock, db: &Db, ctx: &Ctx<'_>) -> Result<S
                 &page.list,
                 &page.catalog,
                 page.framed,
-                manage,
+                rights,
             )
             .await?,
         );
@@ -167,6 +199,17 @@ pub(super) async fn render(page: &mut Stock, db: &Db, ctx: &Ctx<'_>) -> Result<S
     }
 
     if transfers_tab {
+        let rights = ExceptionRights {
+            manage,
+            costs,
+            post: ctx
+                .can_in(
+                    db,
+                    page.transfers.company_id,
+                    crate::contributions::STOCK_POST,
+                )
+                .await?,
+        };
         body.push(
             &super::stock_transfers_view::render_tab(
                 &mut page.transfers,
@@ -176,7 +219,7 @@ pub(super) async fn render(page: &mut Stock, db: &Db, ctx: &Ctx<'_>) -> Result<S
                 &page.list,
                 &page.catalog,
                 page.framed,
-                manage,
+                rights,
             )
             .await?,
         );
@@ -193,6 +236,17 @@ pub(super) async fn render(page: &mut Stock, db: &Db, ctx: &Ctx<'_>) -> Result<S
     }
 
     if returns_tab {
+        let rights = ExceptionRights {
+            manage,
+            costs,
+            post: ctx
+                .can_in(
+                    db,
+                    page.returns.company_id,
+                    crate::contributions::STOCK_POST,
+                )
+                .await?,
+        };
         body.push(
             &super::stock_returns_view::render_tab(
                 &mut page.returns,
@@ -202,7 +256,7 @@ pub(super) async fn render(page: &mut Stock, db: &Db, ctx: &Ctx<'_>) -> Result<S
                 &page.list,
                 &page.catalog,
                 page.framed,
-                manage,
+                rights,
             )
             .await?,
         );
@@ -237,7 +291,7 @@ pub(super) async fn render(page: &mut Stock, db: &Db, ctx: &Ctx<'_>) -> Result<S
                 ctx,
                 &page.list,
                 page.framed,
-                manage,
+                manage && costs,
             )
             .await?,
         );

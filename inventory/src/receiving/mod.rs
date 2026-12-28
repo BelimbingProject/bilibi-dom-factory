@@ -155,6 +155,17 @@ pub struct PurchaseReceipt {
     pub updated_at: SystemTime,
 }
 
+impl PurchaseReceipt {
+    pub(crate) fn moves_stock(&self) -> bool {
+        self.kind == PurchaseReceiptKind::Receipt
+            && self
+                .received_quantity
+                .trim()
+                .parse::<Decimal>()
+                .is_ok_and(|quantity| quantity > Decimal::ZERO)
+    }
+}
+
 #[derive(Clone, Debug, Default)]
 pub struct ResolvePurchaseReceipt {
     pub item_id: Option<i64>,
@@ -388,6 +399,9 @@ pub(crate) async fn retry_on(
 ) -> Result<PurchaseReceipt, Error> {
     access::valuation_writable(tx.sql(), scope, company_id).await?;
     let row = fetch_on(tx.sql(), scope.tenant(), company_id, id, true).await?;
+    if row.moves_stock() {
+        access::stock_writable(tx.sql(), scope, company_id).await?;
+    }
     if !matches!(
         row.status,
         PurchaseReceiptStatus::Exception | PurchaseReceiptStatus::Pending

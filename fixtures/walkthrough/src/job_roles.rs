@@ -3,7 +3,8 @@ use bilibi_authz::grants::{Assignment, Direct, Grants};
 use bilibi_database::{Db, MutationBoundary};
 use bilibi_factory_inventory::{
     ClosePeriodRequest, CostBasisRequest, Decimal, IdentityKind, Inventory, MaterialTyping,
-    NewIdentity, NewItem, NewLocation, NewUnit, PostingRequest, StockLine,
+    NewIdentity, NewItem, NewLocation, NewUnit, PostingRequest, ResolveSalesReturn,
+    ResolveWarehouseTransfer, StockLine,
 };
 use bilibi_factory_product_definition::{
     NewDefinition, NewResource, NewResourceType, ProductDefinition,
@@ -519,6 +520,32 @@ async fn main() -> Result<(), Error> {
                 .await,
         );
     }
+    denied(
+        "Finance retrying a sales return without stock posting",
+        stock
+            .retry_sales_return(db, &finance, 1, 1, &ResolveSalesReturn::default())
+            .await,
+    );
+    denied(
+        "Finance retrying a warehouse transfer without stock posting",
+        stock
+            .retry_warehouse_transfer(db, &finance, 1, 1, &ResolveWarehouseTransfer::default())
+            .await,
+    );
+    denied(
+        "Warehouse retrying a warehouse transfer without configuration manage",
+        stock
+            .retry_warehouse_transfer(db, &warehouse, 1, 1, &ResolveWarehouseTransfer::default())
+            .await,
+    );
+    denied(
+        "Finance retrying a delivery deduction without stock posting",
+        stock.retry_delivery_deduction(db, &finance, 1, 1).await,
+    );
+    denied(
+        "Warehouse retrying a delivery deduction without configuration manage",
+        stock.retry_delivery_deduction(db, &warehouse, 1, 1).await,
+    );
     let preview = stock
         .preview_period_closing(db, &finance, 1, 2026, 1)
         .await?;

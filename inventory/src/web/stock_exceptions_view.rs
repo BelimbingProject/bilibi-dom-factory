@@ -9,6 +9,7 @@ use super::{
         AcknowledgeForm, ReceivingExceptions, ReceivingLocationForm, ResolveForm,
         ACKNOWLEDGE_FIELDS, RECEIVING_LOCATION_FIELDS, RESOLVE_FIELDS,
     },
+    stock_view::ExceptionRights,
     text,
     valuation_shared::format_quantity,
     Ctx, Pages,
@@ -16,9 +17,10 @@ use super::{
 use crate::{PurchaseReceipt, PurchaseReceiptKind, PurchaseReceiptStatus};
 use bilibi_database::{Db, Error, Result};
 use bilibi_ui::{
-    choices, list_state::PageCounts, status_badge, BadgeKind, Button, ButtonVariant, Card, Cell,
-    EmptyState, Fact, Facts, Field, FilterToolbar, FlexRow, FlexTable, Form, Html, IconButton,
-    InputKind, ListState, Modal, ModalWidth, Pagination, RecordLink, TableEmpty, ToolbarControl,
+    choices, list_state::PageCounts, status_badge, Alert, BadgeKind, Button, ButtonVariant, Card,
+    Cell, EmptyState, Fact, Facts, Field, FilterToolbar, FlexRow, FlexTable, Form, Html,
+    IconButton, InputKind, ListState, Modal, ModalWidth, Pagination, RecordLink, StatusKind,
+    TableEmpty, ToolbarControl,
 };
 
 pub(super) async fn render_tab(
@@ -29,8 +31,10 @@ pub(super) async fn render_tab(
     list: &ListState,
     catalog: &Catalog,
     framed: bool,
-    manage: bool,
+    rights: ExceptionRights,
 ) -> Result<Html> {
+    let can_dismiss = rights.can_dismiss_priced();
+    let can_post_retry = rights.can_post_priced();
     let display = super::valuation_shared::display_context(pages, db, ctx.scope).await?;
     let _ = exceptions
         .columns
@@ -39,7 +43,7 @@ pub(super) async fn render_tab(
     let mut out = Html::EMPTY;
     let default_loc_label = exceptions.default_location.as_deref().unwrap_or("Not set");
     let mut facts_actions = Vec::new();
-    if manage && exceptions.company_id.is_some() {
+    if rights.manage && exceptions.company_id.is_some() {
         facts_actions.push(action(
             "stock-receiving-location-btn",
             "Set receiving location",
@@ -71,6 +75,30 @@ pub(super) async fn render_tab(
         body: summary_body,
         ..Card::default()
     })?);
+
+    let has_stock_exception = exceptions
+        .rows
+        .iter()
+        .any(|row| row.status == PurchaseReceiptStatus::Exception && row.moves_stock());
+    let has_exception = exceptions
+        .rows
+        .iter()
+        .any(|row| row.status == PurchaseReceiptStatus::Exception);
+    if has_stock_exception && !can_post_retry {
+        out.push(&render(Alert {
+            kind: StatusKind::Info,
+            id: "receiving-exception-access",
+            class: "mt-4",
+            body: text("Retrying or resolving a receipt exception needs both Finance and a stock-posting job such as Warehouse."),
+        })?);
+    } else if has_exception && !can_dismiss {
+        out.push(&render(Alert {
+            kind: StatusKind::Info,
+            id: "receiving-exception-access",
+            class: "mt-4",
+            body: text("Retrying a reversal or dismissing a receiving exception needs Finance."),
+        })?);
+    }
 
     let form = list.filters_form();
     let status_filter = form.get("receipt_status").map(String::as_str).unwrap_or("");
@@ -108,7 +136,7 @@ pub(super) async fn render_tab(
     let rows = exceptions
         .rows
         .iter()
-        .map(|row| render_row(row, &display, catalog, framed, compact, manage))
+        .map(|row| render_row(row, &display, catalog, framed, compact, rights))
         .collect::<Result<Vec<_>>>()?;
 
     let empty = if exceptions.company_id.is_none() {
@@ -150,7 +178,7 @@ pub(super) async fn render_tab(
     table.suggestions = exceptions.columns.flex_suggestions();
     table.caption = "Purchase receiving log";
     table.framed = false;
-    table.actions = manage;
+    table.actions = can_dismiss;
     if exceptions.rows.is_empty() {
         table.empty = Some(TableEmpty::State(empty));
     }
@@ -162,13 +190,17 @@ pub(super) async fn render_tab(
         ..Card::default()
     })?);
 
-    if let Some(modal) = &exceptions.location_modal {
+    if let Some(modal) = exceptions.location_modal.as_ref().filter(|_| rights.manage) {
         out.push(&render_location_modal(modal)?);
     }
-    if let Some(modal) = &exceptions.resolve_modal {
+    if let Some(modal) = exceptions.resolve_modal.as_ref().filter(|_| can_post_retry) {
         out.push(&render_resolve_modal(modal)?);
     }
-    if let Some(modal) = &exceptions.acknowledge_modal {
+    if let Some(modal) = exceptions
+        .acknowledge_modal
+        .as_ref()
+        .filter(|_| can_dismiss)
+    {
         out.push(&render_acknowledge_modal(modal)?);
     }
     Ok(out)
@@ -180,8 +212,10 @@ fn render_row(
     catalog: &Catalog,
     framed: bool,
     compact: bool,
-    manage: bool,
+    rights: ExceptionRights,
 ) -> Result<FlexRow> {
+    let can_dismiss = rights.can_dismiss_priced();
+    let can_post_retry = rights.can_post_priced();
     let id_str = row.id.to_string();
     let kind_word = match row.kind {
         PurchaseReceiptKind::Receipt => "Receipt",
@@ -252,16 +286,23 @@ fn render_row(
         .slot("detail", detail_slot);
     flex.dom_id = Some(format!("receiving-exception-row-{id_str}"));
 
-    if manage && row.status == PurchaseReceiptStatus::Exception {
+    if row.status == PurchaseReceiptStatus::Exception {
+        let can_retry = if row.moves_stock() {
+            can_post_retry
+        } else {
+            can_dismiss
+        };
         let mut row_actions = Vec::new();
-        row_actions.push(render(IconButton {
-            id: &format!("retry-exception-{id_str}"),
-            event: "retry_purchase_receipt",
-            name: "id",
-            value: &id_str,
-            ..IconButton::new("arrow-path", "Retry receipt")
-        })?);
-        if row.kind == PurchaseReceiptKind::Receipt {
+        if can_retry {
+            row_actions.push(render(IconButton {
+                id: &format!("retry-exception-{id_str}"),
+                event: "retry_purchase_receipt",
+                name: "id",
+                value: &id_str,
+                ..IconButton::new("arrow-path", "Retry receipt")
+            })?);
+        }
+        if can_post_retry && row.moves_stock() {
             row_actions.push(render(IconButton {
                 id: &format!("resolve-exception-{id_str}"),
                 event: "open_resolve_exception",
@@ -270,14 +311,18 @@ fn render_row(
                 ..IconButton::new("pencil", "Resolve and post")
             })?);
         }
-        row_actions.push(render(IconButton {
-            id: &format!("acknowledge-exception-{id_str}"),
-            event: "open_acknowledge_exception",
-            name: "id",
-            value: &id_str,
-            ..IconButton::new("x-mark", "Dismiss exception")
-        })?);
-        flex.actions = buttons(row_actions)?;
+        if can_dismiss {
+            row_actions.push(render(IconButton {
+                id: &format!("acknowledge-exception-{id_str}"),
+                event: "open_acknowledge_exception",
+                name: "id",
+                value: &id_str,
+                ..IconButton::new("x-mark", "Dismiss exception")
+            })?);
+        }
+        if !row_actions.is_empty() {
+            flex.actions = buttons(row_actions)?;
+        }
     }
 
     Ok(flex)

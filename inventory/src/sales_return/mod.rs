@@ -431,6 +431,7 @@ impl Inventory {
         resolution: &ResolveSalesReturn,
     ) -> Result<SalesReturn, Error> {
         access::valuation_writable(tx.sql(), scope, company_id).await?;
+        access::stock_writable(tx.sql(), scope, company_id).await?;
         let row = fetch_on(tx.sql(), scope.tenant(), company_id, id, true).await?;
         if row.status == SalesReturnStatus::Posted || row.status == SalesReturnStatus::Acknowledged
         {
