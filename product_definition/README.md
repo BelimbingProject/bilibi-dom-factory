@@ -26,7 +26,7 @@ test. A finished item becomes a Core product only by a definition that names it.
 Every read takes a sealed scope and company, requires
 `factory.product-definition.configuration.view`, and checks the live company.
 Every write rechecks `.manage` and the authorized writable company inside
-`MutationBoundary`. Both capabilities belong to `tenant_owner`.
+`MutationBoundary`. Engineering and Tenant Owner hold both grants. Production reads definitions and resources. Assign Engineering to the people who publish formulas and routings on the Core product page. See [Factory upgrade notes](../inventory/README.md#upgrade-notes-for-agents).
 The exceptions are the sealed sibling reads: [production import reads](#production-import-reads)
 and `get_execution_resource_on`, which reads a resource inside a sibling's already
 authorized write without `.view`, given a registered Inventory `PostingAuthority`

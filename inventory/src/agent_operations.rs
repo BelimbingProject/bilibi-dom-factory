@@ -819,7 +819,7 @@ macro_rules! read {
 }
 macro_rules! write {
     ($key:literal, $title:literal, $summary:literal, [$($keyword:literal),*], $input:ident, $output:ident, $handler:expr) => {
-        Operation { key:$key, title:$title, summary:$summary, keywords:&[$($keyword),*], capability:match $handler { Write::LocationCreate => CONFIGURATION_MANAGE, Write::Post(kind) => ledger::posting_key(kind, false) }, input:$input, output:$output, handler:Handler::SafeWrite(&$handler), channels:Channels::Every, step_up:&[] }
+        Operation { key:$key, title:$title, summary:$summary, keywords:&[$($keyword),*], capability: const { match $handler { Write::LocationCreate => CONFIGURATION_MANAGE, Write::Post(kind) => ledger::posting_key(kind, false) } }, input:$input, output:$output, handler:Handler::SafeWrite(&$handler), channels:Channels::Every, step_up:&[] }
     };
 }
 

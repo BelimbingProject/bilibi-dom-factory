@@ -399,7 +399,12 @@ macro_rules! read {
                 "lot",
                 "inventory",
             ],
-            capability: VALUATION_VIEW,
+            capability: const {
+                match Read::$handler {
+                    Read::ReturnLocation => crate::contributions::CONFIGURATION_VIEW,
+                    _ => VALUATION_VIEW,
+                }
+            },
             input: $input,
             output: $output,
             handler: Handler::Read(&Read::$handler),
