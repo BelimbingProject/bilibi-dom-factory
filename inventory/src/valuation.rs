@@ -146,19 +146,7 @@ pub(crate) async fn get_valuation(
     item_id: i64,
     as_of: Option<&str>,
 ) -> Result<MaterialValuationDetail, Error> {
-    access::readable(client, scope, company).await?;
-    get_valuation_authorized(client, settings, currencies, scope, company, item_id, as_of).await
-}
-
-pub(crate) async fn get_valuation_authorized(
-    client: &(impl GenericClient + Sync),
-    settings: &Settings,
-    currencies: &Currencies,
-    scope: &Scope,
-    company: i64,
-    item_id: i64,
-    as_of: Option<&str>,
-) -> Result<MaterialValuationDetail, Error> {
+    access::valuation(client, scope, company).await?;
     let as_of = as_of.map(valid_iso_date).transpose()?;
     let timezone = settings::valuation_timezone(client, settings, scope, company).await?;
     let (material_id, _) = materials::fetch(client, scope, company, item_id, "").await?;
@@ -272,7 +260,7 @@ impl Inventory {
         page: Option<(&str, i64)>,
     ) -> Result<(Vec<CostEntry>, u64), Error> {
         let limit = crate::limit(filter.limit)?;
-        access::readable(client, scope, company).await?;
+        access::valuation(client, scope, company).await?;
         let timezone = settings::valuation_timezone(client, &self.settings, scope, company).await?;
         let from = filter
             .from_date
@@ -343,7 +331,7 @@ impl Inventory {
         limit: i64,
         page: Option<(&str, i64)>,
     ) -> Result<(Vec<MaterialValuation>, u64), Error> {
-        access::readable(client, scope, company).await?;
+        access::valuation(client, scope, company).await?;
         let timezone = settings::valuation_timezone(client, &self.settings, scope, company).await?;
         let as_of = as_of.map(valid_iso_date).transpose()?;
         let (search, offset) = page.unwrap_or(("", 0));

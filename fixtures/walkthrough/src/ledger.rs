@@ -317,12 +317,12 @@ pub(super) async fn run(
         "viewer cannot post (even a replay)",
         inventory.record_receipt(db, viewer, 1, &receipt).await,
     );
-    client.execute("INSERT INTO principal_capabilities(tenant_id,user_id,capability,is_allowed) VALUES($1,$2,'factory.inventory.configuration.manage',false)", &[&manager.tenant(),&manager.user()]).await?;
+    client.execute("INSERT INTO principal_capabilities(tenant_id,user_id,capability,is_allowed) VALUES($1,$2,'factory.inventory.stock.post',false)", &[&manager.tenant(),&manager.user()]).await?;
     refused(
         "revoked grant on existing scope refuses replay",
         inventory.record_receipt(db, manager, 1, &receipt).await,
     );
-    client.execute("DELETE FROM principal_capabilities WHERE tenant_id=$1 AND user_id=$2 AND capability='factory.inventory.configuration.manage'", &[&manager.tenant(),&manager.user()]).await?;
+    client.execute("DELETE FROM principal_capabilities WHERE tenant_id=$1 AND user_id=$2 AND capability='factory.inventory.stock.post'", &[&manager.tenant(),&manager.user()]).await?;
     show(
         "restored grant on same scope replays",
         inventory.record_receipt(db, manager, 1, &receipt).await?.id,

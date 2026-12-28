@@ -288,7 +288,7 @@ pub(crate) async fn get_on(
     company_id: i64,
     id: i64,
 ) -> Result<LandedCostEvent, Error> {
-    access::readable(client, scope, company_id).await?;
+    access::valuation(client, scope, company_id).await?;
     fetch_on(client, scope.tenant(), company_id, id, false).await
 }
 
@@ -309,7 +309,7 @@ pub(crate) async fn list_on(
     limit: Option<i64>,
     offset: Option<i64>,
 ) -> Result<(Vec<LandedCostEvent>, u64), Error> {
-    access::readable(client, scope, company_id).await?;
+    access::valuation(client, scope, company_id).await?;
     let limit = crate::limit(limit)?;
     let offset = offset.unwrap_or(0).max(0);
     let status_text = status.map(LandedCostEventStatus::as_str);
@@ -475,7 +475,7 @@ impl Inventory {
         company_id: i64,
         id: i64,
     ) -> Result<LandedCostEvent, Error> {
-        access::writable(tx.sql(), scope, company_id).await?;
+        access::valuation_writable(tx.sql(), scope, company_id).await?;
         let row = fetch_on(tx.sql(), scope.tenant(), company_id, id, true).await?;
         if matches!(
             row.status,
@@ -527,7 +527,7 @@ impl Inventory {
         id: i64,
         reason: &str,
     ) -> Result<LandedCostEvent, Error> {
-        access::writable(tx.sql(), scope, company_id).await?;
+        access::valuation_writable(tx.sql(), scope, company_id).await?;
         let row = fetch_on(tx.sql(), scope.tenant(), company_id, id, true).await?;
         if matches!(
             row.status,

@@ -14,6 +14,7 @@ use bilibi_ui::{
 
 pub(super) async fn render(page: &Movement, db: &Db, ctx: &Ctx<'_>) -> Result<String> {
     let manage = ctx.can_manage(db).await?;
+    let post = ctx.can(db, crate::contributions::STOCK_POST).await?;
     let display = super::valuation_shared::display_context(&page.pages, db, ctx.scope).await?;
     let back = super::render(BackLink {
         href: "/factory/stock",
@@ -170,19 +171,28 @@ pub(super) async fn render(page: &Movement, db: &Db, ctx: &Ctx<'_>) -> Result<St
         })?);
     }
     if let Some(form) = &page.posting {
-        facts.push(&posting_view::posting_modal(form, &page.catalog)?);
+        facts.push(&posting_view::posting_modal(form, &page.catalog, manage)?);
     }
     if let Some(form) = &page.location {
         facts.push(&posting_view::location_modal(form)?);
     }
-    let actions = if manage {
-        super::buttons(vec![
-            action("movement-count", "Count", "open_count", None)?,
-            action("movement-transfer", "Transfer", "open_transfer", None)?,
-            action("movement-issue", "Issue", "open_issue", None)?,
-        ])?
-    } else {
+    let mut buttons = Vec::new();
+    if manage {
+        buttons.push(action("movement-count", "Count", "open_count", None)?);
+    }
+    if post {
+        buttons.push(action(
+            "movement-transfer",
+            "Transfer",
+            "open_transfer",
+            None,
+        )?);
+        buttons.push(action("movement-issue", "Issue", "open_issue", None)?);
+    }
+    let actions = if buttons.is_empty() {
         Html::EMPTY
+    } else {
+        super::buttons(buttons)?
     };
     posting_view::shell(
         "movement-page",

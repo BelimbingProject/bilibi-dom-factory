@@ -1,7 +1,7 @@
 //! Company units of measure (Bilimbi `Inventory.list_units/3`, `get_unit/3`,
 //! `create_unit/3`, `rename_unit/4`, `retire_unit/3`).
 use crate::{
-    access::{readable, writable},
+    access::{catalog_writable, readable},
     error::{Error, FieldError},
     limit,
 };
@@ -140,7 +140,7 @@ pub(crate) async fn create(
     company_id: i64,
     new: &NewUnit,
 ) -> Result<Unit, Error> {
-    writable(tx.sql(), scope, company_id).await?;
+    catalog_writable(tx.sql(), scope, company_id).await?;
     let code = new.code.trim().to_owned();
     let name = new.name.clone();
     let mut errors = Vec::new();
@@ -198,7 +198,7 @@ pub(crate) async fn rename(
     unit_id: i64,
     name: &str,
 ) -> Result<Unit, Error> {
-    writable(tx.sql(), scope, company_id).await?;
+    catalog_writable(tx.sql(), scope, company_id).await?;
     let before = fetch(tx.sql(), scope, company_id, unit_id, "FOR UPDATE").await?;
     if before.retired {
         return Err(Error::UnitRetired);
@@ -234,7 +234,7 @@ pub(crate) async fn retire(
     company_id: i64,
     unit_id: i64,
 ) -> Result<Unit, Error> {
-    writable(tx.sql(), scope, company_id).await?;
+    catalog_writable(tx.sql(), scope, company_id).await?;
     let before = fetch(tx.sql(), scope, company_id, unit_id, "FOR UPDATE").await?;
     if before.retired {
         return Err(Error::UnitRetired);

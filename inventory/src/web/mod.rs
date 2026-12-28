@@ -5,8 +5,7 @@
 //! `/factory/stock/{id}`, `/factory/lots` and `/factory/lots/{id}`.
 //!
 //! Every page is a mounted state over the [`Inventory`] facade. The route guard
-//! checks `factory.inventory.configuration.view` on each request and live event;
-//! each write-shaped event checks `…configuration.manage`, then calls the shared
+//! checks the page read key. Each write checks its action and calls the shared
 //! operation. The owner rechecks that capability inside the transaction. Lists
 //! are the shared `FlexTable` over built-in `ListColumns`. Units, material types
 //! and conversions have no sort. Conversions, Materials, Stock
@@ -127,6 +126,20 @@ impl<'a> Ctx<'a> {
         Ok(bilibi_authz::decide(&**client, self.scope, capability)
             .await?
             .allowed)
+    }
+
+    async fn can_in(&self, db: &Db, company_id: Option<i64>, capability: &str) -> Result<bool> {
+        let Some(company_id) = company_id.filter(|id| *id > 0) else {
+            return Ok(false);
+        };
+        let client = db.get().await?;
+        match bilibi_company::authorize_work_target(&**client, self.scope, company_id, capability)
+            .await
+        {
+            Ok(_) => Ok(true),
+            Err(Error::Forbidden | Error::NotFound | Error::Invalid) => Ok(false),
+            Err(error) => Err(error),
+        }
     }
 
     async fn can_view(&self, db: &bilibi_database::Db) -> Result<bool> {

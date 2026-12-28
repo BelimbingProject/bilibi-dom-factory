@@ -5,7 +5,7 @@
 //! material uses it; its code and name can change later too, and retirement
 //! keeps existing references readable.
 use crate::{
-    access::{readable, writable},
+    access::{catalog_writable, readable},
     accounting_events::InventoryRole,
     error::{Error, FieldError},
     limit,
@@ -208,7 +208,7 @@ pub(crate) async fn create(
     company_id: i64,
     new: &NewMaterialType,
 ) -> Result<MaterialType, Error> {
-    writable(tx.sql(), scope, company_id).await?;
+    catalog_writable(tx.sql(), scope, company_id).await?;
     let definitions = property::normalize(&new.property_definitions)?;
     let code = new.code.trim().to_uppercase();
     let name = new.name.clone();
@@ -242,7 +242,7 @@ pub(crate) async fn update(
     material_type_id: i64,
     update: &MaterialTypeUpdate,
 ) -> Result<MaterialType, Error> {
-    writable(tx.sql(), scope, company_id).await?;
+    catalog_writable(tx.sql(), scope, company_id).await?;
     let before = fetch(tx.sql(), scope, company_id, material_type_id, "FOR UPDATE").await?;
     if before.retired {
         return Err(Error::MaterialTypeRetired);
@@ -298,7 +298,7 @@ pub(crate) async fn retire(
     company_id: i64,
     material_type_id: i64,
 ) -> Result<MaterialType, Error> {
-    writable(tx.sql(), scope, company_id).await?;
+    catalog_writable(tx.sql(), scope, company_id).await?;
     let before = fetch(tx.sql(), scope, company_id, material_type_id, "FOR UPDATE").await?;
     if before.retired {
         return Err(Error::MaterialTypeRetired);

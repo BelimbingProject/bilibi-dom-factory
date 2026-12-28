@@ -90,7 +90,7 @@ pub(crate) async fn read_authorized(
     id: i64,
 ) -> Result<Balance, Error> {
     let tenant = scope.tenant();
-    ledger::read(client, tenant, company, id).await?;
+    ledger::read(client, tenant, company, id, false).await?;
     let unit = |row: &tokio_postgres::Row| Unit {
         id: row.get("unit_id"),
         company_id: company,

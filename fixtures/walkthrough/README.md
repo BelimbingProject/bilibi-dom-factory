@@ -14,7 +14,7 @@ BILIBI_FACTORY_FIXTURE=disposable \
   cargo run --bin factory-pages
 ```
 
-Sign in at the exact `APP_ORIGIN` as `manager@example.test` or `viewer@example.test`, using the Platform walkthrough password. The manager has Factory configuration, capture and supervisor permissions; the viewer can read the Factory routes and has no Factory writes. Both belong to Company 001. Existing direct grants still take precedence, including denies installed by other walkthroughs.
+Sign in at the exact `APP_ORIGIN` as `manager@example.test` or `viewer@example.test`, using the Platform walkthrough password. The manager has Factory configuration, catalogue, posting, valuation, capture and supervisor permissions; the viewer can read the non-valuation Factory routes (not `/factory/valuation` or `/factory/closings`) and has no Factory writes. Both belong to Company 001. Existing direct grants still take precedence, including denies installed by other walkthroughs.
 
 Set `BILIBI_ENV=development` for the disposable walkthrough commands too. Their permission-change proofs use authenticated administrative grants; the current Platform otherwise requires an enrolled second factor for those writes.
 

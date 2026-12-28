@@ -278,13 +278,38 @@ impl TransferExceptions {
         }
 
         if !ctx.can_manage(db).await? {
-            notice.denied("resolve warehouse transfer exceptions");
+            self.resolve_modal = None;
+            self.acknowledge_modal = None;
+            notice.denied(
+                if matches!(
+                    name,
+                    "open_acknowledge_transfer_exception" | "acknowledge_warehouse_transfer"
+                ) {
+                    "dismiss warehouse transfer exceptions"
+                } else {
+                    "resolve warehouse transfer exceptions"
+                },
+            );
             return Ok(false);
         }
         let Some(company_id) = self.company_id.or(ctx.desk) else {
             notice.say("Select a company to manage transfer exceptions.");
             return Ok(false);
         };
+        if matches!(
+            name,
+            "retry_warehouse_transfer"
+                | "open_resolve_transfer_exception"
+                | "refresh_resolve_transfer_exception"
+                | "resolve_warehouse_transfer"
+        ) && !ctx
+            .can_in(db, Some(company_id), crate::contributions::STOCK_POST)
+            .await?
+        {
+            self.resolve_modal = None;
+            notice.denied("resolve warehouse transfer exceptions");
+            return Ok(false);
+        }
 
         match name {
             "retry_warehouse_transfer" => {

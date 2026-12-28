@@ -3,7 +3,7 @@
 use crate::{
     agent_operations::{integer, inventory, limit, optional, refuse},
     agent_valuation::instant,
-    contributions::{CONFIGURATION_MANAGE, CONFIGURATION_VIEW, RETURN_LOCATION_KEY},
+    contributions::{CONFIGURATION_MANAGE, RETURN_LOCATION_KEY, VALUATION_VIEW},
     sales_return::{self, ResolveSalesReturn, SalesReturn},
     settings, Decimal,
 };
@@ -399,7 +399,12 @@ macro_rules! read {
                 "lot",
                 "inventory",
             ],
-            capability: CONFIGURATION_VIEW,
+            capability: const {
+                match Read::$handler {
+                    Read::ReturnLocation => crate::contributions::CONFIGURATION_VIEW,
+                    _ => VALUATION_VIEW,
+                }
+            },
             input: $input,
             output: $output,
             handler: Handler::Read(&Read::$handler),
@@ -489,7 +494,7 @@ inventory::submit! { Contribution::new(DEFINITIONS, "factory/inventory.sales_ret
         title: "Commerce sales returns and exceptions",
         summary: "Automatic stock intake from Commerce sales returns into the dedicated Sales return location, valuing from the original delivery issue or effective-date WACD.",
         keywords: &["sales return", "return", "exception", "location", "lot", "inventory"],
-        capability: CONFIGURATION_VIEW,
+        capability: VALUATION_VIEW,
         body: "Inventory subscribes to Commerce sales.return_received v1 and v2 events and restocks manufactured and bought-in goods matched as on delivery into the configured Sales return location (never into the sellable Finished goods issue location automatically). Returns are valued at the original delivery deduction's cost when present or effective-date WACD, and, with no lot_code, return into the original delivered lot only when a single lot was deducted and the return quantity is no more than what was taken from that lot less what earlier returns already put back. A return of everything the order item issued from several lots puts each lot back at its booked cost, one movement for each delivery. Any other return creates RET-<return_number>-<line_number> for lot-tracked materials.\n\nLines that cannot be posted automatically (missing Sales return location, damaged/inspection flag, missing conversion, or retired material) land in exception status and appear on Stock -> Return exceptions and via factory.inventory.sales_return.list(status: \"exception\"). Configure factory.inventory.return_location.configure and call factory.inventory.sales_return.retry, or dismiss with factory.inventory.sales_return.acknowledge.",
     }],
 }) }

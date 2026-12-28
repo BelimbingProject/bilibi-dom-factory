@@ -155,6 +155,17 @@ pub struct PurchaseReceipt {
     pub updated_at: SystemTime,
 }
 
+impl PurchaseReceipt {
+    pub(crate) fn moves_stock(&self) -> bool {
+        self.kind == PurchaseReceiptKind::Receipt
+            && self
+                .received_quantity
+                .trim()
+                .parse::<Decimal>()
+                .is_ok_and(|quantity| quantity > Decimal::ZERO)
+    }
+}
+
 #[derive(Clone, Debug, Default)]
 pub struct ResolvePurchaseReceipt {
     pub item_id: Option<i64>,
@@ -295,7 +306,7 @@ pub(crate) async fn get_on(
     company_id: i64,
     id: i64,
 ) -> Result<PurchaseReceipt, Error> {
-    access::readable(client, scope, company_id).await?;
+    access::valuation(client, scope, company_id).await?;
     fetch_on(client, scope.tenant(), company_id, id, false).await
 }
 
@@ -344,7 +355,7 @@ pub(crate) async fn list_page(
     limit: i64,
     offset: i64,
 ) -> Result<(Vec<PurchaseReceipt>, u64), Error> {
-    access::readable(client, scope, company_id).await?;
+    access::valuation(client, scope, company_id).await?;
     let limit = limit.clamp(1, crate::MAXIMUM_LIMIT);
     let offset = offset.max(0);
     let status = match status.map(str::trim).filter(|value| !value.is_empty()) {
@@ -386,8 +397,11 @@ pub(crate) async fn retry_on(
     id: i64,
     resolution: &ResolvePurchaseReceipt,
 ) -> Result<PurchaseReceipt, Error> {
-    access::writable(tx.sql(), scope, company_id).await?;
+    access::valuation_writable(tx.sql(), scope, company_id).await?;
     let row = fetch_on(tx.sql(), scope.tenant(), company_id, id, true).await?;
+    if row.moves_stock() {
+        access::stock_writable(tx.sql(), scope, company_id).await?;
+    }
     if !matches!(
         row.status,
         PurchaseReceiptStatus::Exception | PurchaseReceiptStatus::Pending
@@ -407,7 +421,7 @@ pub(crate) async fn acknowledge_on(
     id: i64,
     reason: &str,
 ) -> Result<PurchaseReceipt, Error> {
-    access::writable(tx.sql(), scope, company_id).await?;
+    access::valuation_writable(tx.sql(), scope, company_id).await?;
     let reason = reason.trim();
     if reason.is_empty() {
         return Err(invalid("reason", "can't be blank"));

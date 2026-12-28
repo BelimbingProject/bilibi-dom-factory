@@ -9,6 +9,7 @@ use super::{
         AcknowledgeTransferForm, ResolveTransferForm, TransferExceptions,
         ACKNOWLEDGE_TRANSFER_FIELDS, RESOLVE_TRANSFER_FIELDS,
     },
+    stock_view::ExceptionRights,
     text,
     valuation_shared::format_quantity,
     Ctx, Pages,
@@ -16,9 +17,10 @@ use super::{
 use crate::{WarehouseTransfer, WarehouseTransferKind, WarehouseTransferStatus};
 use bilibi_database::{Db, Error, Result};
 use bilibi_ui::{
-    choices, list_state::PageCounts, status_badge, BadgeKind, Button, ButtonVariant, Card, Cell,
-    EmptyState, Fact, Facts, Field, FilterToolbar, FlexRow, FlexTable, Form, Html, IconButton,
-    InputKind, ListState, Modal, ModalWidth, Pagination, RecordLink, TableEmpty, ToolbarControl,
+    choices, list_state::PageCounts, status_badge, Alert, BadgeKind, Button, ButtonVariant, Card,
+    Cell, EmptyState, Fact, Facts, Field, FilterToolbar, FlexRow, FlexTable, Form, Html,
+    IconButton, InputKind, ListState, Modal, ModalWidth, Pagination, RecordLink, StatusKind,
+    TableEmpty, ToolbarControl,
 };
 
 pub(super) async fn render_tab(
@@ -29,8 +31,9 @@ pub(super) async fn render_tab(
     list: &ListState,
     catalog: &Catalog,
     framed: bool,
-    manage: bool,
+    rights: ExceptionRights,
 ) -> Result<Html> {
+    let can_retry = rights.can_post_transfer();
     let display = super::valuation_shared::display_context(pages, db, ctx.scope).await?;
     let _ = transfers
         .columns
@@ -51,6 +54,19 @@ pub(super) async fn render_tab(
         body: summary_body,
         ..Card::default()
     })?);
+
+    let has_exception = transfers
+        .rows
+        .iter()
+        .any(|row| row.status == WarehouseTransferStatus::Exception);
+    if has_exception && !can_retry {
+        out.push(&render(Alert {
+            kind: StatusKind::Info,
+            id: "transfer-exception-access",
+            class: "",
+            body: text("Retrying or resolving a transfer exception needs both Finance and a stock-posting job such as Warehouse."),
+        })?);
+    }
 
     let form = list.filters_form();
     let status_filter = form
@@ -90,7 +106,7 @@ pub(super) async fn render_tab(
     let rows = transfers
         .rows
         .iter()
-        .map(|row| render_row(row, &display, catalog, framed, compact, manage))
+        .map(|row| render_row(row, &display, catalog, framed, compact, rights))
         .collect::<Result<Vec<_>>>()?;
 
     let empty = if transfers.company_id.is_none() {
@@ -132,7 +148,7 @@ pub(super) async fn render_tab(
     table.suggestions = transfers.columns.flex_suggestions();
     table.caption = "Warehouse transfer log";
     table.framed = false;
-    table.actions = manage;
+    table.actions = rights.manage;
     if transfers.rows.is_empty() {
         table.empty = Some(TableEmpty::State(empty));
     }
@@ -144,10 +160,14 @@ pub(super) async fn render_tab(
         ..Card::default()
     })?);
 
-    if let Some(modal) = &transfers.resolve_modal {
+    if let Some(modal) = transfers.resolve_modal.as_ref().filter(|_| can_retry) {
         out.push(&render_resolve_modal(modal)?);
     }
-    if let Some(modal) = &transfers.acknowledge_modal {
+    if let Some(modal) = transfers
+        .acknowledge_modal
+        .as_ref()
+        .filter(|_| rights.manage)
+    {
         out.push(&render_acknowledge_modal(modal)?);
     }
     Ok(out)
@@ -200,8 +220,10 @@ fn render_row(
     catalog: &Catalog,
     framed: bool,
     compact: bool,
-    manage: bool,
+    rights: ExceptionRights,
 ) -> Result<FlexRow> {
+    let manage = rights.manage;
+    let can_retry = rights.can_post_transfer();
     let id_str = row.id.to_string();
     let title = kind_title(row);
     let transfer_cell = if compact {
@@ -276,32 +298,38 @@ fn render_row(
         .slot("detail", detail_slot);
     flex.dom_id = Some(format!("transfer-exception-row-{id_str}"));
 
-    if manage && row.status == WarehouseTransferStatus::Exception {
+    if row.status == WarehouseTransferStatus::Exception {
         let mut row_actions = Vec::new();
-        row_actions.push(render(IconButton {
-            id: &format!("retry-transfer-exception-{id_str}"),
-            event: "retry_warehouse_transfer",
-            name: "id",
-            value: &id_str,
-            ..IconButton::new("arrow-path", "Retry transfer")
-        })?);
-        if row.quantity.is_some() {
+        if can_retry {
             row_actions.push(render(IconButton {
-                id: &format!("resolve-transfer-exception-{id_str}"),
-                event: "open_resolve_transfer_exception",
+                id: &format!("retry-transfer-exception-{id_str}"),
+                event: "retry_warehouse_transfer",
                 name: "id",
                 value: &id_str,
-                ..IconButton::new("pencil", "Resolve and post")
+                ..IconButton::new("arrow-path", "Retry transfer")
+            })?);
+            if row.quantity.is_some() {
+                row_actions.push(render(IconButton {
+                    id: &format!("resolve-transfer-exception-{id_str}"),
+                    event: "open_resolve_transfer_exception",
+                    name: "id",
+                    value: &id_str,
+                    ..IconButton::new("pencil", "Resolve and post")
+                })?);
+            }
+        }
+        if manage {
+            row_actions.push(render(IconButton {
+                id: &format!("acknowledge-transfer-exception-{id_str}"),
+                event: "open_acknowledge_transfer_exception",
+                name: "id",
+                value: &id_str,
+                ..IconButton::new("x-mark", "Dismiss exception")
             })?);
         }
-        row_actions.push(render(IconButton {
-            id: &format!("acknowledge-transfer-exception-{id_str}"),
-            event: "open_acknowledge_transfer_exception",
-            name: "id",
-            value: &id_str,
-            ..IconButton::new("x-mark", "Dismiss exception")
-        })?);
-        flex.actions = buttons(row_actions)?;
+        if !row_actions.is_empty() {
+            flex.actions = buttons(row_actions)?;
+        }
     }
 
     Ok(flex)

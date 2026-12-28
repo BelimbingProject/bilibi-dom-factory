@@ -227,7 +227,7 @@ pub(crate) async fn trace_authorized(
         .iter()
         .map(|identity| identity.source_transaction_id)
         .collect();
-    let receipts = ledger::read_selected(client, tenant, company, "SELECT id FROM factory_inventory_transactions WHERE tenant_id=$1 AND company_id=$2 AND kind='receipt' AND id=ANY($3) ORDER BY id", &[&sources]).await?;
+    let receipts = ledger::read_selected(client, scope, company, "SELECT id FROM factory_inventory_transactions WHERE tenant_id=$1 AND company_id=$2 AND kind='receipt' AND id=ANY($3) ORDER BY id", &[&sources]).await?;
     Ok(Trace {
         root,
         identities,
@@ -244,7 +244,7 @@ pub(crate) async fn draws(
     id: i64,
 ) -> Result<Vec<MaterialTransaction>, Error> {
     let identity = get(client, scope, company, id).await?;
-    ledger::read_selected(client, scope.tenant(), company, "SELECT t.id FROM factory_inventory_transactions t WHERE t.tenant_id=$1 AND t.company_id=$2 AND t.kind IN ('consumption','transform') AND EXISTS(SELECT 1 FROM factory_inventory_transaction_entries e WHERE e.company_id=t.company_id AND e.transaction_id=t.id AND e.role='stock' AND e.identity_id=$3 AND e.native_quantity<0) ORDER BY t.id", &[&identity.id]).await
+    ledger::read_selected(client, scope, company, "SELECT t.id FROM factory_inventory_transactions t WHERE t.tenant_id=$1 AND t.company_id=$2 AND t.kind IN ('consumption','transform') AND EXISTS(SELECT 1 FROM factory_inventory_transaction_entries e WHERE e.company_id=t.company_id AND e.transaction_id=t.id AND e.role='stock' AND e.identity_id=$3 AND e.native_quantity<0) ORDER BY t.id", &[&identity.id]).await
 }
 
 /// One lot or unit on the lots list. `status` is `available` while any stock

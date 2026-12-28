@@ -49,6 +49,19 @@ pub(super) enum PostAction {
 }
 
 impl PostAction {
+    pub(super) fn key(self) -> &'static str {
+        use crate::TransactionKind;
+        crate::ledger::posting_key(
+            match self {
+                Self::Receipt => TransactionKind::Receipt,
+                Self::Transfer => TransactionKind::Transfer,
+                Self::Issue => TransactionKind::Consumption,
+                Self::Count => TransactionKind::Correction,
+            },
+            false,
+        )
+    }
+
     pub(super) fn title(self) -> &'static str {
         match self {
             Self::Receipt => "Receive stock",
@@ -328,7 +341,7 @@ fn modal_from_inventory(error: crate::Error) -> Result<ModalErrors> {
 
 async fn commit(form: &mut PostForm, db: &mut Db, ctx: &Ctx<'_>, credential: &str) -> Result<bool> {
     form.errors = ModalErrors::default();
-    if !ctx.can_manage(db).await? {
+    if !ctx.can(db, form.action.key()).await? {
         form.errors.banner = Some(bilibi_ui::forbidden(&form.action.title().to_lowercase()));
         return Ok(false);
     }
@@ -629,7 +642,7 @@ pub(super) async fn on_event(
 ) -> Result<bool> {
     let name = event(value)?;
     if let Some(action) = handled_open(name) {
-        if !ctx.can_manage(db).await? {
+        if !ctx.can(db, action.key()).await? {
             notice.denied(&action.title().to_lowercase());
             return Ok(false);
         }

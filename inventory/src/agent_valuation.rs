@@ -7,7 +7,7 @@ use crate::{
         company_schema, id_schema, integer, inventory, limit, limit_schema, location_json, object,
         one, optional, refuse, unit_json,
     },
-    contributions::{CONFIGURATION_MANAGE, CONFIGURATION_VIEW},
+    contributions::{CONFIGURATION_MANAGE, VALUATION_VIEW},
     ClosePeriodRequest, ClosingLine, ClosingPreview, ClosingPreviewLine, CostBasisRequest,
     CostEntry, CostEntryFilter, CostEntryKind, Decimal, LocationValuation, MaterialValuation,
     MaterialValuationDetail, PeriodClosing, PeriodClosingSummary, PlannedCostAdjustment,
@@ -449,7 +449,7 @@ impl WriteHandler for ValuationWrite {
                         .record_cost_basis_on(tx, scope, company, &request)
                         .await
                         .map_err(refuse)?;
-                    let after = crate::valuation::get_valuation_authorized(
+                    let after = crate::valuation::get_valuation(
                         tx.sql(),
                         &inv.settings,
                         &inv.currencies,
@@ -695,7 +695,7 @@ fn closing_output() -> Value {
 
 macro_rules! read {
     ($key:literal, $title:literal, $summary:literal, [$($keyword:literal),*], $input:ident, $output:ident, $handler:expr) => {
-        Operation { key:$key, title:$title, summary:$summary, keywords:&[$($keyword),*], capability:CONFIGURATION_VIEW, input:$input, output:$output, handler:Handler::Read(&$handler), channels:Channels::Every, step_up:&[] }
+        Operation { key:$key, title:$title, summary:$summary, keywords:&[$($keyword),*], capability:VALUATION_VIEW, input:$input, output:$output, handler:Handler::Read(&$handler), channels:Channels::Every, step_up:&[] }
     };
 }
 macro_rules! write {

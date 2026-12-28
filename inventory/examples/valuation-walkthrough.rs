@@ -61,6 +61,10 @@ bilibi_walkthrough_fixture::inventory::submit! {
                     capabilities: &[
                         "factory.inventory.configuration.view",
                         "factory.inventory.configuration.manage",
+                        "factory.inventory.catalog.manage",
+                        "factory.inventory.stock.post",
+                        "factory.inventory.production.post",
+                        "factory.inventory.valuation.view",
                         "commerce.inventory.item.create",
                         "commerce.inventory.item.list",
                         "commerce.inventory.item.view",
@@ -74,6 +78,7 @@ bilibi_walkthrough_fixture::inventory::submit! {
                     grant_all: false,
                     capabilities: &[
                         "factory.inventory.configuration.view",
+                        "factory.inventory.valuation.view",
                         "commerce.inventory.item.list",
                         "commerce.inventory.item.view",
                     ],
@@ -5543,13 +5548,23 @@ async fn main() -> Result<(), BoxError> {
             && cur_plan["valid"] == false,
     )?;
 
-    // Manage-only caller without configuration.view can preview and commit cost_basis.record.
+    let manage_only_ops = vec![PlannedOperation {
+        key: "factory.inventory.cost_basis.record".into(),
+        input: json!({
+            "company_id": c2,
+            "request_id": "c2-manage-only-cost-basis",
+            "transaction_entry_id": conv_entry.id,
+            "extended_cost": "1050.00",
+            "evidence": "INV-MANAGE-ONLY",
+            "reason": "Manage-only settlement verification",
+        }),
+    }];
     grants
         .set_direct(
             db,
             &admin.scope,
             manager.scope.user(),
-            "factory.inventory.configuration.view",
+            "factory.inventory.valuation.view",
             Some(bilibi_authz::grants::Direct::Deny),
         )
         .await?;
@@ -5564,31 +5579,54 @@ async fn main() -> Result<(), BoxError> {
     let closing_preview_denied = inv
         .preview_period_closing(db, &manager.scope, c2, 2026, 10)
         .await;
+    let closing_write_denied = plans
+        .preview(db, &manager.browser, &c2_oct_agent_op)
+        .await?;
+    let cost_basis_write_denied = plans
+        .preview(db, &manager.browser, &manage_only_ops)
+        .await?;
+    grants
+        .set_direct(
+            db,
+            &admin.scope,
+            manager.scope.user(),
+            "factory.inventory.valuation.view",
+            None,
+        )
+        .await?;
+    check(
+        "valuation reads and valuation write previews require valuation.view",
+        view_denied.is_err()
+            && matches!(
+                closing_preview_denied,
+                Err(InvError::Access(bilibi_database::Error::Forbidden))
+            )
+            && closing_write_denied["valid"] == false
+            && closing_write_denied["results"][0]["valid"] == false
+            && cost_basis_write_denied["valid"] == false
+            && cost_basis_write_denied["results"][0]["valid"] == false,
+    )?;
+
+    grants
+        .set_direct(
+            db,
+            &admin.scope,
+            manager.scope.user(),
+            "factory.inventory.configuration.view",
+            Some(bilibi_authz::grants::Direct::Deny),
+        )
+        .await?;
     let stale_manage_review = plans
         .preview(db, &manager.browser, &c2_oct_agent_op)
         .await?;
     let stale_fields = &stale_manage_review["results"][0]["error"]["fields"];
     check(
-        "manage-only stale closing gives a digest error without preview figures",
-        matches!(
-            closing_preview_denied,
-            Err(InvError::Access(bilibi_database::Error::Forbidden))
-        ) && stale_manage_review["valid"] == false
+        "stale closing gives a digest error without configuration.view",
+        stale_manage_review["valid"] == false
             && stale_fields
                 .as_object()
                 .is_some_and(|fields| fields.len() == 1 && fields.contains_key("preview_digest")),
     )?;
-    let manage_only_ops = vec![PlannedOperation {
-        key: "factory.inventory.cost_basis.record".into(),
-        input: json!({
-            "company_id": c2,
-            "request_id": "c2-manage-only-cost-basis",
-            "transaction_entry_id": conv_entry.id,
-            "extended_cost": "1050.00",
-            "evidence": "INV-MANAGE-ONLY",
-            "reason": "Manage-only settlement verification",
-        }),
-    }];
     let manage_only_review = plans
         .preview(db, &manager.browser, &manage_only_ops)
         .await?;
@@ -5605,9 +5643,8 @@ async fn main() -> Result<(), BoxError> {
         )
         .await?;
     check(
-        "cost_basis.record plan preview and commit succeed with manage-only capability",
-        view_denied.is_err()
-            && manage_only_review["valid"] == true
+        "cost_basis.record plan preview and commit succeed with valuation.view and configuration.manage",
+        manage_only_review["valid"] == true
             && manage_only_review["results"][0]["valid"] == true
             && eq_dec(
                 manage_only_commit["results"][0]["result"]["result"]["extended_cost"]

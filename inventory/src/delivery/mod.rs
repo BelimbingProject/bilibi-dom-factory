@@ -282,6 +282,7 @@ impl Inventory {
             |tx| {
                 async {
                 access::writable(tx.sql(), scope, company_id).await?;
+                access::stock_writable(tx.sql(), scope, company_id).await?;
                 let found_company: Option<i64> = tx
                     .sql()
                     .query_opt(
@@ -511,6 +512,7 @@ impl Inventory {
             .ok_or(Error::TransactionNotFound)?
             .get(0);
         access::writable(tx.sql(), scope, company_id).await?;
+        access::stock_writable(tx.sql(), scope, company_id).await?;
         let row = tx
             .sql()
             .query_opt(
@@ -526,7 +528,14 @@ impl Inventory {
                     "has already been settled and cannot be retried",
                 ));
             }
-            return ledger::read(tx.sql(), tenant, company_id, transaction_id).await;
+            return ledger::read(
+                tx.sql(),
+                tenant,
+                company_id,
+                transaction_id,
+                access::show_costs(tx.sql(), scope).await?,
+            )
+            .await;
         }
         let item_id: i64 = row.get("item_id");
         let material = tx

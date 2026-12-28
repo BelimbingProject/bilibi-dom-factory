@@ -21,7 +21,12 @@ pub(crate) const ITEM_VIEW: &str = "commerce.inventory.item.view";
 pub(crate) const MANAGE_ALL: &str = "commerce.inventory.manage";
 pub(crate) const CONFIGURATION_VIEW: &str = "factory.inventory.configuration.view";
 pub(crate) const CONFIGURATION_MANAGE: &str = "factory.inventory.configuration.manage";
-const CAPABILITIES: [&str; 7] = [
+pub(crate) const CATALOG_MANAGE: &str = "factory.inventory.catalog.manage";
+pub(crate) const STOCK_POST: &str = "factory.inventory.stock.post";
+pub(crate) const PRODUCTION_POST: &str = "factory.inventory.production.post";
+pub(crate) const VALUATION_VIEW: &str = "factory.inventory.valuation.view";
+
+const CAPABILITIES: &[&str] = &[
     ITEM_CREATE,
     ITEM_LIST,
     ITEM_UPDATE,
@@ -29,6 +34,10 @@ const CAPABILITIES: [&str; 7] = [
     MANAGE_ALL,
     CONFIGURATION_VIEW,
     CONFIGURATION_MANAGE,
+    CATALOG_MANAGE,
+    STOCK_POST,
+    PRODUCTION_POST,
+    VALUATION_VIEW,
 ];
 
 /// The settings naming a company's item status vocabulary and default item
@@ -58,10 +67,39 @@ macro_rules! provenance {
 // `tenant_owner` receives the whole set, as Bilimbi's role map grants it.
 inventory::submit! { Contribution::new(VOCABULARY, "factory/inventory", provenance!(), &VocabularyContribution {
     domains: &["commerce", "factory"],
-    verbs: &[],
-    capabilities: &[C::tenant(ITEM_CREATE), C::tenant(ITEM_LIST), C::tenant(ITEM_UPDATE), C::tenant(ITEM_VIEW), C::tenant(MANAGE_ALL), C::tenant(CONFIGURATION_VIEW), C::tenant(CONFIGURATION_MANAGE)],
-    roles: &[RoleDefinition { code: "tenant_owner", name: "Tenant Owner", description: "Contributed system role; reconciled explicitly", grant_all: false, capabilities: &CAPABILITIES }, RoleDefinition::staff(&CAPABILITIES)],
-    system_principals: &[SystemPrincipalDefinition { name: DELIVERY_PRINCIPAL, capabilities: &[CONFIGURATION_MANAGE, bilibi_product::VIEW] }],
+    verbs: &["post"],
+    capabilities: &[
+        C::tenant(ITEM_CREATE), C::company(ITEM_LIST), C::tenant(ITEM_UPDATE),
+        C::company(ITEM_VIEW), C::tenant(MANAGE_ALL), C::company(CONFIGURATION_VIEW),
+        C::tenant(CONFIGURATION_MANAGE), C::tenant(CATALOG_MANAGE),
+        C::company(STOCK_POST), C::tenant(PRODUCTION_POST), C::tenant(VALUATION_VIEW),
+    ],
+    roles: &[
+        RoleDefinition::extension("tenant_owner", CAPABILITIES),
+        RoleDefinition::extension("engineering", &[CONFIGURATION_VIEW, CATALOG_MANAGE, ITEM_CREATE, ITEM_LIST, ITEM_UPDATE, ITEM_VIEW]),
+        RoleDefinition::extension("production", &[CONFIGURATION_VIEW, ITEM_LIST, ITEM_VIEW, PRODUCTION_POST]),
+        // Supply Chain and Finance contribute the same codes and names. Authz
+        // unions the grants, and a standalone mount still has each assignable
+        // role.
+        RoleDefinition {
+            code: "warehouse", name: "Warehouse",
+            description: "Receive goods, transfer stock, pick and pack shipments.",
+            grant_all: false, capabilities: &[CONFIGURATION_VIEW, ITEM_LIST, ITEM_VIEW, STOCK_POST],
+        },
+        RoleDefinition {
+            code: "finance", name: "Finance",
+            description: "Keep the books, issue invoices, pay suppliers, post payroll, approve journals and close periods.",
+            grant_all: false,
+            capabilities: &[
+                CONFIGURATION_VIEW,
+                ITEM_LIST,
+                ITEM_VIEW,
+                VALUATION_VIEW,
+                CONFIGURATION_MANAGE,
+            ],
+        },
+    ],
+    system_principals: &[SystemPrincipalDefinition { name: DELIVERY_PRINCIPAL, capabilities: &[CONFIGURATION_MANAGE, STOCK_POST, bilibi_product::VIEW] }],
 }) }
 inventory::submit! { Contribution::new(OPTIONAL_CAPABILITIES, "factory-inventory:supply_chain_purchasing", provenance!(), &OptionalCapabilities {
     principal: DELIVERY_PRINCIPAL,
@@ -113,7 +151,7 @@ bilibi_menu::contribute!(
     MenuItem::page("production.valuation", "Valuation", "/factory/valuation")
         .company_scoped()
         .under("production")
-        .requires(Requirement::Capability(CONFIGURATION_VIEW))
+        .requires(Requirement::Capability(VALUATION_VIEW))
         .order(25)
 );
 
@@ -180,13 +218,15 @@ inventory::submit! { Contribution::new(DEFINITIONS, RETURN_LOCATION_KEY, provena
     editor: Some(Editor { group: "Factory", label: "Sales return location", help: "Location code holding Commerce sales returns until inspected, such as RETURNS, or leave empty to hold them as exceptions.", capability: Some(CONFIGURATION_MANAGE), reveal_duration_ms: 5_000 }),
 })) }
 
-// Inventory pages behind the configuration view capability. Each is checked
-// again on every live event.
+// Keep the route and live checks aligned.
 macro_rules! page {
     ($id:literal, $path:literal, $operation:literal) => {
+        page!($id, $path, $operation, CONFIGURATION_VIEW);
+    };
+    ($id:literal, $path:literal, $operation:literal, $key:ident) => {
         inventory::submit! { Contribution::new(ROUTES, $id, provenance!(), &Route { company_scope: bilibi_module_registry::contributions::CompanyScope::Company,
             method: Method::Get, path: $path, service: crate::web::SERVICE, operation: $operation,
-            access: Access::Capability(CONFIGURATION_VIEW), framed: true,
+            access: Access::Capability($key), framed: true,
         }) }
     };
 }
@@ -209,12 +249,14 @@ page!(
 page!(
     "factory/inventory.valuation",
     "/factory/valuation",
-    "valuation"
+    "valuation",
+    VALUATION_VIEW
 );
 page!(
     "factory/inventory.closings",
     "/factory/closings",
-    "closings"
+    "closings",
+    VALUATION_VIEW
 );
 page!("factory/inventory.stock", "/factory/stock", "stock");
 page!(

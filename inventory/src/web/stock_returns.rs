@@ -291,14 +291,51 @@ impl ReturnExceptions {
             _ => {}
         }
 
+        let is_location_event = matches!(
+            name,
+            "open_return_location" | "refresh_return_location" | "save_return_location"
+        );
         if !ctx.can_manage(db).await? {
-            notice.denied("resolve sales return exceptions");
+            self.location_modal = None;
+            self.resolve_modal = None;
+            self.acknowledge_modal = None;
+            notice.denied(if is_location_event {
+                "configure the sales return location"
+            } else {
+                "resolve sales return exceptions"
+            });
             return Ok(false);
         }
         let Some(company_id) = self.company_id.or(ctx.desk) else {
             notice.say("Select a company to manage sales return exceptions.");
             return Ok(false);
         };
+        if !is_location_event && !ctx.can(db, crate::contributions::VALUATION_VIEW).await? {
+            self.resolve_modal = None;
+            self.acknowledge_modal = None;
+            notice.denied(
+                if matches!(name, "open_acknowledge_return" | "acknowledge_sales_return") {
+                    "dismiss sales return exceptions"
+                } else {
+                    "resolve sales return exceptions"
+                },
+            );
+            return Ok(false);
+        }
+        if matches!(
+            name,
+            "retry_sales_return"
+                | "open_resolve_return"
+                | "refresh_resolve_return"
+                | "resolve_sales_return"
+        ) && !ctx
+            .can_in(db, Some(company_id), crate::contributions::STOCK_POST)
+            .await?
+        {
+            self.resolve_modal = None;
+            notice.denied("resolve sales return exceptions");
+            return Ok(false);
+        }
 
         match name {
             "open_return_location" => {

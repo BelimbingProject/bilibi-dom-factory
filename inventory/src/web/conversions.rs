@@ -318,7 +318,7 @@ impl Conversions {
                 }
             }
             "open_publish" => {
-                if !ctx.can_manage(db).await? {
+                if !ctx.can(db, crate::contributions::CATALOG_MANAGE).await? {
                     self.publish = None;
                     self.units.clear();
                     self.notice.denied("manage conversions");
@@ -333,7 +333,7 @@ impl Conversions {
                 }
             }
             "save_conversion" => {
-                if !ctx.can_manage(db).await? {
+                if !ctx.can(db, crate::contributions::CATALOG_MANAGE).await? {
                     self.publish = None;
                     self.notice.denied("manage conversions");
                     return Ok(());
@@ -424,7 +424,7 @@ impl Conversions {
     }
 
     pub(super) async fn render(&self, db: &bilibi_database::Db, ctx: &Ctx<'_>) -> Result<String> {
-        let manage = ctx.can_manage(db).await?;
+        let manage = ctx.can(db, crate::contributions::CATALOG_MANAGE).await?;
         let rows = self
             .materials
             .iter()
@@ -471,7 +471,11 @@ impl Conversions {
         } else {
             EmptyState::missing(
                 "No materials",
-                "Register a material before defining conversions.",
+                if manage {
+                    "Register a material before defining conversions."
+                } else {
+                    ""
+                },
             )
         };
         let none = rows.is_empty();
@@ -514,7 +518,7 @@ impl Conversions {
             PageVariant::List,
             Header {
                 title: text("Conversions"),
-                subtitle: "The new factor applies from now on.",
+                subtitle: "New factors apply only to future movements.",
                 ..Header::default()
             },
             "conversion-error",
@@ -550,7 +554,11 @@ impl Conversions {
         if none {
             table.empty = Some(TableEmpty::State(EmptyState::missing(
                 "No conversions",
-                "Publish the first factor for this material.",
+                if manage {
+                    "Publish the first factor for this material."
+                } else {
+                    ""
+                },
             )));
         }
         let heading_actions = if manage {

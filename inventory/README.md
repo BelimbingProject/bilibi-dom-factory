@@ -24,52 +24,52 @@ and a company ID; the company must be live and inside the scope's tenant.
 | `item_settings`, `item_setting_overrides`, `item_settings_and_overrides` | `factory.inventory.configuration.view` | effective settings (company, then tenant), the company's own overrides, and both derived together from one resolved value per setting |
 | `configure_item_settings` | `…configuration.manage` | statuses and default currency as one write; `None` removes an override |
 | `list_units`, `search_unit_choices`, `get_unit` | `…configuration.view` | ordered by code; limit 100 by default, 500 at most. `search_unit_choices` matches active units by code or name and keeps every selected id |
-| `create_unit`, `rename_unit`, `retire_unit` | `…configuration.manage` | a code is unique per company and stable; a retired unit takes no rename or second retirement |
+| `create_unit`, `rename_unit`, `retire_unit` | `…catalog.manage` | a code is unique per company and stable; a retired unit takes no rename or second retirement |
 | `list_locations`, `get_location` | `…configuration.view` | ordered by code |
 | `create_location` | `…configuration.manage` | the code is trimmed and upper-cased; optional default `cost_center` (trimmed, 1–64 characters) |
 | `list_items`, `list_items_by_ids`, `search_item_choices` | `commerce.inventory.item.list` | ordered by SKU, optionally of one status, or by item IDs. `search_item_choices` matches SKU or title and keeps every selected id |
 | `get_item`, `get_item_by_sku` | `commerce.inventory.item.view` | a SKU is looked up trimmed and upper-cased |
 | `create_item` | `commerce.inventory.item.create` | Belimbing's create rules and the company's item settings (below) |
 | `list_material_types`, `get_material_type` | `…configuration.view` | ordered by code |
-| `create_material_type`, `update_material_type`, `retire_material_type` | `…configuration.manage` | code upper-cased and unique per company; optional default `inventory_role`; definitions fixed once a material uses the type |
+| `create_material_type`, `update_material_type`, `retire_material_type` | `…catalog.manage` | code upper-cased and unique per company; optional default `inventory_role`; definitions fixed once a material uses the type |
 | `list_materials`, `list_materials_page_in`, `list_materials_by_ids`, `get_material` | `…configuration.view` | by item; listed by SKU, or by item IDs. The page method searches SKU or name and returns the count of every match. `list_materials` stays capped at 500 |
-| `register_material` | `…configuration.manage` | an existing item, once, in an active native unit, with an optional active type and its values |
-| `create_material` | `…configuration.manage` and `commerce.inventory.item.create` | the item and its material in one write |
-| `update_material` | `…configuration.manage` and `commerce.inventory.item.update` | the item's title, description, status, notes and currency (locked once transactions exist), and the values for its type, replaced whole |
-| `set_material_lot_tracked` | `…configuration.manage` | toggles whether incoming purchase receipts require a lot identity for the material |
-| `set_material_inventory_role` | `…configuration.manage` | sets or clears a material's per-material inventory asset account role override (`raw_material`, `work_in_progress`, `finished_goods`) |
-| `retire_material` | `…configuration.manage` | keeps its history readable |
-| `define_conversion` | `…configuration.manage` | the next version of one unit's factor to the native unit |
+| `register_material` | `…catalog.manage` | an existing item, once, in an active native unit, with an optional active type and its values |
+| `create_material` | `…catalog.manage` and `commerce.inventory.item.create` | the item and its material in one write |
+| `update_material` | `…catalog.manage` and `commerce.inventory.item.update` | the item's title, description, status, notes and currency (locked once transactions exist), and the values for its type, replaced whole |
+| `set_material_lot_tracked` | `…catalog.manage` | toggles whether incoming purchase receipts require a lot identity for the material |
+| `set_material_inventory_role` | `…catalog.manage` | sets or clears a material's per-material inventory asset account role override (`raw_material`, `work_in_progress`, `finished_goods`) |
+| `retire_material` | `…catalog.manage` | keeps its history readable |
+| `define_conversion` | `…catalog.manage` | the next version of one unit's factor to the native unit |
 | `list_conversions`, `get_conversion` | `…configuration.view` | every version by unit code then version; the current one, or a named version |
-| `record_receipt`, `record_transfer`, `record_consumption`, `record_correction` | `…configuration.manage` | append-only, audited, idempotent postings; actors come from `Scope` |
-| `record_output`, `record_transform`, `record_production_consumption`, `record_production_correction` | `…configuration.manage` and a registered `PostingAuthority` | the four production postings (see "Posting authority") |
+| `record_receipt`, `record_transfer`, `record_consumption`, `record_correction` | `…stock.post for movements, …configuration.manage for corrections and explicit costs` | append-only, audited, idempotent postings; actors come from `Scope` |
+| `record_output`, `record_transform`, `record_production_consumption`, `record_production_correction` | `…production.post for movements, …configuration.manage for corrections` and a registered `PostingAuthority` | the four production postings (see "Posting authority") |
 | `get_transaction`, `list_transactions`, `list_transactions_page_in`, `get_stock_position` | `…configuration.view` | transaction entries and current stock; lists newest ID first, optionally by item and movement kind (`count` is a counted correction), default 100 / maximum 500. The page method searches id, evidence, SKU or name and returns the count of every match |
 | `list_stock_movements` | `…configuration.view` | stock entries effective before an instant, oldest first, paged after an entry id (default 100 / maximum 500); for a caller that replays the whole ledger, which `list_transactions` cannot serve |
 | `list_corrections`, `get_transaction_balance` | `…configuration.view` | corrections of a transaction (and of those), and its balance net of them |
 | `get_identity`, `get_identity_positions`, `trace_backward`, `trace_forward`, `list_identity_draws`, `list_identities`, `list_identities_page_in` | `…configuration.view` | lot and unit genealogy; the list carries on-hand quantity and `available` or `depleted` from stock positions. The page method searches code, SKU, name or location and returns the count of every match. `list_identities` stays capped |
-| `list_material_valuations`, `get_material_valuation`, `list_cost_entries` | `…configuration.view` | company-wide Weighted Average Date (WACD) stock valuation, per-location breakdown and append-only cost ledger entries (also `_on` connection variants) |
-| `order_cost_summary` | `…configuration.view` | per-currency material cost drawn onto an order or batch and net Work in Progress not absorbed into a finished-goods stock item (also `_on` and authority-sealed variants) |
-| `record_cost_basis` | `…configuration.manage` | append-only inflow cost-basis settlement or revision on a receipt, production output or transform output stock entry (requires `reason` when the month is closed; also `_on` transaction variant) |
-| `preview_period_closing`, `list_period_closings`, `get_period_closing` | `…configuration.view` | deterministic dry-run monthly WACD closing preview and immutable closing runs with material summary lines and posted period adjustments (also `_on` connection variants) |
-| `close_period` | `…configuration.manage` | closes an open completed calendar month or posts a superseding recalculation run (`preview_digest` required; `note` required on recalculation), recording append-only `period_adjustment` cost entries (also `_on` transaction variant) |
+| `list_material_valuations`, `get_material_valuation`, `list_cost_entries` | `…valuation.view` | company-wide Weighted Average Date (WACD) stock valuation, per-location breakdown and append-only cost ledger entries (also `_on` connection variants) |
+| `order_cost_summary` | `…valuation.view` | per-currency material cost drawn onto an order or batch and net Work in Progress not absorbed into a finished-goods stock item (also `_on` and authority-sealed variants) |
+| `record_cost_basis` | `…configuration.manage` and `…valuation.view` | append-only inflow cost-basis settlement or revision on a receipt, production output or transform output stock entry (requires `reason` when the month is closed; also `_on` transaction variant) |
+| `preview_period_closing`, `list_period_closings`, `get_period_closing` | `…valuation.view` | deterministic dry-run monthly WACD closing preview and immutable closing runs with material summary lines and posted period adjustments (also `_on` connection variants) |
+| `close_period` | `…configuration.manage` and `…valuation.view` | closes an open completed calendar month or posts a superseding recalculation run (`preview_digest` required; `note` required on recalculation), recording append-only `period_adjustment` cost entries (also `_on` transaction variant) |
 | `receiving_location`, `configure_receiving_location` | `…configuration.view` / `.manage` | default purchase receiving location code for receipts that do not name one |
-| `list_purchase_receipts`, `list_purchase_receipts_page`, `get_purchase_receipt` | `…configuration.view` | incoming Supply Chain purchase receipt lines and exceptions, newest first. The page method searches and returns the count of every match. `list_purchase_receipts` stays capped |
-| `retry_purchase_receipt`, `acknowledge_purchase_receipt` | `…configuration.manage` | retries or resolves a receiving exception (optionally overriding item, location, unit, lot code or unit cost) or dismisses it with a reason |
+| `list_purchase_receipts`, `list_purchase_receipts_page`, `get_purchase_receipt` | `…valuation.view` | incoming Supply Chain purchase receipt lines and exceptions, newest first. The page method searches and returns the count of every match. `list_purchase_receipts` stays capped |
+| `retry_purchase_receipt`, `acknowledge_purchase_receipt` | `…configuration.manage` and `…valuation.view` (plus `…stock.post` to retry a receipt that moves stock) | retries or resolves a receiving exception (optionally overriding item, location, unit, lot code or unit cost) or dismisses it with a reason |
 | `list_warehouse_transfers`, `list_warehouse_transfers_page`, `get_warehouse_transfer` | `…configuration.view` | incoming Supply Chain warehouse transfer order events and exceptions, newest first. The page method searches and returns the count of every match. `list_warehouse_transfers` stays capped |
-| `retry_warehouse_transfer`, `acknowledge_warehouse_transfer` | `…configuration.manage` | retries or resolves a warehouse transfer exception (optionally overriding item, locations, unit or lot code) or dismisses it with a reason |
+| `retry_warehouse_transfer`, `acknowledge_warehouse_transfer` | `…configuration.manage` (plus `…stock.post` for `retry_warehouse_transfer`) | retries or resolves a warehouse transfer exception (optionally overriding item, locations, unit or lot code) or dismisses it with a reason |
 | `list_delivery_deductions` | `…configuration.view` | recorded delivery deductions, newest first (optionally `pending_only` for unposted rows) |
-| `retry_delivery_deduction` | `…configuration.manage` | retries an unposted delivery deduction using the company's current issue location, unit conversion and stock |
+| `retry_delivery_deduction` | `…configuration.manage` and `…stock.post` | retries an unposted delivery deduction using the company's current issue location, unit conversion and stock |
 | `return_location`, `configure_return_location` | `…configuration.view` / `.manage` | company's Sales return location code for Commerce sales returns |
-| `list_sales_returns`, `list_sales_returns_page`, `get_sales_return` | `…configuration.view` | incoming Commerce sales return lines and exceptions, newest first. The page method searches and returns the count of every match. `list_sales_returns` stays capped |
-| `retry_sales_return`, `acknowledge_sales_return` | `…configuration.manage` | retries or resolves a sales return exception (optionally overriding item, location, unit, lot code or unit cost) or dismisses it with a reason |
-| `list_landed_costs`, `list_landed_costs_page`, `get_landed_cost` | `…configuration.view` | incoming Supply Chain landed cost allocation and reversal events and exceptions, newest first. The page method searches and returns the count of every match. `list_landed_costs` stays capped |
-| `retry_landed_cost`, `acknowledge_landed_cost` | `…configuration.manage` | retries a landed cost exception or dismisses it with a reason |
+| `list_sales_returns`, `list_sales_returns_page`, `get_sales_return` | `…valuation.view` | incoming Commerce sales return lines and exceptions, newest first. The page method searches and returns the count of every match. `list_sales_returns` stays capped |
+| `retry_sales_return`, `acknowledge_sales_return` | `…configuration.manage` and `…valuation.view` (plus `…stock.post` for `retry_sales_return`) | retries or resolves a sales return exception (optionally overriding item, location, unit, lot code or unit cost) or dismisses it with a reason |
+| `list_landed_costs`, `list_landed_costs_page`, `get_landed_cost` | `…valuation.view` | incoming Supply Chain landed cost allocation and reversal events and exceptions, newest first. The page method searches and returns the count of every match. `list_landed_costs` stays capped |
+| `retry_landed_cost`, `acknowledge_landed_cost` | `…configuration.manage` and `…valuation.view` | retries a landed cost exception or dismisses it with a reason |
 | `posting_authority_registered` | none | whether a reference is a contributed authority |
 
-Every read and write needs an explicit desk in the target company and a company that is not
-archived; it runs in one `MutationBoundary` transaction, so each change is
-audited under its table name, and the capability is checked again inside the
-transaction. A record of another company is reported as not found. Failures are
+The target must be an operating company within the caller's grants. A desk
+selects a company on the page. The facade checks the explicit target even when
+the caller has no desk there. Each write checks the capability again inside
+one `MutationBoundary` transaction and audits every affected row. A record of another company is reported as not found. Failures are
 `Error`: its texts are Bilimbi's ("Unit not found", "Code has already been
 taken", "Invalid item statuses", "Material type in use").
 
@@ -84,8 +84,7 @@ install also reaches the contracts through Bilibi's agent API
 `src/agent_identity.rs`, `src/agent_valuation.rs`, `src/agent_receiving.rs`, `src/agent_transfer.rs`, `src/agent_sales_return.rs` and `src/agent_landed_cost.rs` as `factory.inventory.*`
 operations. Every input names a `company_id`; quantities
 and conversion factors are decimal strings and results carry exact decimal
-strings, never floats. Reads need `factory.inventory.configuration.view`,
-writes `factory.inventory.configuration.manage`; each calls the facade's own
+strings, never floats. Each operation uses the grants in the facade table and calls the facade’s own
 code, so company authorization, the writable-company lock and refusal texts
 are the facade's. Every operation serves every door (`channels: every`) and
 lists no step-up: Factory declares no Base Step-up operation, as Bilimbi has
@@ -119,7 +118,7 @@ A write is a reviewed safe write: `preview` and `commit` through
 `base/agent_api.plans`, never a direct call. The preview runs the real code
 path in a transaction that rolls back, so invalid requests fail during review.
 Posting reviews show exact quantities, stock before and after, and booked
-costs, with newly assigned IDs and timestamps omitted. Settlement reviews
+costs for valuation readers, with newly assigned IDs and timestamps omitted. Settlement reviews
 show the change in cost basis and the resulting valuation. Closing reviews
 show the period figures and planned cost changes. A change to the reviewed
 state makes the plan stale. A request that repeats a recorded one reviews as
@@ -135,7 +134,7 @@ registered `PostingAuthority`, which an agent cannot hold. Production context
 keys are not in the schema, and correcting a production transaction is refused
 as `Unregistered posting authority`.
 
-The Inventory pages and AI Connect share the catalog writes for units, material types, materials and conversions; AI Connect also exposes item settings (managed in System Settings). Find the inputs and record lookups (including `material_type.get` for property definitions and `material.get` for recorded property values) in the registered `factory.inventory.catalog` guide and operation schemas ([`src/catalog_agent.rs`](src/catalog_agent.rs)). The catalog uses the same Inventory view and manage grants as the ledger operations above. Material creation and updates also require the corresponding item grant. Full write results require Inventory view access.
+The Inventory pages and AI Connect share the catalog writes for units, material types, materials and conversions; AI Connect also exposes item settings (managed in System Settings). Find the inputs and record lookups (including `material_type.get` for property definitions and `material.get` for recorded property values) in the registered `factory.inventory.catalog` guide and operation schemas ([`src/catalog_agent.rs`](src/catalog_agent.rs)). Catalog writes use `factory.inventory.catalog.manage`. Item settings use `factory.inventory.configuration.manage`. Material creation and updates also require the corresponding item grant. Full write results require Inventory view access.
 
 See the [page parity walkthrough](../fixtures/walkthrough/README.md#page-parity) for the shared writes.
 
@@ -275,7 +274,7 @@ In Stock, **Delivery shortages** appears when there are matching lines for the s
 
 Agents can read the same report with `factory.inventory.delivery_shortage.list` and `factory.inventory.configuration.view`. Pass `company_id` and optionally `limit` and `offset`. The result contains `total` and `rows` in deduction record order, oldest first. Agent rows also include the recorded failure code (`last_error`).
 
-The `factory-inventory` principal has `products.view` to verify SKU matches and `factory.inventory.configuration.manage` to post stock movements. Both work on installation. If a tenant denies the product read, the event stays pending for retry. If it denies posting, the recorded deduction remains unposted.
+The `factory-inventory` principal has `products.view` to verify SKU matches and both `factory.inventory.stock.post` and `factory.inventory.configuration.manage` for movements and adjustments. These work on installation. If a tenant denies the product read, the event stays pending for retry. If it denies posting, the recorded deduction remains unposted.
 
 The `delivery-issues` walkthrough covers bought-in lots, duplicate deliveries, service codes and mismatched products. The `sales-returns` walkthrough follows a bought-in item from receipt through delivery and return.
 
@@ -414,16 +413,28 @@ rolls back. Production Execution completes an operation this way.
 
 ## Capabilities
 
-Seven keys, verbatim from Bilimbi, all granted to `tenant_owner`: the five
-`commerce.inventory.item.*` keys are Belimbing's durable item master keys
-(`create`, `list`, `update`, `view`, plus `commerce.inventory.manage`); the
-other two are `factory.inventory.configuration.view` and `.manage`. The item
-keys gate the item master; configuration gates units, locations, settings,
-material types, materials and conversions, and a write that touches both
-needs both. Bilimbi's facade checks no capability (its pages check
-configuration only), so these facade checks are the Rust port's.
-`commerce.inventory.manage` is declared for grants in adopted databases and
-gates nothing yet.
+The [facade table](#owner-contract) lists permissions by operation. Tenant Owner holds all Factory keys. The reserved `commerce.inventory.manage` key has no operation and belongs to no job. Staff carries no Factory grants.
+
+### Upgrade notes for agents
+
+Before upgrading, list staff who currently post, maintain definitions, control orders or close periods. Include delegated agents, direct grants, team assignments and copies of Staff. Check open orders and exception queues. Run the normal migration and `seed-production`, then review any role collisions and assign jobs in Roles before resuming work. Reconciliation changes built-in permissions in place. It keeps existing assignments and creates no assignments. Check existing Warehouse and Finance assignments because they now include both applications when mounted together.
+
+| Assign to | Built-in job and work |
+| --- | --- |
+| Stock handlers | **Warehouse** (`warehouse`) reads items, quantities and lots and posts receipts, transfers and issues. Limit the job to an operating company where needed. Supply Chain and Factory contribute the same code and name. Factory alone offers the same job with only Factory rights. |
+| Controllers and accountants | **Finance** (`finance`) reads items, inventory, stock valuation, cost entries, priced exceptions and monthly previews, settles cost bases, adjusts stock counts, retries landed cost and receipt reversal exceptions, dismisses inbound exceptions, sets default exception locations and closes periods. Does not manage the catalogue or post stock or production movements, so retrying or resolving receipt, return or transfer exceptions that move stock needs both Finance and a stock-posting job such as Warehouse. Finance and Factory contribute the same code and name. Factory alone offers the same job with only Factory rights. |
+| Operators | **Production** (`production`) reads definitions and materials, completes started operations, records personal time, wastage and measurements. Includes `factory.inventory.production.post` for the stock effects of production. |
+| Material and process maintainers | **Engineering** (`engineering`) maintains items, materials, units, conversions, resource types, resources, formulas and routings. Includes Core product read access. |
+
+Assign Staff separately. Finance, Production and Engineering include tenant-wide permissions. Review their reach across the tenant before assignment. A desk selects a workplace and grants no job. Check direct denies and custom roles after reconciliation.
+
+- For custom grants, keep `factory.inventory.configuration.view` for quantity and catalogue reads. Add `factory.inventory.catalog.manage` for catalogue changes, `commerce.inventory.item.create` and `.update` for the item side, and `factory.inventory.stock.post` for ordinary movements. Add the item list and view keys for choosers.
+- **Finance** already grants `factory.inventory.valuation.view` and `factory.inventory.configuration.manage` alongside the inventory reads. For narrower custom grants, give `factory.inventory.valuation.view` alongside the inventory reads for read-only cost entries, order costs, priced exceptions and monthly previews (other readers get quantities without unit costs, extended costs or item prices, including on retries and traces), and add `factory.inventory.configuration.manage` only for explicit costs, corrections, settings, locations, exception resolution and close. Include `factory.inventory.stock.post` for receipts and for retrying or resolving purchase receipt, sales return, warehouse transfer or delivery deduction exceptions that move stock.
+- **Exception queues after upgrade.** Finance alone still retries landed cost and receipt reversal exceptions, dismisses inbound exceptions and sets default receiving or return locations. Assign both **Finance** and **Warehouse** (or another job granting `factory.inventory.stock.post` for the operating company) to anyone who needs to retry or resolve stock-moving receiving, return, transfer or delivery exceptions. Review existing custom roles and delegated agents that retry those exceptions so they hold `factory.inventory.stock.post` alongside `factory.inventory.configuration.manage` (and `factory.inventory.valuation.view` for receiving and return exceptions).
+- Use [Production Execution](../production_execution/README.md#facade) for separate order control, correction, hold and import grants. A person with several duties may hold several roles.
+- Commerce quotes call [the sales cost port](#sales-line-cost-port) as the salesperson with `commerce.sales.margin.view`. The production panel on a Commerce sales order uses the person's Factory floor read and order control grants. Core Products uses the person's Product Definition grants for the manufacturing panel. Check any Planning or integration actions that call Factory as a person against the same operation table. Commerce deliveries and returns and Supply Chain receipts, reversals, transfers and landed costs run asynchronously under the Inventory worker. Posting those events does not require giving inventory control to the sender.
+
+Run `BILIBI_FACTORY_FIXTURE=disposable cargo run --bin job-roles` from the mounted walkthrough on a freshly migrated disposable database. It assigns the installed roles explicitly, moves a priced lot across locations, settles its cost basis, previews and closes a period, completes an operation, records floor work and checks the limits of each job. Run `sales-line-cost` on another fresh database to check margin access.
 
 ## Inventory valuation and monthly closing
 
@@ -561,8 +572,7 @@ The finished-goods issue, purchase receiving and sales return locations are loca
 ## Menu
 
 Stock (`/factory/stock`), Lots (`/factory/lots`), Materials (`/factory/materials`) and Valuation (`/factory/valuation`) sit under Production, and the `production.settings`
-group ("Settings", under Production) holds Units (`/factory/units`); each needs
-`factory.inventory.configuration.view`. Open Period closings from Valuation.
+group ("Settings", under Production) holds Units (`/factory/units`); the inventory lists need `factory.inventory.configuration.view`. Valuation and Period closings need `factory.inventory.valuation.view`. Open Period closings from Valuation.
 Sibling Factory modules contribute their
 own menu items under `production` and `production.settings` (see
 [`product_definition/README.md`](../product_definition/README.md) and
@@ -570,7 +580,7 @@ own menu items under `production` and `production.settings` (see
 
 ## Pages
 
-Every route under `factory/inventory.pages` requires `factory.inventory.configuration.view` and supports framing. Each write event submits its [shared operation](#agent-operations) through `PageContracts`. The operation and its owner check write access when the event runs.
+Every route under `factory/inventory.pages` supports framing. Stock shows receiving, return and landed cost exceptions only to valuation readers, and shows exception retry and resolve controls only when the caller holds the rights required by that write (showing one line naming Finance and a stock-posting job such as Warehouse where both are needed). Each write event submits its [shared operation](#agent-operations) through `PageContracts`. The operation and its owner check write access when the event runs.
 
 | Route | Operation | What it does |
 | --- | --- | --- |

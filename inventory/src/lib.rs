@@ -6,13 +6,9 @@
 //! earlier observations, with lot and unit genealogy, and takes production
 //! postings only from a registered [`PostingAuthority`].
 //!
-//! Every operation takes the sealed [`Scope`] and a company ID. A read needs
-//! its view capability (`factory.inventory.configuration.view`, or
-//! `commerce.inventory.item.list`/`.view` for the item master) and a live
-//! company of the scope's tenant; a write needs its manage capability
-//! (`factory.inventory.configuration.manage`, or
-//! `commerce.inventory.item.create`/`.update`), the company as an authorized
-//! target, and a company that is not archived, and runs in one audited
+//! Every operation checks its capability for the explicit operating company.
+//! Inventory separates catalog maintenance, movement and production posting,
+//! valuation reads and financial control. Writes run in one audited
 //! `MutationBoundary` transaction. A record of another company is reported as
 //! not found. Explicit production imports use their registered authority's
 //! import grant for completion postings and immutable evidence reads instead

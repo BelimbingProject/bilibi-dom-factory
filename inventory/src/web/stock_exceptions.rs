@@ -295,14 +295,51 @@ impl ReceivingExceptions {
             _ => {}
         }
 
+        let is_location_event = matches!(
+            name,
+            "open_receiving_location" | "refresh_receiving_location" | "save_receiving_location"
+        );
         if !ctx.can_manage(db).await? {
-            notice.denied("resolve receiving exceptions");
+            self.location_modal = None;
+            self.resolve_modal = None;
+            self.acknowledge_modal = None;
+            notice.denied(if is_location_event {
+                "configure the receiving location"
+            } else {
+                "resolve receiving exceptions"
+            });
             return Ok(false);
         }
         let Some(company_id) = self.company_id.or(ctx.desk) else {
             notice.say("Select a company to manage receiving exceptions.");
             return Ok(false);
         };
+        if !is_location_event && !ctx.can(db, crate::contributions::VALUATION_VIEW).await? {
+            self.resolve_modal = None;
+            self.acknowledge_modal = None;
+            notice.denied(
+                if matches!(
+                    name,
+                    "open_acknowledge_exception" | "acknowledge_purchase_receipt"
+                ) {
+                    "dismiss receiving exceptions"
+                } else {
+                    "resolve receiving exceptions"
+                },
+            );
+            return Ok(false);
+        }
+        if matches!(
+            name,
+            "open_resolve_exception" | "refresh_resolve_exception" | "resolve_purchase_receipt"
+        ) && !ctx
+            .can_in(db, Some(company_id), crate::contributions::STOCK_POST)
+            .await?
+        {
+            self.resolve_modal = None;
+            notice.denied("resolve receiving exceptions");
+            return Ok(false);
+        }
 
         match name {
             "open_receiving_location" => {
@@ -453,6 +490,10 @@ impl ReceivingExceptions {
                 };
                 if row.status != PurchaseReceiptStatus::Exception {
                     notice.say("This receiving record is already settled.");
+                    return Ok(false);
+                }
+                if !row.moves_stock() {
+                    notice.say("Retry this exception directly without overrides.");
                     return Ok(false);
                 }
                 let prefill_loc = match row.resolved_location_id {

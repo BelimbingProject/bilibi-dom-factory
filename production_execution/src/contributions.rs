@@ -12,7 +12,8 @@ use bilibi_module_registry::{
 /// Reads of orders, executions and hold overrides (Bilimbi's shop floor view).
 pub(crate) const FLOOR_VIEW: &str = "factory.production-execution.floor.view";
 pub(crate) const VIEW: &str = "factory.production-execution.configuration.view";
-/// Creating orders, lifecycle transitions and completing operations.
+pub(crate) const COMPLETE: &str = "factory.production-execution.operation.complete";
+/// Creating orders and controlling their lifecycle.
 pub(crate) const MANAGE: &str = "factory.production-execution.configuration.manage";
 /// Completing an operation from a historical source.
 pub(crate) const IMPORT: &str = "factory.production-execution.import";
@@ -28,10 +29,8 @@ pub(crate) const MEASUREMENT_CORRECT: &str = "factory.production-execution.measu
 /// System principal settling custom-job delivery WIP relief jobs.
 pub(crate) const WIP_PRINCIPAL: &str = "factory-production-execution";
 
-// `tenant_owner` and Staff receive every key: none opens a page under
-// Administration. (Bilimbi's role map left import and override to an
-// administrator; Bilibi's tenant owner narrows Staff by copying it.)
-const EVERYDAY: &[&str] = &[
+const CAPABILITIES: &[&str] = &[
+    COMPLETE,
     IMPORT,
     HOLD_OVERRIDE,
     FLOOR_VIEW,
@@ -47,10 +46,14 @@ const EVERYDAY: &[&str] = &[
 inventory::submit! { Contribution::new(VOCABULARY,"factory/production_execution",Provenance {
     module:"factory/production_execution",source:file!(),line:line!(),
 }, &VocabularyContribution {
-    domains:&["factory"],verbs:&["import","override","record","correct"],
-    capabilities:&[C::tenant(IMPORT),C::tenant(HOLD_OVERRIDE),C::tenant(FLOOR_VIEW),C::tenant(VIEW),C::tenant(MANAGE),
+    domains:&["factory"],verbs:&["import","override","record","correct","complete"],
+    capabilities:&[C::tenant(COMPLETE),C::tenant(IMPORT),C::tenant(HOLD_OVERRIDE),C::tenant(FLOOR_VIEW),C::tenant(VIEW),C::tenant(MANAGE),
         C::tenant(WASTAGE_RECORD),C::tenant(WASTAGE_CORRECT),C::tenant(LABOUR_RECORD),C::tenant(LABOUR_MANAGE),C::tenant(MEASUREMENT_RECORD),C::tenant(MEASUREMENT_CORRECT)],
-    roles:&[RoleDefinition {code:"tenant_owner",name:"Tenant Owner",description:"Contributed system role; reconciled explicitly",grant_all:false,capabilities:EVERYDAY},RoleDefinition::staff(EVERYDAY)],
+    roles:&[
+        RoleDefinition::extension("tenant_owner", CAPABILITIES),
+        RoleDefinition {code:"production", name:"Production", description:"Complete operations and record labour, wastage and measurements.", grant_all:false,
+            capabilities:&[FLOOR_VIEW, VIEW, COMPLETE, LABOUR_RECORD, WASTAGE_RECORD, MEASUREMENT_RECORD]},
+    ],
     system_principals:&[SystemPrincipalDefinition {name:WIP_PRINCIPAL,capabilities:&[MANAGE]}],
 }) }
 

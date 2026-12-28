@@ -363,7 +363,7 @@ impl OrderDetail {
                     OrderStatus::Ended => "This order was closed with no recorded executions.",
                 },
             );
-            if self.can_manage && order.status == OrderStatus::Started {
+            if self.can_complete && order.status == OrderStatus::Started {
                 empty.action = s::render(Button {
                     id: "order-empty-record-exec",
                     variant: ButtonVariant::Primary,
@@ -375,7 +375,7 @@ impl OrderDetail {
             }
             table.empty = Some(TableEmpty::State(empty));
         }
-        let actions = if self.can_manage && order.status == OrderStatus::Started {
+        let actions = if self.can_complete && order.status == OrderStatus::Started {
             s::render(Button {
                 id: "card-record-execution",
                 variant: ButtonVariant::Primary,
@@ -507,6 +507,16 @@ impl OrderDetail {
 
     fn record_actions(&self, order: &Order) -> Result<Html> {
         let mut actions = Html::EMPTY;
+        if self.can_complete && order.status == OrderStatus::Started {
+            actions.push(&s::render(Button {
+                id: "order-action-record",
+                variant: ButtonVariant::Primary,
+                button_type: "button",
+                event: "open_execution",
+                body: Html::text("Record execution"),
+                ..Button::default()
+            })?);
+        }
         if self.can_manage {
             match order.status {
                 OrderStatus::Created if order.origin != crate::Source::Import => {
@@ -531,14 +541,6 @@ impl OrderDetail {
                     })?);
                 }
                 OrderStatus::Started => {
-                    actions.push(&s::render(Button {
-                        id: "order-action-record",
-                        variant: ButtonVariant::Primary,
-                        button_type: "button",
-                        event: "open_execution",
-                        body: Html::text("Record execution"),
-                        ..Button::default()
-                    })?);
                     actions.push(&s::render(Button {
                         id: "order-action-end",
                         variant: ButtonVariant::Danger,
@@ -575,7 +577,7 @@ impl OrderDetail {
         if self.time.modal.is_some() {
             return self.time_modal();
         }
-        if !self.can_manage {
+        if !self.can_manage && !self.can_complete {
             return Ok(Html::EMPTY);
         }
         let is_custom = self.order.as_ref().is_some_and(Order::is_custom);
@@ -619,6 +621,9 @@ impl OrderDetail {
             };
             return s::render(dialog);
         }
+        if !self.can_complete {
+            return Ok(Html::EMPTY);
+        }
         self.execution_draft.render_modal(
             self.selected.as_ref(),
             self.traveller.as_ref(),
@@ -627,6 +632,7 @@ impl OrderDetail {
             &self.locations,
             &self.resources,
             self.can_override,
+            self.can_cost,
             &self.display,
         )
     }

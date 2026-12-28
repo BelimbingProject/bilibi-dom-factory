@@ -51,6 +51,10 @@ bilibi_walkthrough_fixture::inventory::submit! {
                 capabilities: &[
                     "factory.inventory.configuration.view",
                     "factory.inventory.configuration.manage",
+                    "factory.inventory.catalog.manage",
+                    "factory.inventory.stock.post",
+                    "factory.inventory.production.post",
+                    "factory.inventory.valuation.view",
                     "commerce.inventory.item.create",
                     "commerce.inventory.item.list",
                     "commerce.inventory.item.view",

@@ -255,7 +255,7 @@ impl ProductionExecution {
 
     /// Per-currency material cost and unabsorbed Work in Progress for `order_id`.
     /// Requires `factory.production-execution.floor.view`,
-    /// `factory.inventory.configuration.view`, and a live company.
+    /// `factory.inventory.valuation.view`, and a live company.
     pub async fn order_cost_summary(
         &self,
         db: &Db,
@@ -286,7 +286,7 @@ impl ProductionExecution {
 
     /// Immutable Work in Progress relief entries recorded for `order_id`,
     /// oldest first. Requires `floor.view`,
-    /// `factory.inventory.configuration.view`, and a live company.
+    /// `factory.inventory.valuation.view`, and a live company.
     pub async fn list_order_wip_reliefs(
         &self,
         db: &Db,
@@ -311,7 +311,7 @@ impl ProductionExecution {
             client,
             scope,
             company_id,
-            "factory.inventory.configuration.view",
+            "factory.inventory.valuation.view",
         )
         .await?;
         bilibi_company::require_live(client, scope, company_id).await?;

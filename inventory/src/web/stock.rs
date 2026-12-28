@@ -227,6 +227,12 @@ impl Stock {
             .is_some_and(|tab| tab == "landed_cost_exceptions")
     }
 
+    pub(super) fn cost_tab(&self) -> bool {
+        self.is_exceptions_tab()
+            || self.is_return_exceptions_tab()
+            || self.is_landed_cost_exceptions_tab()
+    }
+
     pub(super) fn query(&self) -> HashMap<String, String> {
         let mut query = self.list.to_params();
         if let Some(company) = &self.company_query {
@@ -236,6 +242,10 @@ impl Stock {
     }
 
     pub(super) async fn load(&mut self, db: &Db, ctx: &Ctx<'_>) -> Result<()> {
+        let costs = ctx.can(db, crate::contributions::VALUATION_VIEW).await?;
+        if !costs && self.cost_tab() {
+            self.list.filters.remove("tab");
+        }
         self.companies = allowed_companies(db, ctx.scope).await?;
         let allowed: Vec<i64> = self.companies.iter().map(|(id, _)| *id).collect();
         let selected = super::pick_company(
@@ -365,11 +375,13 @@ impl Stock {
             return Ok(());
         }
         if self.is_transfer_exceptions_tab() {
-            self.exceptions.load_counts(db, ctx, active_company).await?;
-            self.returns.load_counts(db, ctx, active_company).await?;
-            self.landed_costs
-                .load_counts(db, ctx, active_company)
-                .await?;
+            if costs {
+                self.exceptions.load_counts(db, ctx, active_company).await?;
+                self.returns.load_counts(db, ctx, active_company).await?;
+                self.landed_costs
+                    .load_counts(db, ctx, active_company)
+                    .await?;
+            }
             let status_filter = self
                 .list
                 .filters
@@ -520,12 +532,14 @@ impl Stock {
             self.total = 0;
             return Ok(());
         }
-        self.exceptions.load_counts(db, ctx, active_company).await?;
+        if costs {
+            self.exceptions.load_counts(db, ctx, active_company).await?;
+            self.returns.load_counts(db, ctx, active_company).await?;
+            self.landed_costs
+                .load_counts(db, ctx, active_company)
+                .await?;
+        }
         self.transfers.load_counts(db, ctx, active_company).await?;
-        self.returns.load_counts(db, ctx, active_company).await?;
-        self.landed_costs
-            .load_counts(db, ctx, active_company)
-            .await?;
         if shortages_tab {
             return Ok(());
         }
@@ -747,8 +761,6 @@ pub(super) fn page_sizes() -> &'static [u64] {
 
 /// The companies the person may list stock in, by name. A customer or supplier
 /// is never one of them, so the directory's size costs nothing here.
-/// `work_companies` also names a company reached only by a role bound to it,
-/// which this capability does not count (`access::require_listed_companies`).
 pub(super) async fn allowed_companies(
     db: &Db,
     scope: &bilibi_tenancy::Scope,
@@ -756,11 +768,8 @@ pub(super) async fn allowed_companies(
     const VIEW: &[&str] = &[crate::contributions::CONFIGURATION_VIEW];
     let client = db.get().await?;
     let companies = bilibi_company::work_companies(&**client, scope, VIEW).await?;
-    let ids: Vec<i64> = companies.iter().map(|company| company.id.get()).collect();
-    let held = bilibi_authz::companies_holding_any(&**client, scope, &ids, VIEW).await?;
     Ok(companies
         .into_iter()
         .map(|company| (company.id.get(), company.name))
-        .filter(|(id, _)| held.contains(id))
         .collect())
 }

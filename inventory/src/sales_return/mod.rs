@@ -269,7 +269,7 @@ pub(crate) async fn list_page(
     limit: i64,
     offset: i64,
 ) -> Result<(Vec<SalesReturn>, u64), Error> {
-    access::readable(sql, scope, company_id).await?;
+    access::valuation(sql, scope, company_id).await?;
     let limit = limit.clamp(1, crate::MAXIMUM_LIMIT);
     let offset = offset.max(0);
     if let Some(status) = status {
@@ -306,7 +306,7 @@ pub(crate) async fn get_on(
     company_id: i64,
     id: i64,
 ) -> Result<SalesReturn, Error> {
-    access::readable(sql, scope, company_id).await?;
+    access::valuation(sql, scope, company_id).await?;
     fetch_on(sql, scope.tenant(), company_id, id, false).await
 }
 
@@ -430,7 +430,8 @@ impl Inventory {
         id: i64,
         resolution: &ResolveSalesReturn,
     ) -> Result<SalesReturn, Error> {
-        access::writable(tx.sql(), scope, company_id).await?;
+        access::valuation_writable(tx.sql(), scope, company_id).await?;
+        access::stock_writable(tx.sql(), scope, company_id).await?;
         let row = fetch_on(tx.sql(), scope.tenant(), company_id, id, true).await?;
         if row.status == SalesReturnStatus::Posted || row.status == SalesReturnStatus::Acknowledged
         {
@@ -467,7 +468,7 @@ impl Inventory {
         id: i64,
         reason: &str,
     ) -> Result<SalesReturn, Error> {
-        access::writable(tx.sql(), scope, company_id).await?;
+        access::valuation_writable(tx.sql(), scope, company_id).await?;
         let row = fetch_on(tx.sql(), scope.tenant(), company_id, id, true).await?;
         if row.status != SalesReturnStatus::Exception {
             return Err(invalid(

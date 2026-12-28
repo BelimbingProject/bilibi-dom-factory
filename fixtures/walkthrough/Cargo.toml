@@ -150,3 +150,7 @@ path = "../../../../base/locale"
 [[bin]]
 name = "sales-line-cost"
 path = "src/sales_line_cost.rs"
+
+[[bin]]
+name = "job-roles"
+path = "src/job_roles.rs"

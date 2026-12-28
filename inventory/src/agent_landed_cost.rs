@@ -3,7 +3,7 @@
 use crate::{
     agent_operations::{integer, inventory, limit, refuse},
     agent_valuation::instant,
-    contributions::{CONFIGURATION_MANAGE, CONFIGURATION_VIEW},
+    contributions::{CONFIGURATION_MANAGE, VALUATION_VIEW},
     landed_cost::{LandedCostEvent, LandedCostEventStatus},
 };
 use bilibi_agent_api::{
@@ -302,7 +302,7 @@ macro_rules! read {
             title: $title,
             summary: $summary,
             keywords: &["landed", "cost", "freight", "receipt", "exception", "wacd"],
-            capability: CONFIGURATION_VIEW,
+            capability: VALUATION_VIEW,
             input: $input,
             output: $output,
             handler: Handler::Read(&Read::$handler),
@@ -369,7 +369,7 @@ inventory::submit! { Contribution::new(DEFINITIONS, "factory/inventory.landed_co
         title: "Landed costs and exceptions",
         summary: "WACD inventory revaluation for on-hand stock, variance adjustments for issued stock, and open-period posting.",
         keywords: &["landed", "cost", "freight", "wacd", "variance", "exception"],
-        capability: CONFIGURATION_VIEW,
+        capability: VALUATION_VIEW,
         body: "Inventory subscribes to Supply Chain landed_cost_posted and landed_cost_reversed events. Quantity still on hand from the receipt revalues into WACD; already-issued quantity posts to variance. Landed costs targeting closed periods post on the first day of the open period.\n\nEvents that cannot be applied (such as a missing exchange rate or an unresolved purchase receipt exception) appear on Stock -> Landed cost exceptions and via factory.inventory.landed_cost.list(status: \"exception\"). Fix the blocker and call factory.inventory.landed_cost.retry, or dismiss with factory.inventory.landed_cost.acknowledge.",
     }],
 }) }

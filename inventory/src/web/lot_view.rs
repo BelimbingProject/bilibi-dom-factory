@@ -16,6 +16,7 @@ use bilibi_ui::{
 
 pub(super) async fn render(page: &Lot, db: &Db, ctx: &Ctx<'_>) -> Result<String> {
     let manage = ctx.can_manage(db).await?;
+    let post = ctx.can(db, crate::contributions::STOCK_POST).await?;
     let back = super::render(BackLink {
         href: "/factory/lots",
         id: "back-to-lots",
@@ -121,19 +122,23 @@ pub(super) async fn render(page: &Lot, db: &Db, ctx: &Ctx<'_>) -> Result<String>
         identity,
     )?);
     if let Some(form) = &page.posting {
-        facts.push(&posting_view::posting_modal(form, &page.catalog)?);
+        facts.push(&posting_view::posting_modal(form, &page.catalog, manage)?);
     }
     if let Some(form) = &page.location {
         facts.push(&posting_view::location_modal(form)?);
     }
-    let actions = if manage {
-        super::buttons(vec![
-            action("lot-count", "Count", "open_count", None)?,
-            action("lot-transfer", "Transfer", "open_transfer", None)?,
-            action("lot-issue", "Issue", "open_issue", None)?,
-        ])?
-    } else {
+    let mut buttons = Vec::new();
+    if manage {
+        buttons.push(action("lot-count", "Count", "open_count", None)?);
+    }
+    if post {
+        buttons.push(action("lot-transfer", "Transfer", "open_transfer", None)?);
+        buttons.push(action("lot-issue", "Issue", "open_issue", None)?);
+    }
+    let actions = if buttons.is_empty() {
         Html::EMPTY
+    } else {
+        super::buttons(buttons)?
     };
     posting_view::shell(
         "lot-page",
