@@ -165,6 +165,7 @@ pub(super) async fn resolve_stock_lines(
     quantity: Decimal,
     unit_id: Option<i64>,
     explicit_lots: &[DeliveryLot],
+    delivered_at: std::time::SystemTime,
 ) -> Result<Vec<StockLine>, Error> {
     let factor: String = match unit_id {
         Some(uid) => sql
@@ -252,6 +253,7 @@ pub(super) async fn resolve_stock_lines(
                  AND i.tenant_id = $1
                  AND i.company_id = $2
                  AND i.material_id = $3
+                 AND st.effective_at <= $8
                  AND i.kind = 'lot'
                  AND e.location_id = $4
                GROUP BY i.id, st.effective_at, i.source_transaction_id, c.native
@@ -311,6 +313,7 @@ pub(super) async fn resolve_stock_lines(
                 &quantity_str,
                 &claimed_value,
                 &factor,
+                &delivered_at,
             ],
         )
         .await?;

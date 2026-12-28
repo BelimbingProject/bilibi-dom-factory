@@ -467,8 +467,11 @@ async fn main() -> Result<(), Error> {
     let mut unit = pool.open();
     let db = &mut unit;
     bilibi_walkthrough_fixture::install(db).await?;
+    bilibi_walkthrough_fixture::set_instance_role(db, "development").await?;
     let origin = std::env::var("APP_ORIGIN").unwrap_or_else(|_| "http://localhost:35593".into());
     let app: &'static bilibi_web::App = Box::leak(Box::new(bilibi_web::App::new(&pool, &origin)?));
+    let modules = bilibi_web::modules()?;
+    bilibi_database::seeds::run(db, &modules, app.services.catalog()?, &app.services).await?;
     app.step_up.set_enforced(false);
     app.services
         .get::<Grants>("base/authz.grants")?
@@ -1244,6 +1247,59 @@ async fn main() -> Result<(), Error> {
         )?;
     }
     db.release();
+
+    // Two 1.5 kg receipts at 0.33 must clear a single 0.99 bill. Undo
+    // the first allocation and replace it while the second is still posted.
+    for (id, original, expected) in [
+        (91, None, "0.50"),
+        (92, None, "0.49"),
+        (93, Some(91), "-0.50"),
+        (94, None, "0.50"),
+    ] {
+        let (kind, name) = if original.is_some() {
+            ("reversal", "supply_chain/receiving.receipt_reversed")
+        } else {
+            ("receipt", "supply_chain/receiving.goods_received")
+        };
+        let key = format!("posting:{}:line:1", id * 100);
+        let payload = receipt_payload(
+            id,
+            id,
+            kind,
+            original,
+            original.map(|_| "Replace receipt"),
+            91,
+            9101,
+            1,
+            "KG",
+            "1.5",
+            "0",
+            json!({"sku":"BULK-1","location_code":"DOCK","unit_cost":"0.33","currency_code":"MYR"}),
+        );
+        publish_event(
+            &boundary, db, &events, &manager, name, "order:91", &key, &payload,
+        )
+        .await?;
+        let receipt = wait_settled(db, &inventory, &manager, &key).await?;
+        let movement = inventory
+            .get_transaction(
+                db,
+                &manager,
+                1,
+                receipt.transaction_id.ok_or("missing split receipt")?,
+            )
+            .await?;
+        let cost = movement
+            .entries
+            .iter()
+            .find(|e| e.role == "stock")
+            .and_then(|e| e.extended_cost.as_deref())
+            .ok_or("missing receipt cost")?;
+        check(
+            &format!("receipt {id} posts {expected}"),
+            cost.parse::<Decimal>()? == expected.parse::<Decimal>()?,
+        )?;
+    }
 
     // 11. Page checks.
     let pages = app

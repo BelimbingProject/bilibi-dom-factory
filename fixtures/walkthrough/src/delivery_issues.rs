@@ -423,6 +423,7 @@ async fn main() -> Result<(), Error> {
             &PostingRequest {
                 request_id: "fg-opening".into(),
                 evidence: "opening stock".into(),
+                effective_at: Some("2025-12-31T15:00:00Z".parse::<jiff::Timestamp>()?.into()),
                 lines: vec![line(item, location, 10, 2)],
                 ..PostingRequest::default()
             },
@@ -494,6 +495,15 @@ async fn main() -> Result<(), Error> {
             Recorded::New(_)
         ),
     )?;
+    // Simulate an event queued just before midnight in Kuala Lumpur.
+    db.get()
+        .await?
+        .execute(
+            "UPDATE base_events SET recorded_at='2025-12-31 23:59:00+08' WHERE event_key=$1",
+            &[&first],
+        )
+        .await?;
+    db.release();
     let (shutdown, running) = spawn_jobs(&app, &pool);
     wait_error(db, first, "delivery_location").await?;
     stop_jobs(shutdown, running).await?;
@@ -510,6 +520,20 @@ async fn main() -> Result<(), Error> {
         .get_transaction(db, &manager, 1, transaction)
         .await?;
     check("consumption", posted.kind == "consumption")?;
+    let recorded_at: std::time::SystemTime = db
+        .get()
+        .await?
+        .query_one(
+            "SELECT recorded_at FROM base_events WHERE event_key=$1",
+            &[&first],
+        )
+        .await?
+        .get(0);
+    db.release();
+    check(
+        "retry uses the delivery instant",
+        posted.effective_at == recorded_at,
+    )?;
     check(
         "request id is the event key",
         posted.request_id == "delivery:1:revision:1:delivered:line:1",
@@ -1115,7 +1139,8 @@ async fn main() -> Result<(), Error> {
             .any(|d| d.delivery_id == 92 && d.lots.len() == 2 && d.lots[0].lot_code == "LOT-FG-3"),
     )?;
 
-    // Named lot not yet received waits as identity_not_found, then settles when that lot arrives.
+    // A late entry for a lot already received can repair the historical shortage.
+    let lot_received = std::time::SystemTime::now();
     let mut d93_payload = delivered(93, "DO-93", 1, Some(product), "1", "each");
     d93_payload["lines"][0]["lot_code"] = json!("LOT-FG-PENDING");
     let d93_first = "delivery:93:revision:1:delivered:line:1";
@@ -1145,6 +1170,7 @@ async fn main() -> Result<(), Error> {
             &PostingRequest {
                 request_id: "fg-lot-pending".into(),
                 evidence: "pending lot received".into(),
+                effective_at: Some(lot_received),
                 lines: vec![StockLine {
                     item_id: item,
                     location_id: Some(location),
