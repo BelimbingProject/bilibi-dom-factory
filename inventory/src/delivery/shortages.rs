@@ -76,12 +76,12 @@ impl Inventory {
                         "Check the missing lot or serial number against the receipt."
                     }
                     "insufficient_identity_stock" => {
-                        "Replenish the short lot or check the serial number."
+                        "Check the lot or serial balance at delivery. For a closed period, check the current balance."
                     }
                     "insufficient_unidentified_stock" => {
                         "Check which serial numbers belong on the delivery."
                     }
-                    _ => "Check the balance, then receive or transfer missing stock.",
+                    _ => "Check stock at delivery. For a closed period, check current stock.",
                 };
                 Shortage {
                     delivery_id: row.get("delivery_id"),

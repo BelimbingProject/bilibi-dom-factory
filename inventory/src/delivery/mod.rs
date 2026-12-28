@@ -77,7 +77,7 @@ impl Subscribe for DeliveryIssues {
             let inventory =
                 agent_operations::inventory().map_err(|_| bilibi_database::Error::Internal)?;
             inventory
-                .accept_event(tx, scope, &event.payload, &event.key)
+                .accept_event(tx, scope, event)
                 .await
                 .map_err(database_error)
         })
@@ -306,16 +306,17 @@ impl Inventory {
         &self,
         tx: &Transaction<'_>,
         scope: &SystemScope,
-        payload: &Value,
-        event_key: &str,
+        event: &Event,
     ) -> Result<Vec<Change>, Error> {
-        let Some(accepted) = self.prepare(tx, scope, payload, event_key).await? else {
+        let Some(accepted) = self.prepare(tx, scope, &event.payload, &event.key).await? else {
             return Ok(Vec::new());
         };
-        Ok(insert_row(tx, scope.tenant(), &accepted)
-            .await?
-            .into_iter()
-            .collect())
+        Ok(
+            insert_row(tx, scope.tenant(), &accepted, &event.recorded_at)
+                .await?
+                .into_iter()
+                .collect(),
+        )
     }
 
     async fn prepare(
@@ -516,7 +517,7 @@ impl Inventory {
         let row = tx
             .sql()
             .query_opt(
-                "SELECT item_id,quantity::text AS quantity,unit_code,event_key,delivery_id,delivery_number,line_number,order_id,order_number,lots,transaction_id FROM factory_inventory_delivery_deductions WHERE tenant_id=$1 AND company_id=$2 AND id=$3 FOR UPDATE",
+                "SELECT item_id,quantity::text AS quantity,unit_code,event_key,delivery_id,delivery_number,line_number,order_id,order_number,lots,delivered_at,transaction_id FROM factory_inventory_delivery_deductions WHERE tenant_id=$1 AND company_id=$2 AND id=$3 FOR UPDATE",
                 &[&tenant, &company_id, &deduction_id],
             )
             .await?
@@ -537,6 +538,14 @@ impl Inventory {
             )
             .await;
         }
+        let delivered_at = row
+            .get::<_, Option<SystemTime>>("delivered_at")
+            .ok_or_else(|| {
+                invalid(
+                    "delivery_date",
+                    "Check the original delivery date with your accounts team before retrying.",
+                )
+            })?;
         let item_id: i64 = row.get("item_id");
         let material = tx
             .sql()
@@ -550,6 +559,29 @@ impl Inventory {
             return Err(Error::MaterialRetired);
         }
         let material_id: i64 = material.get("id");
+        let timezone =
+            crate::settings::valuation_timezone(tx.sql(), &self.settings, scope, company_id)
+                .await?;
+        let delivery_date: String = tx
+            .sql()
+            .query_one(
+                "SELECT ($1::timestamptz AT TIME ZONE $2)::date::text",
+                &[&delivered_at, &timezone],
+            )
+            .await?
+            .get(0);
+        let effective_at = match crate::posting_cost::ensure_period_open(
+            tx.sql(),
+            tenant,
+            company_id,
+            &delivery_date,
+        )
+        .await
+        {
+            Ok(()) => delivered_at,
+            Err(Error::PeriodClosed(_)) => SystemTime::now(),
+            Err(error) => return Err(error),
+        };
         let location_id = self.issue_location(tx.sql(), scope, company_id).await?;
         let unit_code: String = row.get("unit_code");
         let unit_id =
@@ -567,6 +599,7 @@ impl Inventory {
             quantity,
             unit_id,
             &explicit_lots,
+            effective_at,
         )
         .await?;
         let delivery_id: i64 = row.get("delivery_id");
@@ -582,6 +615,7 @@ impl Inventory {
         );
         let request = crate::PostingRequest {
             request_id: event_key,
+            effective_at: Some(effective_at),
             evidence: deduction_evidence(
                 &delivery_number,
                 delivery_id,
@@ -708,6 +742,7 @@ async fn insert_row(
     sql: &Transaction<'_>,
     tenant: i64,
     accepted: &Accepted,
+    recorded_at: &str,
 ) -> Result<Option<Change>, Error> {
     let quantity = accepted.quantity.to_string();
     let lots = lots::to_json(&accepted.lots);
@@ -715,8 +750,8 @@ async fn insert_row(
         .query_opt(
             "INSERT INTO factory_inventory_delivery_deductions(\
                 tenant_id,company_id,delivery_id,line_number,event_key,product_id,item_id,\
-                location_id,quantity,unit_code,unit_id,delivery_number,order_id,order_number,lots\
-             ) VALUES($1,$2,$3,$4,$5,$6,$7,NULL,$8::text::numeric,$9,NULL,$10,$11,$12,$13) \
+                location_id,quantity,unit_code,unit_id,delivery_number,order_id,order_number,lots,delivered_at\
+             ) VALUES($1,$2,$3,$4,$5,$6,$7,NULL,$8::text::numeric,$9,NULL,$10,$11,$12,$13,$14::text::timestamptz) \
              ON CONFLICT (company_id,delivery_id,line_number) DO UPDATE SET \
                 event_key=EXCLUDED.event_key,\
                 product_id=EXCLUDED.product_id,\
@@ -733,7 +768,8 @@ async fn insert_row(
                 error_message=NULL,\
                 updated_at=now() \
              WHERE factory_inventory_delivery_deductions.transaction_id IS NULL \
-             RETURNING id, (xmax = 0) AS inserted",
+             AND factory_inventory_delivery_deductions.delivered_at IS NOT NULL \
+             RETURNING id, delivered_at::text, (xmax = 0) AS inserted",
             &[
                 &tenant,
                 &accepted.company_id,
@@ -748,6 +784,7 @@ async fn insert_row(
                 &accepted.order_id,
                 &accepted.order_number,
                 &lots,
+                &recorded_at,
             ],
         )
         .await?;
@@ -770,6 +807,7 @@ async fn insert_row(
             "delivery_id": accepted.delivery_id,
             "line_number": accepted.line_number,
             "event_key": accepted.event_key,
+            "delivered_at": row.get::<_, String>("delivered_at"),
         }),
     }))
 }

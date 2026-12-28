@@ -446,7 +446,8 @@ pub(super) async fn run(db: &mut bilibi_database::Db, shop: &Shop<'_>) -> Result
             },
         )
         .await?;
-    shop.receive(db, sold.0, "LATE-B", "1", "10", 0).await?;
+    // The lot was on hand at delivery, but its receipt was entered late.
+    shop.receive(db, sold.0, "LATE-B", "1", "10", 2).await?;
     // The worker may have posted it first; either way it is posted next.
     let _ = shop
         .inventory

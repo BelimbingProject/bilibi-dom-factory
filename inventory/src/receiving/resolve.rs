@@ -335,8 +335,18 @@ async fn execute_receipt_posting(
     let money = StockMoney::load(tx.sql(), &inventory.currencies, scope, company_id)
         .await
         .map_err(Blocker::from)?;
-    let (unit_cost, extended_cost, saved_unit_cost) =
-        lookup::resolve_cost(row, port, resolution, &item_currency, &money)?;
+    let (unit_cost, extended_cost, saved_unit_cost) = lookup::resolve_cost(
+        tx,
+        tenant,
+        item_id,
+        unit_id.unwrap_or(material.native_unit.id),
+        row,
+        port,
+        resolution,
+        &item_currency,
+        &money,
+    )
+    .await?;
     let (identity, resolved_lot_code) = lookup::resolve_lot(
         tx,
         tenant,

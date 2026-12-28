@@ -1624,9 +1624,11 @@ async fn main() -> Result<(), Error> {
                 restored,
             )?;
             if split {
-                let mut expected: Vec<i64> = db
-                    .get()
-                    .await?
+                // Recreate pre-016 rows only in this disposable fixture. The
+                // trigger change rolls back with the data if setup fails.
+                let tx = db.get_mut().await?.transaction().await?;
+                tx.batch_execute("ALTER TABLE factory_inventory_transactions DISABLE TRIGGER factory_inventory_transactions_append_only").await?;
+                let mut expected: Vec<i64> = tx
                     .query(
                         "UPDATE factory_inventory_transactions SET sales_return_id=NULL
                          WHERE tenant_id=1 AND company_id=1 AND sales_return_id=$1 RETURNING id",
@@ -1636,6 +1638,8 @@ async fn main() -> Result<(), Error> {
                     .iter()
                     .map(|row| row.get(0))
                     .collect();
+                tx.batch_execute("ALTER TABLE factory_inventory_transactions ENABLE TRIGGER factory_inventory_transactions_append_only").await?;
+                tx.commit().await?;
                 db.release();
                 expected.sort_unstable();
                 let legacy = inventory.get_sales_return(db, &manager, 1, id).await?;

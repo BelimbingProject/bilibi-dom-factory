@@ -165,6 +165,7 @@ pub(super) async fn resolve_stock_lines(
     quantity: Decimal,
     unit_id: Option<i64>,
     explicit_lots: &[DeliveryLot],
+    effective_at: std::time::SystemTime,
 ) -> Result<Vec<StockLine>, Error> {
     let factor: String = match unit_id {
         Some(uid) => sql
@@ -241,21 +242,39 @@ pub(super) async fn resolve_stock_lines(
                       st.effective_at,
                       i.source_transaction_id,
                       COALESCE(c.native, 0) AS claimed_native,
-                      sum(e.native_quantity) - COALESCE(c.native, 0) AS available_native
+                      balance.minimum - COALESCE(c.native, 0) AS available_native
                FROM factory_inventory_identities i
                JOIN factory_inventory_transactions st
                  ON st.company_id = i.company_id AND st.id = i.source_transaction_id
-               JOIN factory_inventory_transaction_entries e
-                 ON e.company_id = i.company_id AND e.identity_id = i.id AND e.role = 'stock'
                LEFT JOIN claimed c ON c.identity_id = i.id
+               CROSS JOIN LATERAL (
+                 WITH moves AS (
+                   SELECT t.effective_at, t.id,
+                          sum(e.native_quantity) AS net,
+                          sum(LEAST(e.native_quantity, 0)) AS draw
+                   FROM factory_inventory_transaction_entries e
+                   JOIN factory_inventory_transactions t
+                     ON t.company_id = e.company_id AND t.id = e.transaction_id
+                   WHERE e.tenant_id = $1 AND e.company_id = $2 AND e.identity_id = i.id
+                     AND e.role = 'stock' AND e.location_id = $4
+                   GROUP BY t.effective_at, t.id
+                 ), base AS (
+                   SELECT COALESCE(sum(net), 0) AS qty FROM moves WHERE effective_at <= $8
+                 ), later AS (
+                   SELECT qty + COALESCE(sum(net) OVER (
+                     ORDER BY effective_at, id ROWS BETWEEN UNBOUNDED PRECEDING AND 1 PRECEDING
+                   ), 0) + draw AS qty
+                   FROM moves CROSS JOIN base WHERE effective_at > $8
+                 )
+                 SELECT LEAST(base.qty, (SELECT min(qty) FROM later)) AS minimum FROM base
+               ) balance
                WHERE (SELECT needed_native FROM need) > 0
                  AND i.tenant_id = $1
                  AND i.company_id = $2
                  AND i.material_id = $3
+                 AND st.effective_at <= $8
                  AND i.kind = 'lot'
-                 AND e.location_id = $4
-               GROUP BY i.id, st.effective_at, i.source_transaction_id, c.native
-               HAVING sum(e.native_quantity) - COALESCE(c.native, 0) > 0
+                 AND balance.minimum > COALESCE(c.native, 0)
              ),
              ranked AS (
                SELECT a.identity_id,
@@ -311,6 +330,7 @@ pub(super) async fn resolve_stock_lines(
                 &quantity_str,
                 &claimed_value,
                 &factor,
+                &effective_at,
             ],
         )
         .await?;

@@ -119,6 +119,13 @@ WITH RECURSIVE moved AS MATERIALIZED (
   WHERE m.kind IN ('receipt','output','transform') AND m.native_quantity > 0
     AND (pool.emptied_on IS NULL OR m.day > pool.emptied_on)
     AND COALESCE(r.unit_cost, 0) = 0
+    AND NOT EXISTS (
+      SELECT 1 FROM factory_inventory_purchase_receipts receipt
+      WHERE receipt.tenant_id=$1 AND receipt.company_id=$2
+        AND receipt.transaction_id=m.transaction_id AND receipt.kind='receipt'
+        AND receipt.status='posted' AND receipt.resolved_unit_cost IS NULL
+        AND receipt.event_unit_cost > 0
+    )
   GROUP BY m.transaction_id, m.location_id, m.identity_id
 ), corrections(root_id, id) AS (
   SELECT u.transaction_id, t.id
