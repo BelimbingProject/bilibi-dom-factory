@@ -354,7 +354,14 @@ async fn main() -> Result<(), Error> {
             identity_id: Some(lot),
             ..line(raw, work, 2)
         }],
-        outputs: vec![line(finished, work, 2)],
+        outputs: vec![StockLine {
+            identity: Some(NewIdentity {
+                kind: IdentityKind::Lot,
+                code: "Output 01".into(),
+                dimensions: Default::default(),
+            }),
+            ..line(finished, work, 2)
+        }],
         variance: None,
         hold_override: None,
     };
