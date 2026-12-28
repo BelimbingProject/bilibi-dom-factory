@@ -63,7 +63,7 @@ pub(super) async fn render_tab(
         out.push(&render(Alert {
             kind: StatusKind::Info,
             id: "transfer-exception-access",
-            class: "mt-4",
+            class: "",
             body: text("Retrying or resolving a transfer exception needs both Finance and a stock-posting job such as Warehouse."),
         })?);
     }

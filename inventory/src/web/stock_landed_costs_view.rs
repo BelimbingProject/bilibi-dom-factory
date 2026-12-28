@@ -57,7 +57,7 @@ pub(super) async fn render_tab(
         out.push(&render(Alert {
             kind: StatusKind::Info,
             id: "landed-cost-exception-access",
-            class: "mt-4",
+            class: "",
             body: text("Retrying or dismissing a landed cost exception needs Finance."),
         })?);
     }

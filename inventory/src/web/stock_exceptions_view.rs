@@ -88,14 +88,14 @@ pub(super) async fn render_tab(
         out.push(&render(Alert {
             kind: StatusKind::Info,
             id: "receiving-exception-access",
-            class: "mt-4",
+            class: "",
             body: text("Retrying or resolving a receipt exception needs both Finance and a stock-posting job such as Warehouse."),
         })?);
     } else if has_exception && !can_dismiss {
         out.push(&render(Alert {
             kind: StatusKind::Info,
             id: "receiving-exception-access",
-            class: "mt-4",
+            class: "",
             body: text("Retrying a reversal or dismissing a receiving exception needs Finance."),
         })?);
     }

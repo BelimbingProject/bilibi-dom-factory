@@ -84,7 +84,7 @@ pub(super) async fn render_tab(
         out.push(&render(Alert {
             kind: StatusKind::Info,
             id: "return-exception-access",
-            class: "mt-4",
+            class: "",
             body: text("Retrying or resolving a return exception needs both Finance and a stock-posting job such as Warehouse."),
         })?);
     }
