@@ -48,7 +48,11 @@ impl Handler for DeliveryWorker {
                 Err(DbError::Conflict) => return Outcome::Cancel("claim_lost"),
                 Err(_) => return Outcome::Retry("delivery_posting_unavailable"),
             };
-            match self.0.settle_deduction(&mut tx, scope, id, false).await {
+            match self
+                .0
+                .settle_deduction(&mut tx, scope, id, None, None)
+                .await
+            {
                 Ok(_) => match tx.commit().await {
                     Ok(()) => Outcome::Completed,
                     Err(_) => Outcome::Retry("delivery_posting_unavailable"),

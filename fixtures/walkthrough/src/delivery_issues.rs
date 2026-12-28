@@ -860,7 +860,7 @@ async fn main() -> Result<(), Error> {
             && row["last_error"] == "insufficient_stock"
             && row["action"]
                 .as_str()
-                .is_some_and(|s| s.contains("Check stock at delivery.")),
+                .is_some_and(|s| s.contains("Post the missing goods receipt")),
     )?;
     let html = open_page(db, &stock, &manager, "stock", &shortages).await?;
     check(
@@ -870,7 +870,7 @@ async fn main() -> Result<(), Error> {
             "FG-1",
             "2 each",
             "EMPTY",
-            "Check stock at delivery.",
+            "Post the missing goods receipt",
         ]
         .iter()
         .all(|text| html.contains(text)),
@@ -1139,8 +1139,7 @@ async fn main() -> Result<(), Error> {
             .any(|d| d.delivery_id == 92 && d.lots.len() == 2 && d.lots[0].lot_code == "LOT-FG-3"),
     )?;
 
-    // A late entry for a lot already received can repair the historical shortage.
-    let lot_received = std::time::SystemTime::now();
+    // The named lot arrives after the sale. Let the original worker retry.
     let mut d93_payload = delivered(93, "DO-93", 1, Some(product), "1", "each");
     d93_payload["lines"][0]["lot_code"] = json!("LOT-FG-PENDING");
     let d93_first = "delivery:93:revision:1:delivered:line:1";
@@ -1162,7 +1161,7 @@ async fn main() -> Result<(), Error> {
         "agent can identify the missing lot",
         missing["result"]["rows"][0]["lots"][0]["lot_code"] == "LOT-FG-PENDING",
     )?;
-    inventory
+    let receipt = inventory
         .record_receipt(
             db,
             &manager,
@@ -1170,7 +1169,6 @@ async fn main() -> Result<(), Error> {
             &PostingRequest {
                 request_id: "fg-lot-pending".into(),
                 evidence: "pending lot received".into(),
-                effective_at: Some(lot_received),
                 lines: vec![StockLine {
                     item_id: item,
                     location_id: Some(location),
@@ -1188,19 +1186,14 @@ async fn main() -> Result<(), Error> {
             },
         )
         .await?;
-    let d93_retry = "delivery:93:revision:2:delivered:line:1";
-    publish(
-        &boundary,
-        db,
-        &events,
-        &manager,
-        "delivery:93",
-        d93_retry,
-        &d93_payload,
-    )
-    .await?;
     let (shutdown, running) = spawn_jobs(&app, &pool);
-    wait_posted(db, d93_retry).await?;
+    let issue = wait_posted(db, d93_first).await?;
+    let issue = inventory.get_transaction(db, &manager, 1, issue).await?;
+    check(
+        "a waiting sale posts at the lot receipt without a second delivery event",
+        issue.effective_at == receipt.effective_at
+            && issue.evidence.contains("Dated when stock arrived."),
+    )?;
     stop_jobs(shutdown, running).await?;
     let after_d9 = inventory
         .get_stock_position(db, &manager, 1, item, location)
@@ -1358,8 +1351,43 @@ async fn main() -> Result<(), Error> {
             Some(true),
         )
         .await?;
+    let day = "2026-01-01".parse::<jiff::civil::Date>()?;
+    check(
+        "a retry cannot replace a known delivery date",
+        inventory
+            .retry_delivery_deduction(db, &manager, 1, pending_id, Some(day))
+            .await
+            .is_err(),
+    )?;
+    // Simulate a pending line whose source event was unavailable to migration 017.
+    db.get()
+        .await?
+        .execute(
+            "UPDATE factory_inventory_delivery_deductions SET delivered_at=NULL,
+         last_error='delivery_date_missing' WHERE tenant_id=$1 AND id=$2",
+            &[&manager.tenant(), &pending_id],
+        )
+        .await?;
+    db.release();
+    let report = registry.read(db, &manager, key, &input).await?;
+    let row = &report["result"]["rows"][0];
+    check(
+        "Stock and agents can find the undated line",
+        row["deduction_id"] == pending_id
+            && row["last_error"] == "delivery_date_missing"
+            && open_page(db, &stock, &manager, "stock", &shortages)
+                .await?
+                .contains("retry_delivery"),
+    )?;
+    check(
+        "a retry cannot invent a missing delivery date",
+        inventory
+            .retry_delivery_deduction(db, &manager, 1, pending_id, None)
+            .await
+            .is_err(),
+    )?;
     let retried_tx = inventory
-        .retry_delivery_deduction(db, &manager, 1, pending_id)
+        .retry_delivery_deduction(db, &manager, 1, pending_id, Some(day))
         .await?;
     check(
         "manual retry posts cancelled delivery deduction",
@@ -1383,7 +1411,7 @@ async fn main() -> Result<(), Error> {
             .is_empty(),
     )?;
     let double_retry = inventory
-        .retry_delivery_deduction(db, &manager, 1, pending_id)
+        .retry_delivery_deduction(db, &manager, 1, pending_id, None)
         .await;
     check(
         "retrying an already-settled delivery deduction is refused",

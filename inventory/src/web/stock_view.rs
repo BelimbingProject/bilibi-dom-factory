@@ -316,14 +316,17 @@ pub(super) async fn render(page: &mut Stock, db: &Db, ctx: &Ctx<'_>) -> Result<S
         })?);
     }
     if shortages_tab {
-        body.push(&shortages(page)?);
+        body.push(&shortages(
+            page,
+            manage && post && posting_refusal.is_none(),
+        )?);
         return posting_view::shell(
             "stock-index",
             PageVariant::List,
             "Stock",
             DESCRIPTION,
             Html::EMPTY,
-            link("Open movements", &movements_href)?,
+            Html::EMPTY,
             &page.notice,
             body,
         );
@@ -557,7 +560,44 @@ async fn movements(
     Ok(body)
 }
 
-fn shortages(page: &mut Stock) -> Result<Html> {
+fn delivery_date_form(id: i64, refused: Option<&(String, String)>) -> Result<Html> {
+    use bilibi_ui::{Button, ButtonVariant, Cluster, Field, Form, InputKind};
+    let form = format!("delivery-{id}");
+    let mut date = Field::in_form("delivery", "date")
+        .id(format!("{form}-date"))
+        .kind(InputKind::Date)
+        .label("Delivery date")
+        .wrapper_class("mb-0")
+        .required();
+    if let Some((value, message)) = refused {
+        date = date.value(value).errors(vec![message.clone()]);
+    }
+    super::render(Form {
+        id: &form,
+        event: "retry_delivery",
+        body: super::render(Cluster {
+            parts: vec![
+                super::render(
+                    Field::in_form("delivery", "id")
+                        .id(format!("{form}-id"))
+                        .kind(InputKind::Hidden)
+                        .value(id.to_string()),
+                )?,
+                super::render(date)?,
+                super::render(Button {
+                    variant: ButtonVariant::Primary,
+                    button_type: "submit",
+                    working: "Posting…",
+                    body: text("Retry"),
+                    ..Button::default()
+                })?,
+            ],
+        })?,
+        ..Form::default()
+    })
+}
+
+fn shortages(page: &mut Stock, can_retry: bool) -> Result<Html> {
     let _ = page.shortage_columns.load(&page.shortages, |r| {
         format!("{}-{}", r.delivery_id, r.line_number)
     });
@@ -580,7 +620,14 @@ fn shortages(page: &mut Stock) -> Result<Html> {
             } else {
                 format!("{} · {lots}", r.sku)
             };
-            FlexRow::new(format!("{}-{}", r.delivery_id, r.line_number))
+            let next = match r.last_error.as_str() {
+                "delivery_date_missing" if can_retry => {
+                    delivery_date_form(r.deduction_id, page.refused_dates.get(&r.deduction_id))?
+                }
+                "delivery_date_missing" => text("Ask a stock manager to enter the delivery date."),
+                _ => text(r.action),
+            };
+            Ok(FlexRow::new(format!("{}-{}", r.delivery_id, r.line_number))
                 .cell(
                     "delivery",
                     Cell::text(format!("{number}, line {}", r.line_number)),
@@ -594,9 +641,9 @@ fn shortages(page: &mut Stock) -> Result<Html> {
                     "location",
                     Cell::text(r.location_code.as_deref().unwrap_or("Not set")),
                 )
-                .slot("action", text(r.action))
+                .slot("action", next))
         })
-        .collect();
+        .collect::<Result<Vec<_>>>()?;
     let mut table = FlexTable::new(
         "delivery-shortages",
         page.shortage_columns.flex_columns(),

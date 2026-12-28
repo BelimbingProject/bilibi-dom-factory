@@ -265,40 +265,29 @@ impl Inventory {
         Ok(rows.iter().map(read_deduction_row).collect())
     }
 
-    /// Retries one unposted delivery deduction, resolving the current location,
-    /// unit conversion and stock inside an audited transaction.
+    /// Supply the original delivery day only when the source time is missing.
     pub async fn retry_delivery_deduction(
         &self,
         db: &mut Db,
         scope: &Scope,
         company_id: i64,
         deduction_id: i64,
+        delivery_date: Option<jiff::civil::Date>,
     ) -> Result<crate::MaterialTransaction, Error> {
         crate::audited!(
             self,
             db,
             scope,
             "factory.inventory.retry_delivery_deduction",
-            |tx| {
-                async {
-                access::writable(tx.sql(), scope, company_id).await?;
-                access::stock_writable(tx.sql(), scope, company_id).await?;
-                let found_company: Option<i64> = tx
-                    .sql()
-                    .query_opt(
-                        "SELECT company_id FROM factory_inventory_delivery_deductions WHERE tenant_id=$1 AND id=$2",
-                        &[&scope.tenant(), &deduction_id],
-                    )
-                    .await?
-                    .map(|row| row.get(0));
-                if found_company != Some(company_id) {
-                    return Err(Error::TransactionNotFound);
-                }
-                self.settle_deduction(&mut tx, scope, deduction_id, true)
-                    .await
-            }
-            .await
-            }
+            |tx| self
+                .settle_deduction(
+                    &mut tx,
+                    scope,
+                    deduction_id,
+                    Some(company_id),
+                    delivery_date
+                )
+                .await
         )
     }
 
@@ -495,23 +484,27 @@ impl Inventory {
         Ok(())
     }
 
-    async fn settle_deduction(
+    pub(crate) async fn settle_deduction(
         &self,
         tx: &mut MutationTransaction<'_>,
         scope: &Scope,
         deduction_id: i64,
-        require_unsettled: bool,
+        retry_company: Option<i64>,
+        delivery_date: Option<jiff::civil::Date>,
     ) -> Result<crate::MaterialTransaction, Error> {
         let tenant = scope.tenant();
-        let company_id: i64 = tx
-            .sql()
-            .query_opt(
-                "SELECT company_id FROM factory_inventory_delivery_deductions WHERE tenant_id=$1 AND id=$2",
-                &[&tenant, &deduction_id],
-            )
-            .await?
-            .ok_or(Error::TransactionNotFound)?
-            .get(0);
+        let company_id = match retry_company {
+            Some(company) => company,
+            None => tx
+                .sql()
+                .query_opt(
+                    "SELECT company_id FROM factory_inventory_delivery_deductions WHERE tenant_id=$1 AND id=$2",
+                    &[&tenant, &deduction_id],
+                )
+                .await?
+                .ok_or(Error::TransactionNotFound)?
+                .get(0),
+        };
         access::writable(tx.sql(), scope, company_id).await?;
         access::stock_writable(tx.sql(), scope, company_id).await?;
         let row = tx
@@ -523,7 +516,7 @@ impl Inventory {
             .await?
             .ok_or(Error::TransactionNotFound)?;
         if let Some(transaction_id) = row.get::<_, Option<i64>>("transaction_id") {
-            if require_unsettled {
+            if retry_company.is_some() {
                 return Err(invalid(
                     "delivery_deduction",
                     "has already been settled and cannot be retried",
@@ -538,14 +531,6 @@ impl Inventory {
             )
             .await;
         }
-        let delivered_at = row
-            .get::<_, Option<SystemTime>>("delivered_at")
-            .ok_or_else(|| {
-                invalid(
-                    "delivery_date",
-                    "Check the original delivery date with your accounts team before retrying.",
-                )
-            })?;
         let item_id: i64 = row.get("item_id");
         let material = tx
             .sql()
@@ -562,6 +547,42 @@ impl Inventory {
         let timezone =
             crate::settings::valuation_timezone(tx.sql(), &self.settings, scope, company_id)
                 .await?;
+        let stored: Option<SystemTime> = row.get("delivered_at");
+        let delivered_at = match (stored, delivery_date) {
+            (Some(at), None) => at,
+            (Some(_), Some(_)) => {
+                return Err(invalid(
+                    "delivery_date",
+                    "This delivery already has a date.",
+                ))
+            }
+            (None, None) => {
+                return Err(invalid(
+                    "delivery_date",
+                    "Enter the original delivery date.",
+                ))
+            }
+            (None, Some(day)) => {
+                if day.year() < 1 {
+                    return Err(invalid(
+                        "delivery_date",
+                        "Enter the original delivery date.",
+                    ));
+                }
+                let at: SystemTime = tx
+                    .sql()
+                    .query_one(
+                        "SELECT $1::text::date::timestamp AT TIME ZONE $2",
+                        &[&day.to_string(), &timezone],
+                    )
+                    .await?
+                    .get(0);
+                if at > SystemTime::now() {
+                    return Err(invalid("delivery_date", "Enter today or an earlier date."));
+                }
+                at
+            }
+        };
         let delivery_date: String = tx
             .sql()
             .query_one(
@@ -570,7 +591,7 @@ impl Inventory {
             )
             .await?
             .get(0);
-        let effective_at = match crate::posting_cost::ensure_period_open(
+        let earliest = match crate::posting_cost::ensure_period_open(
             tx.sql(),
             tenant,
             company_id,
@@ -589,7 +610,7 @@ impl Inventory {
         let quantity = Decimal::from_str(row.get::<_, String>("quantity").trim())
             .map_err(|_| invalid("quantity", "must be a positive decimal"))?;
         let explicit_lots = lots::from_json(row.get("lots"));
-        let lines = lots::resolve_stock_lines(
+        let (effective_at, lines) = lots::resolve_stock_lines(
             tx.sql(),
             tenant,
             company_id,
@@ -599,7 +620,7 @@ impl Inventory {
             quantity,
             unit_id,
             &explicit_lots,
-            effective_at,
+            earliest,
         )
         .await?;
         let delivery_id: i64 = row.get("delivery_id");
@@ -613,16 +634,20 @@ impl Inventory {
             "shipment".into(),
             shipment_ref(&delivery_number, delivery_id),
         );
+        let mut evidence = deduction_evidence(
+            &delivery_number,
+            delivery_id,
+            line_number,
+            &order_number,
+            order_id,
+        );
+        if effective_at > earliest {
+            evidence.push_str(" Dated when stock arrived.");
+        }
         let request = crate::PostingRequest {
             request_id: event_key,
             effective_at: Some(effective_at),
-            evidence: deduction_evidence(
-                &delivery_number,
-                delivery_id,
-                line_number,
-                &order_number,
-                order_id,
-            ),
+            evidence,
             context,
             lines,
             ..crate::PostingRequest::default()
@@ -646,9 +671,9 @@ impl Inventory {
                 let rows = sql
                     .execute(
                         "UPDATE factory_inventory_delivery_deductions \
-                         SET location_id=$3,unit_id=$4,transaction_id=$5,last_error=NULL,error_message=NULL,updated_at=now() \
+                         SET location_id=$3,unit_id=$4,transaction_id=$5,delivered_at=$6,last_error=NULL,error_message=NULL,updated_at=now() \
                          WHERE tenant_id=$1 AND id=$2 AND transaction_id IS NULL",
-                        &[&tenant, &deduction_id, &location_id, &unit_id, &transaction_id],
+                        &[&tenant, &deduction_id, &location_id, &unit_id, &transaction_id, &delivered_at],
                     )
                     .await?;
                 if rows != 1 {
@@ -659,8 +684,9 @@ impl Inventory {
                     vec![Change {
                         kind: DEDUCTION.into(),
                         id: deduction_id,
-                        old: json!({ "transaction_id": null }),
+                        old: json!({ "transaction_id": null, "delivered_at": stored.map(crate::agent_valuation::instant) }),
                         new: json!({
+                            "delivered_at": crate::agent_valuation::instant(delivered_at),
                             "location_id": location_id,
                             "unit_id": unit_id,
                             "transaction_id": transaction_id,
