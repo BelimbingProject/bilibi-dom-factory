@@ -419,11 +419,16 @@ async fn main() -> Result<(), Error> {
         .await?;
     labour["worker_user_id"] = json!(engineer.user());
     labour["request_id"] = json!("other");
-    denied(
-        "Production recording another person's hours",
-        floor
-            .record_labour(db, &operator, 1, order.id, &labour)
-            .await,
+    assert!(
+        matches!(
+            floor
+                .record_labour(db, &operator, 1, order.id, &labour)
+                .await,
+            Err(bilibi_factory_production_execution::Error::Capture(
+                "Capture not authorized"
+            ))
+        ),
+        "Production must not record another person's hours"
     );
     println!("Production completed the operation and recorded labour, wastage and a measurement");
     for actor in [&warehouse, &operator, &engineer] {
@@ -491,6 +496,30 @@ async fn main() -> Result<(), Error> {
             &admin,
             warehouse.user(),
             "factory.inventory.stock.post",
+            None,
+        )
+        .await?;
+    grants
+        .set_direct(
+            db,
+            &admin,
+            operator.user(),
+            "factory.inventory.production.post",
+            Some(Direct::Deny),
+        )
+        .await?;
+    denied(
+        "replaying after a production posting grant is revoked",
+        floor
+            .complete_operation(db, &operator, 1, order.id, Source::Live, &completion)
+            .await,
+    );
+    grants
+        .set_direct(
+            db,
+            &admin,
+            operator.user(),
+            "factory.inventory.production.post",
             None,
         )
         .await?;

@@ -385,6 +385,13 @@ impl Completer {
             .await?;
         if source == Source::Live {
             bilibi_company::authorize_work_target(client, scope, company, COMPLETE).await?;
+            bilibi_company::authorize_work_target(
+                client,
+                scope,
+                company,
+                "factory.inventory.production.post",
+            )
+            .await?;
             // Only supplied rates are discretionary. The registered posting
             // path derives custom-job return costs after this check.
             if completion
@@ -544,9 +551,6 @@ impl Completer {
         source: Source,
         completion: &Completion,
     ) -> Result<(crate::Execution, bool)> {
-        if source == Source::Live {
-            bilibi_company::authorize_work_target(tx.sql(), scope, company, COMPLETE).await?;
-        }
         self.authorize_import(tx.sql(), scope, company, source)
             .await?;
         bilibi_company::require_writable(tx.sql(), scope, company, true).await?;
