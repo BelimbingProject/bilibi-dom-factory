@@ -78,8 +78,8 @@ pub struct StockLine {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub identity: Option<NewIdentity>,
     /// Optional non-negative cost per native unit on receipts, production
-    /// outputs and transform outputs. Corrections require either this field
-    /// or `extended_cost`, never both. Consumption, transform inputs and transfers
+    /// outputs and transform outputs. A counted correction defaults to the
+    /// current average. Other corrections require this or `extended_cost`. Consumption, transform inputs and transfers
     /// derive their cost from Weighted Average Date (WACD) stock.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub unit_cost: Option<Decimal>,
@@ -436,6 +436,7 @@ fn validate_lines(
         }
         if kind == TransactionKind::Correction
             && !restoration
+            && line.observation != Observation::Counted
             && line.unit_cost.is_none()
             && line.extended_cost.is_none()
         {

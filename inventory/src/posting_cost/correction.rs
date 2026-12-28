@@ -16,11 +16,26 @@ pub(super) async fn plan_correction_costs(
     for entry in ordered {
         let pool = pools.get_mut(&entry.material_id).expect("material pool");
         let explicit_total = entry.extended_cost.map(|total| total.to_string());
+        let total = entry.restored_cost.or(explicit_total.as_deref());
+        // Only a count can omit both amounts. Snapshot the locked native rate
+        // as the count's price so retries and closing keep the same amount.
+        let rate = entry.unit_cost.map(|cost| cost.to_string());
+        let rate = if rate.is_none() && total.is_none() {
+            if pool.2 == "0" {
+                return Err(crate::ledger_request::invalid(
+                    "unit_cost",
+                    "Enter a unit cost for this unpriced item.",
+                ));
+            }
+            Some(pool.2.as_str())
+        } else {
+            rate.as_deref()
+        };
         let (unit_cost, unsigned_ec) = explicit_inflow_cost(
             tx.sql(),
             entry.native_quantity,
-            entry.unit_cost,
-            entry.restored_cost.or(explicit_total.as_deref()),
+            rate,
+            total,
             money.scale(&currencies[&entry.material_id]),
         )
         .await?;
