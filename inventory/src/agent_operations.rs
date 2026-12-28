@@ -472,8 +472,46 @@ async fn review_posting(
     }))
 }
 
+async fn retry_delivery(
+    tx: &mut MutationTransaction<'_>,
+    scope: &Scope,
+    company: i64,
+    input: &Value,
+) -> Outcome<MaterialTransaction> {
+    let date = input["delivery_date"]
+        .as_str()
+        .map(str::parse)
+        .transpose()
+        .map_err(|_| {
+            bilibi_agent_api::invalid("delivery_date", "Enter the original delivery date.")
+        })?;
+    inventory()?
+        .settle_deduction(
+            tx,
+            scope,
+            integer(input, "deduction_id")?,
+            Some(company),
+            date,
+        )
+        .await
+        .map_err(|error| match error {
+            Error::InsufficientStock => bilibi_agent_api::invalid(
+                "stock",
+                "Post the missing goods receipt before retrying.",
+            ),
+            Error::IdentityNotFound
+            | Error::InsufficientIdentityStock
+            | Error::InsufficientUnidentifiedStock => bilibi_agent_api::invalid(
+                "stock",
+                "Check the lot or serial number against the receipt.",
+            ),
+            other => refuse(other),
+        })
+}
+
 enum Write {
     LocationCreate,
+    RetryDelivery,
     Post(TransactionKind),
 }
 fn new_location(input: &Value) -> NewLocation {
@@ -522,6 +560,16 @@ impl WriteHandler for Write {
                         "location": {"code":location.code,"name":location.name,"cost_center":location.cost_center},
                     })
                 }
+                Self::RetryDelivery => {
+                    let issue = retry_delivery(tx, scope, company, input).await?;
+                    let mut entries: Vec<_> = issue.entries.iter().map(entry_json).collect();
+                    for entry in &mut entries {
+                        if let Some(object) = entry.as_object_mut() {
+                            object.remove("id");
+                        }
+                    }
+                    json!({"summary": issue.evidence, "entries": entries, "delivery_date": input["delivery_date"]})
+                }
                 Self::Post(kind) => review_posting(tx, scope, company, *kind, input).await?,
             };
             Ok(value.into())
@@ -541,6 +589,9 @@ impl WriteHandler for Write {
                         .await
                         .map_err(refuse)?,
                 ),
+                Self::RetryDelivery => {
+                    transaction_json(&retry_delivery(tx, scope, company, input).await?)
+                }
                 Self::Post(kind) => {
                     let mut request = parse_posting(input)?;
                     request.effective_at = effective(tx.sql(), input).await?;
@@ -711,8 +762,15 @@ fn shortages_schema() -> Value {
         json!({"company_id":company_schema(),"limit":limit_schema(),"offset":{"type":"integer","minimum":0}}),
     )
 }
+fn retry_delivery_schema() -> Value {
+    object(
+        &["company_id", "deduction_id"],
+        json!({"company_id":company_schema(),"deduction_id":id_schema(),
+            "delivery_date":{"type":"string","format":"date","description":"Original delivery day in the valuation time zone. Supply only for delivery_date_missing."}}),
+    )
+}
 fn shortages_output() -> Value {
-    one("Total and rows of unposted delivery lines with SKU, current issue location, lots, last_error and action. Quantity is the full line, not the deficit.")
+    one("Total and rows of unposted delivery lines with deduction_id, SKU, current issue location, lots, last_error and action. Quantity is the full line, not the deficit.")
 }
 fn location_list_schema() -> Value {
     object(
@@ -819,7 +877,7 @@ macro_rules! read {
 }
 macro_rules! write {
     ($key:literal, $title:literal, $summary:literal, [$($keyword:literal),*], $input:ident, $output:ident, $handler:expr) => {
-        Operation { key:$key, title:$title, summary:$summary, keywords:&[$($keyword),*], capability: const { match $handler { Write::LocationCreate => CONFIGURATION_MANAGE, Write::Post(kind) => ledger::posting_key(kind, false) } }, input:$input, output:$output, handler:Handler::SafeWrite(&$handler), channels:Channels::Every, step_up:&[] }
+        Operation { key:$key, title:$title, summary:$summary, keywords:&[$($keyword),*], capability: const { match $handler { Write::LocationCreate | Write::RetryDelivery => CONFIGURATION_MANAGE, Write::Post(kind) => ledger::posting_key(kind, false) } }, input:$input, output:$output, handler:Handler::SafeWrite(&$handler), channels:Channels::Every, step_up:&[] }
     };
 }
 
@@ -827,7 +885,7 @@ inventory::submit! { Contribution::new(DEFINITIONS, "factory/inventory.agent", P
     operations: &[
         read!("factory.inventory.location.list", "List stock locations", "List the company's stock locations ordered by code.", ["location","warehouse","stock","bin"], location_list_schema, locations_output, Read::LocationList),
         read!("factory.inventory.location.get", "Read a stock location", "Read one stock location by ID.", ["location","stock"], location_get_schema, location_output, Read::LocationGet),
-        read!("factory.inventory.delivery_shortage.list", "List delivery shortages", "Find delivery lines waiting for stock or a named lot and how to resolve each one.", ["delivery","shortage","stock","lot"], shortages_schema, shortages_output, Read::DeliveryShortages),
+        read!("factory.inventory.delivery_shortage.list", "List delivery shortages", "Find delivery lines waiting for stock, a named lot or a delivery date and how to resolve each one.", ["delivery","shortage","stock","lot"], shortages_schema, shortages_output, Read::DeliveryShortages),
         read!("factory.inventory.stock.position", "Read a stock position", "Read the exact stock of one item at one location: the sum of its signed stock entries in the material's native unit.", ["stock","position","on hand","quantity","balance","location","how much stock is left","what is in the warehouse","stock on hand"], position_schema, position_output, Read::StockPosition),
         read!("factory.inventory.transaction.list", "List material transactions", "List the company's Material Transactions, newest first, optionally those containing one item or one kind. Search and offset reach every match. Kind count lists corrections posted from a counted quantity.", ["transaction","ledger","movement","history","receipt","transfer","consumption","correction","count"], transaction_list_schema, transactions_output, Read::TransactionList),
         read!("factory.inventory.transaction.get", "Read a material transaction", "Read one Material Transaction with its signed entries and genealogy links.", ["transaction","ledger","entries"], transaction_schema, transaction_output, Read::TransactionGet),
@@ -837,6 +895,7 @@ inventory::submit! { Contribution::new(DEFINITIONS, "factory/inventory.agent", P
         read!("factory.inventory.identity.positions", "Read an identity's stock positions", "Read where an identity's stock is held: positive balances by location.", ["lot","unit","identity","position","stock","location"], identity_only, positions_output, Read::IdentityPositions),
         read!("factory.inventory.identity.trace", "Trace an identity's genealogy", "Follow transform links from an identity backward to its source receipts or forward to descendant outputs.", ["genealogy","trace","traceability","recall","lot","parent","child"], trace_schema, trace_output, Read::IdentityTrace),
         read!("factory.inventory.identity.draws", "List the draws on an identity", "List the consumptions and transforms that drew an identity, in ID order.", ["genealogy","draw","consumption","lot","unit"], identity_only, transactions_output, Read::IdentityDraws),
+        write!("factory.inventory.delivery_deduction.retry", "Retry a delivery deduction", "Post a waiting delivery line. Supply the original delivery date if missing.", ["delivery","shortage","retry"], retry_delivery_schema, posted_output, Write::RetryDelivery),
         write!("factory.inventory.location.create", "Create a stock location", "Create a stock location with a code (upper-cased, unique in the company) and a name.", ["location","warehouse","stock","add"], location_create_schema, location_output, Write::LocationCreate),
         write!("factory.inventory.receipt.record", "Record a receipt", "Receive stock into locations with source evidence, an optional weigh ticket and optional lot or unit identities. Append-only and idempotent by request_id.", ["receipt","receive","stock","goods","weigh","lot","unit"], receipt_schema, posted_output, Write::Post(TransactionKind::Receipt)),
         write!("factory.inventory.transfer.record", "Record a transfer", "Move stock between two distinct locations, keeping its recorded basis and any identity a line cites.", ["transfer","move","stock","location"], transfer_schema, posted_output, Write::Post(TransactionKind::Transfer)),

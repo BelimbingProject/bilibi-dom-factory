@@ -541,11 +541,15 @@ async fn main() -> Result<(), Error> {
     );
     denied(
         "Finance retrying a delivery deduction without stock posting",
-        stock.retry_delivery_deduction(db, &finance, 1, 1).await,
+        stock
+            .retry_delivery_deduction(db, &finance, 1, 1, None)
+            .await,
     );
     denied(
         "Warehouse retrying a delivery deduction without configuration manage",
-        stock.retry_delivery_deduction(db, &warehouse, 1, 1).await,
+        stock
+            .retry_delivery_deduction(db, &warehouse, 1, 1, None)
+            .await,
     );
     let preview = stock
         .preview_period_closing(db, &finance, 1, 2026, 1)

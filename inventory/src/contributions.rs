@@ -294,6 +294,7 @@ inventory::submit! { Contribution::new(bilibi_module_registry::contributions::PA
         ("record_count", "factory.inventory.correction.record"),
         ("create_location", "factory.inventory.location.create"),
         ("save_receiving_location", crate::agent_receiving::RECEIVING_LOCATION_CONFIGURE),
+        ("retry_delivery", "factory.inventory.delivery_deduction.retry"),
         ("retry_purchase_receipt", crate::agent_receiving::PURCHASE_RECEIPT_RETRY),
         ("resolve_purchase_receipt", crate::agent_receiving::PURCHASE_RECEIPT_RETRY),
         ("acknowledge_purchase_receipt", crate::agent_receiving::PURCHASE_RECEIPT_ACKNOWLEDGE),

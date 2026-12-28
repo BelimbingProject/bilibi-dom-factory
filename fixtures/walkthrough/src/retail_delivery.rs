@@ -172,5 +172,40 @@ pub(super) async fn run(
         inventory
             .same_quantity(db, manager, 1, &stock.quantity, "0")
             .await?,
+    )?;
+
+    let key = "delivery:108:revision:1:delivered:line:1";
+    let mut sale = delivered(108, "DO-108", 1, Some(goods), "2", "each");
+    sale["lines"][0]["product_code"] = json!("shop-1");
+    publish(&boundary, db, &events, manager, "delivery:108", key, &sale).await?;
+    wait_error(db, key, "insufficient_stock").await?;
+    let mut receipts = Vec::new();
+    for n in 1..=3 {
+        let receipt = inventory
+            .record_receipt(
+                db,
+                manager,
+                1,
+                &PostingRequest {
+                    request_id: format!("late-purchase-{n}"),
+                    evidence: "Supplier receipt".into(),
+                    lines: vec![line(item, location, 1, 5)],
+                    ..PostingRequest::default()
+                },
+            )
+            .await?;
+        receipts.push(receipt.effective_at);
+    }
+    let issue = wait_posted(db, key).await?;
+    let issue = inventory.get_transaction(db, manager, 1, issue).await?;
+    let stock = inventory
+        .get_stock_position(db, manager, 1, item, location)
+        .await?;
+    check(
+        "a counter sale uses the first sufficient receipt and leaves one in stock",
+        issue.effective_at == receipts[1]
+            && inventory
+                .same_quantity(db, manager, 1, &stock.quantity, "1")
+                .await?,
     )
 }

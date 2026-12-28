@@ -4,6 +4,7 @@ use crate::{Decimal, Error, Observation, StockLine};
 use rust_decimal::prelude::FromStr;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Map, Value};
+use std::time::SystemTime;
 use tokio_postgres::{GenericClient, Transaction};
 
 const MAX_LINE_QTY: i64 = 1_000_000_000_000;
@@ -165,8 +166,8 @@ pub(super) async fn resolve_stock_lines(
     quantity: Decimal,
     unit_id: Option<i64>,
     explicit_lots: &[DeliveryLot],
-    effective_at: std::time::SystemTime,
-) -> Result<Vec<StockLine>, Error> {
+    earliest: SystemTime,
+) -> Result<(SystemTime, Vec<StockLine>), Error> {
     let factor: String = match unit_id {
         Some(uid) => sql
             .query_opt(
@@ -215,6 +216,12 @@ pub(super) async fn resolve_stock_lines(
 
     let quantity_str = quantity.normalize().to_string();
     let claimed_value = Value::Array(claimed);
+    // Collapse history through delivery into each position's opening balance.
+    // As in ledger::stock_suffices, a later draw must clear before that
+    // transaction's additions. The minimum through all later draws can only
+    // increase. Sum just those increases to find the first time both the
+    // named claims and the remainder fit, without probing every date in turn.
+    // If none fits, let the ledger report the precise shortage at delivery.
     let rows = sql
         .query(
             "WITH params AS (
@@ -237,44 +244,64 @@ pub(super) async fn resolve_stock_lines(
                FROM jsonb_array_elements($6::jsonb) AS x
                GROUP BY 1
              ),
+             moves AS (
+               SELECT e.identity_id, GREATEST(t.effective_at, $8::timestamptz) AS at_time,
+                      CASE WHEN t.effective_at > $8 THEN t.id END AS tx_id,
+                      sum(e.native_quantity) AS net, sum(LEAST(e.native_quantity, 0)) AS draw
+               FROM factory_inventory_transaction_entries e
+               JOIN factory_inventory_transactions t
+                 ON t.company_id = e.company_id AND t.id = e.transaction_id
+               WHERE e.tenant_id = $1 AND e.company_id = $2 AND e.material_id = $3
+                 AND e.role = 'stock' AND e.location_id = $4
+                 AND ((SELECT needed_native FROM need) > 0 OR e.identity_id IN (SELECT identity_id FROM claimed))
+               GROUP BY 1, 2, 3
+             ),
+             running AS (
+               SELECT *, sum(net) OVER (PARTITION BY identity_id ORDER BY at_time, tx_id) AS balance
+               FROM moves
+             ),
+             safe AS (
+               SELECT identity_id, at_time, tx_id,
+                      LEAST(balance, min(balance - net + draw) OVER (
+                        PARTITION BY identity_id ORDER BY at_time, tx_id
+                        ROWS BETWEEN 1 FOLLOWING AND UNBOUNDED FOLLOWING
+                      )) AS qty
+               FROM running
+             ),
+             supply AS (
+               SELECT s.*, COALESCE(c.native, 0) AS claimed_native,
+                      LEAST(s.qty, COALESCE(c.native, 0)) AS reserved,
+                      CASE WHEN s.identity_id IS NULL OR i.kind = 'lot'
+                           THEN GREATEST(s.qty - COALESCE(c.native, 0), 0) ELSE 0 END AS spare
+               FROM safe s
+               LEFT JOIN claimed c USING (identity_id)
+               LEFT JOIN factory_inventory_identities i
+                 ON i.company_id = $2 AND i.id = s.identity_id
+             ),
+             increases AS (
+               SELECT at_time, reserved - lag(reserved, 1, 0) OVER w AS named,
+                      spare - lag(spare, 1, 0) OVER w AS extra
+               FROM supply WINDOW w AS (PARTITION BY identity_id ORDER BY at_time, tx_id)
+             ),
+             coverage AS (
+               SELECT at_time, sum(named) OVER w AS named, sum(extra) OVER w AS extra
+               FROM increases WINDOW w AS (ORDER BY at_time)
+             ),
+             posting AS (
+               SELECT COALESCE(min(at_time), $8) AS issue_at FROM coverage
+               WHERE named = COALESCE((SELECT sum(native) FROM claimed), 0)
+                 AND extra >= (SELECT needed_native FROM need)
+             ),
              avail AS (
-               SELECT i.id AS identity_id,
-                      st.effective_at,
-                      i.source_transaction_id,
-                      COALESCE(c.native, 0) AS claimed_native,
-                      balance.minimum - COALESCE(c.native, 0) AS available_native
-               FROM factory_inventory_identities i
+               SELECT s.identity_id, st.effective_at, i.source_transaction_id,
+                      s.claimed_native, max(s.spare) AS available_native
+               FROM supply s
+               JOIN factory_inventory_identities i ON i.company_id = $2 AND i.id = s.identity_id
                JOIN factory_inventory_transactions st
                  ON st.company_id = i.company_id AND st.id = i.source_transaction_id
-               LEFT JOIN claimed c ON c.identity_id = i.id
-               CROSS JOIN LATERAL (
-                 WITH moves AS (
-                   SELECT t.effective_at, t.id,
-                          sum(e.native_quantity) AS net,
-                          sum(LEAST(e.native_quantity, 0)) AS draw
-                   FROM factory_inventory_transaction_entries e
-                   JOIN factory_inventory_transactions t
-                     ON t.company_id = e.company_id AND t.id = e.transaction_id
-                   WHERE e.tenant_id = $1 AND e.company_id = $2 AND e.identity_id = i.id
-                     AND e.role = 'stock' AND e.location_id = $4
-                   GROUP BY t.effective_at, t.id
-                 ), base AS (
-                   SELECT COALESCE(sum(net), 0) AS qty FROM moves WHERE effective_at <= $8
-                 ), later AS (
-                   SELECT qty + COALESCE(sum(net) OVER (
-                     ORDER BY effective_at, id ROWS BETWEEN UNBOUNDED PRECEDING AND 1 PRECEDING
-                   ), 0) + draw AS qty
-                   FROM moves CROSS JOIN base WHERE effective_at > $8
-                 )
-                 SELECT LEAST(base.qty, (SELECT min(qty) FROM later)) AS minimum FROM base
-               ) balance
-               WHERE (SELECT needed_native FROM need) > 0
-                 AND i.tenant_id = $1
-                 AND i.company_id = $2
-                 AND i.material_id = $3
-                 AND st.effective_at <= $8
-                 AND i.kind = 'lot'
-                 AND balance.minimum > COALESCE(c.native, 0)
+               WHERE s.at_time <= (SELECT issue_at FROM posting)
+                 AND i.kind = 'lot' AND s.spare > 0
+               GROUP BY 1, 2, 3, 4
              ),
              ranked AS (
                SELECT a.identity_id,
@@ -305,7 +332,7 @@ pub(super) async fn resolve_stock_lines(
                       (SELECT needed_native FROM need) - COALESCE((SELECT sum(available_native) FROM avail), 0) AS take_native
                WHERE (SELECT needed_native FROM need) > COALESCE((SELECT sum(available_native) FROM avail), 0)
              )
-             SELECT p.identity_id,
+             SELECT posting.issue_at, p.identity_id,
                     p.take_native::text AS take_native,
                     n.rem_unit_qty::text AS rem_unit_qty,
                     (SELECT count(*) FROM avail) AS lot_count,
@@ -318,9 +345,8 @@ pub(super) async fn resolve_stock_lines(
                     (p.take_native < 1000000000000) AS fits_native,
                     trunc(p.take_native / n.factor, 0)::text AS whole_unit_qty,
                     (p.take_native - round(trunc(p.take_native / n.factor, 0) * n.factor, 12))::text AS rem_native_qty
-             FROM picks p
-             CROSS JOIN need n
-             WHERE p.take_native > 0
+             FROM posting CROSS JOIN need n
+             LEFT JOIN picks p ON p.take_native > 0
              ORDER BY p.ord ASC",
             &[
                 &tenant,
@@ -330,12 +356,17 @@ pub(super) async fn resolve_stock_lines(
                 &quantity_str,
                 &claimed_value,
                 &factor,
-                &effective_at,
+                &earliest,
             ],
         )
         .await?;
 
+    // A fully named line needs no automatic picks.
+    let effective_at = rows[0].get("issue_at");
     for row in rows {
+        if row.get::<_, Option<&str>>("take_native").is_none() {
+            continue;
+        }
         let identity_id: Option<i64> = row.get("identity_id");
         let lot_count: i64 = row.get("lot_count");
         if identity_id.is_some() {
@@ -395,7 +426,7 @@ pub(super) async fn resolve_stock_lines(
         }
     }
 
-    Ok(lines)
+    Ok((effective_at, lines))
 }
 
 fn parse_decimal(raw: &str) -> Result<Decimal, Error> {
