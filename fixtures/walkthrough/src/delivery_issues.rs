@@ -505,16 +505,7 @@ async fn main() -> Result<(), Error> {
         .await?;
     db.release();
     let (shutdown, running) = spawn_jobs(&app, &pool);
-    wait_error(db, first, "delivery_location").await?;
-    stop_jobs(shutdown, running).await?;
-    check(
-        "missing location waits",
-        posted_transaction(db, first).await?.is_none(),
-    )?;
-    inventory
-        .configure_delivery_location(db, &manager, 1, Some("MAIN"))
-        .await?;
-    let (shutdown, running) = spawn_jobs(&app, &pool);
+    // The first delivery has one eligible location and no saved default.
     let transaction = wait_posted(db, first).await?;
     let posted = inventory
         .get_transaction(db, &manager, 1, transaction)
@@ -806,7 +797,7 @@ async fn main() -> Result<(), Error> {
     )?;
     stop_jobs(shutdown, running).await?;
 
-    // Short stock at an empty location leaves deduction unposted, then location fix + retry event deducts once.
+    // Short stock at an empty location leaves deduction unposted, then saving the location deducts once.
     let _empty_loc = inventory
         .create_location(
             db,
@@ -871,6 +862,7 @@ async fn main() -> Result<(), Error> {
             "2 each",
             "EMPTY",
             "Post the missing goods receipt",
+            "retry_stock_line",
         ]
         .iter()
         .all(|text| html.contains(text)),
@@ -882,19 +874,8 @@ async fn main() -> Result<(), Error> {
     inventory
         .configure_delivery_location(db, &manager, 1, Some("MAIN"))
         .await?;
-    let d7_retry = "delivery:7:revision:2:delivered:line:1";
-    publish(
-        &boundary,
-        db,
-        &events,
-        &manager,
-        "delivery:7",
-        d7_retry,
-        &delivered(7, "DO-7", 1, Some(product), "2", "each"),
-    )
-    .await?;
     let (shutdown, running) = spawn_jobs(&app, &pool);
-    let d7_tx = wait_posted(db, d7_retry).await?;
+    let d7_tx = wait_posted(db, d7_first).await?;
     check(
         "settled delivery leaves shortages",
         !open_page(db, &stock, &manager, "stock", &shortages)
@@ -909,7 +890,7 @@ async fn main() -> Result<(), Error> {
         .get_stock_position(db, &manager, 1, item, location)
         .await?;
     check(
-        "retry event after fixing location deducts stock",
+        "saving the issue location alone deducts stock",
         inventory
             .same_quantity(db, &manager, 1, &after_d7.quantity, "0")
             .await?,
@@ -929,7 +910,7 @@ async fn main() -> Result<(), Error> {
     check(
         "posted deduction still blocks duplicate revision:3",
         posted_transaction(db, d7_dup).await?.is_none()
-            && posted_transaction(db, d7_retry).await? == Some(d7_tx),
+            && posted_transaction(db, d7_first).await? == Some(d7_tx),
     )?;
     stop_jobs(shutdown, running).await?;
 

@@ -9,7 +9,7 @@ use bilibi_authz::{
 };
 use bilibi_menu::{MenuItem, Requirement};
 use bilibi_module_registry::{
-    contributions::{Access, Method, Route, ROUTES},
+    contributions::{Access, Embed, EmbedContext, Method, Route, EMBEDS, ROUTES},
     Contribution, Provenance,
 };
 use bilibi_settings::{Definition, Editor, ScopeKind, Setting, Validator, ValueType, DEFINITIONS};
@@ -23,6 +23,7 @@ pub(crate) const MANAGE_ALL: &str = "commerce.inventory.manage";
 pub(crate) const CONFIGURATION_VIEW: &str = "factory.inventory.configuration.view";
 pub(crate) const CONFIGURATION_MANAGE: &str = "factory.inventory.configuration.manage";
 pub(crate) const CATALOG_MANAGE: &str = "factory.inventory.catalog.manage";
+pub(crate) const DELIVERY_VIEW: &str = "factory.inventory.delivery.view";
 pub(crate) const STOCK_POST: &str = "factory.inventory.stock.post";
 pub(crate) const PRODUCTION_POST: &str = "factory.inventory.production.post";
 pub(crate) const VALUATION_VIEW: &str = "factory.inventory.valuation.view";
@@ -36,6 +37,7 @@ const CAPABILITIES: &[&str] = &[
     CONFIGURATION_VIEW,
     CONFIGURATION_MANAGE,
     CATALOG_MANAGE,
+    DELIVERY_VIEW,
     STOCK_POST,
     PRODUCTION_POST,
     VALUATION_VIEW,
@@ -73,10 +75,11 @@ inventory::submit! { Contribution::new(VOCABULARY, "factory/inventory", provenan
         C::tenant(ITEM_CREATE), C::company(ITEM_LIST), C::tenant(ITEM_UPDATE),
         C::company(ITEM_VIEW), C::tenant(MANAGE_ALL), C::company(CONFIGURATION_VIEW),
         C::tenant(CONFIGURATION_MANAGE), C::tenant(CATALOG_MANAGE),
-        C::company(STOCK_POST), C::tenant(PRODUCTION_POST), C::tenant(VALUATION_VIEW),
+        C::company(DELIVERY_VIEW), C::company(STOCK_POST), C::tenant(PRODUCTION_POST), C::tenant(VALUATION_VIEW),
     ],
     roles: &[
         RoleDefinition::extension("tenant_owner", CAPABILITIES),
+        RoleDefinition::extension(bilibi_company::SALES_ROLE, &[DELIVERY_VIEW]),
         RoleDefinition::extension("engineering", &[CONFIGURATION_VIEW, CATALOG_MANAGE, ITEM_CREATE, ITEM_LIST, ITEM_UPDATE, ITEM_VIEW]),
         RoleDefinition::extension("production", &[CONFIGURATION_VIEW, ITEM_LIST, ITEM_VIEW, PRODUCTION_POST]),
         // Supply Chain and Finance contribute the same codes and names. Authz
@@ -209,18 +212,48 @@ inventory::submit! { Contribution::new(DEFINITIONS, DEFAULT_CURRENCY_KEY, proven
 inventory::submit! { Contribution::new(DEFINITIONS, DELIVERY_LOCATION_KEY, provenance!(), &Setting::Definition(Definition {
     value_type: ValueType::String, scopes: TENANT_OR_COMPANY, default: || json!(null), nullable: true, encrypted: false, minimum: None, maximum: None,
     validator: Some(Validator { accepts: delivery_location_valid, message: "Enter a location code in uppercase, or leave this empty" }),
-    editor: Some(Editor { group: "Factory", label: "Finished goods issue location", help: "Location code issued on finished-good deliveries, such as MAIN, or leave empty to hold deliveries.", capability: Some(CONFIGURATION_MANAGE), reveal_duration_ms: 5_000 }),
+    editor: Some(Editor { group: "Factory", label: "Finished goods issue location", help: "Choose a default if you have more than one location.", capability: Some(CONFIGURATION_MANAGE), reveal_duration_ms: 5_000 }),
 })) }
 inventory::submit! { Contribution::new(DEFINITIONS, RECEIVING_LOCATION_KEY, provenance!(), &Setting::Definition(Definition {
     value_type: ValueType::String, scopes: TENANT_OR_COMPANY, default: || json!(null), nullable: true, encrypted: false, minimum: None, maximum: None,
     validator: Some(Validator { accepts: delivery_location_valid, message: "Enter a location code in uppercase, or leave this empty" }),
-    editor: Some(Editor { group: "Factory", label: "Purchase receiving location", help: "Default location code for purchase receipts without one, such as RECEIVING, or leave empty to hold them as exceptions.", capability: Some(CONFIGURATION_MANAGE), reveal_duration_ms: 5_000 }),
+    editor: Some(Editor { group: "Factory", label: "Purchase receiving location", help: "Choose a default if you have more than one location.", capability: Some(CONFIGURATION_MANAGE), reveal_duration_ms: 5_000 }),
 })) }
 inventory::submit! { Contribution::new(DEFINITIONS, RETURN_LOCATION_KEY, provenance!(), &Setting::Definition(Definition {
     value_type: ValueType::String, scopes: TENANT_OR_COMPANY, default: || json!(null), nullable: true, encrypted: false, minimum: None, maximum: None,
     validator: Some(Validator { accepts: delivery_location_valid, message: "Enter a location code in uppercase, or leave this empty" }),
     editor: Some(Editor { group: "Factory", label: "Sales return location", help: "Location code holding Commerce sales returns until inspected, such as RETURNS, or leave empty to hold them as exceptions.", capability: Some(CONFIGURATION_MANAGE), reveal_duration_ms: 5_000 }),
 })) }
+
+macro_rules! stock_panel {
+    ($id:literal, $kind:literal, $op:literal, $access:expr) => {
+        inventory::submit! { Contribution::new(EMBEDS, $id, provenance!(), &Embed {
+            slot: "record.stock",
+            context: EmbedContext::Record {kind:$kind},
+            service: crate::web::SERVICE,
+            operation: $op,
+            access: $access,
+        }) }
+    };
+}
+stock_panel!(
+    "factory/inventory.order_stock",
+    "commerce/sales.order",
+    "order-stock",
+    Access::AnyOf(&[CONFIGURATION_VIEW, DELIVERY_VIEW])
+);
+stock_panel!(
+    "factory/inventory.delivery_stock",
+    "commerce/sales.delivery",
+    "delivery-stock",
+    Access::AnyOf(&[CONFIGURATION_VIEW, DELIVERY_VIEW])
+);
+stock_panel!(
+    "factory/inventory.receipt_stock",
+    "supply_chain/receiving.receipt",
+    "receipt-stock",
+    Access::Capability(CONFIGURATION_VIEW)
+);
 
 // Keep the route and live checks aligned.
 macro_rules! page {
@@ -293,6 +326,8 @@ inventory::submit! { Contribution::new(bilibi_module_registry::contributions::PA
         ("record_consumption", "factory.inventory.consumption.record"),
         ("record_count", "factory.inventory.correction.record"),
         ("create_location", "factory.inventory.location.create"),
+        ("retry_stock_line", crate::agent_receiving::RETRY_STOCK_LINE),
+        ("save_issue_location", crate::agent_receiving::ISSUE_LOCATION_CONFIGURE),
         ("save_receiving_location", crate::agent_receiving::RECEIVING_LOCATION_CONFIGURE),
         ("retry_delivery", "factory.inventory.delivery_deduction.retry"),
         ("retry_purchase_receipt", crate::agent_receiving::PURCHASE_RECEIPT_RETRY),

@@ -53,6 +53,7 @@ mod stock_landed_costs;
 mod stock_landed_costs_view;
 mod stock_returns;
 mod stock_returns_view;
+mod stock_status;
 mod stock_transfers;
 mod stock_transfers_view;
 mod stock_view;
@@ -475,6 +476,7 @@ fn layout(
 
 /// A mounted page.
 enum Screen {
+    Status(stock_status::Panel),
     Units(units::Units),
     MaterialTypes(material_types::MaterialTypes),
     Materials(materials::Materials),
@@ -502,6 +504,18 @@ impl Screen {
                 .ok_or(Error::NotFound)
         };
         Ok(match operation {
+            "order-stock" | "delivery-stock" | "receipt-stock" => {
+                use crate::stock_status::StockRecord;
+                Self::Status(stock_status::Panel {
+                    record: match operation {
+                        "receipt-stock" => StockRecord::Receipt,
+                        "delivery-stock" => StockRecord::Delivery,
+                        _ => StockRecord::Order,
+                    },
+                    company: record("company_id")?,
+                    id: record("id")?,
+                })
+            }
             "units" => Self::Units(units::Units::open(db, ctx).await?),
             "material_types" => {
                 Self::MaterialTypes(material_types::MaterialTypes::open(db, ctx).await?)
@@ -549,6 +563,7 @@ impl Screen {
             Self::Conversions(page) => page.refresh(db, ctx).await,
             Self::Valuation(page) => page.load(db, ctx).await,
             Self::Closings(page) => page.load(db, ctx).await,
+            Self::Status(_) => Ok(()),
             Self::Stock(page) => page.load(db, ctx).await,
             Self::Movement(page) => page.load(db, ctx).await,
             Self::Lots(page) => page.load(db, ctx).await,
@@ -588,6 +603,7 @@ impl Screen {
             Self::Conversions(page) => page.event(db, ctx, credential, value).await,
             Self::Valuation(page) => page.event(db, ctx, credential, value).await,
             Self::Closings(page) => page.event(db, ctx, credential, value).await,
+            Self::Status(_) => Ok(()),
             Self::Stock(page) => page.event(db, ctx, credential, value).await,
             Self::Movement(page) => page.event(db, ctx, credential, value).await,
             Self::Lots(page) => page.event(db, ctx, credential, value).await,
@@ -603,6 +619,7 @@ impl Screen {
             Self::Conversions(page) => page.render(db, ctx).await,
             Self::Valuation(page) => page.render(db, ctx).await,
             Self::Closings(page) => page.render(db, ctx).await,
+            Self::Status(panel) => panel.render(db, ctx).await,
             Self::Stock(page) => page.render(db, ctx).await,
             Self::Movement(page) => page.render(db, ctx).await,
             Self::Lots(page) => page.render(db, ctx).await,
@@ -663,7 +680,7 @@ impl Page<Scope, Error> for Pages {
             "conversions" => "Conversions",
             "valuation" => "Inventory valuation",
             "closings" => "Period closings",
-            "stock" => "Stock",
+            "stock" | "order-stock" | "delivery-stock" | "receipt-stock" => "Stock",
             "movement" => "Stock movement",
             "lots" => "Lots",
             "lot" => "Lot or unit",
@@ -742,13 +759,16 @@ impl Page<Scope, Error> for Pages {
 }
 
 fn operation_without_desk(operation: &str) -> bool {
-    matches!(operation, "stock" | "lots" | "materials")
+    matches!(
+        operation,
+        "stock" | "lots" | "materials" | "order-stock" | "delivery-stock" | "receipt-stock"
+    )
 }
 
 fn screen_without_desk(screen: &Screen) -> bool {
     matches!(
         screen,
-        Screen::Stock(_) | Screen::Lots(_) | Screen::Materials(_)
+        Screen::Status(_) | Screen::Stock(_) | Screen::Lots(_) | Screen::Materials(_)
     )
 }
 

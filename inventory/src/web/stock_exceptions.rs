@@ -30,11 +30,8 @@ pub(super) const RESOLVE_FIELDS: &[(&str, &str, &str)] = &[
 pub(super) const ACKNOWLEDGE_FIELDS: &[(&str, &str, &str)] =
     &[("reason", "acknowledge_reason", "Reason")];
 
-pub(super) const RECEIVING_LOCATION_FIELDS: &[(&str, &str, &str)] = &[(
-    "location_code",
-    "receiving_location_code",
-    "Receiving location",
-)];
+pub(super) const RECEIVING_LOCATION_FIELDS: &[(&str, &str, &str)] =
+    &[("location_code", "receiving_location_code", "Location")];
 
 #[derive(Clone, Debug)]
 pub(super) struct ResolveForm {
@@ -117,6 +114,7 @@ pub(super) struct AcknowledgeForm {
 
 #[derive(Clone, Debug)]
 pub(super) struct ReceivingLocationForm {
+    pub(super) issue: bool,
     pub(super) location_code: String,
     pub(super) location_query: String,
     pub(super) locations: LocationChoices,
@@ -176,7 +174,7 @@ impl ReceivingExceptions {
         };
         if let Ok((_, total)) = ctx
             .inventory()
-            .list_purchase_receipts_page(db, ctx.scope, company_id, Some("exception"), "", 1, 0)
+            .stock_receipts_page(db, ctx.scope, company_id, Some("exception"), "", (1, 0))
             .await
         {
             self.open_count = total as usize;
@@ -217,9 +215,7 @@ impl ReceivingExceptions {
         let offset = ((page.saturating_sub(1)) * page_size.max(1)) as i64;
         let Some((rows, total)) = notice.take(
             ctx.inventory()
-                .list_purchase_receipts_page(
-                    db, ctx.scope, company_id, status, search, limit, offset,
-                )
+                .stock_receipts_page(db, ctx.scope, company_id, status, search, (limit, offset))
                 .await,
         )?
         else {
@@ -251,6 +247,8 @@ impl ReceivingExceptions {
         matches!(
             name,
             "exceptions_grid"
+                | "open_issue_location"
+                | "save_issue_location"
                 | "open_receiving_location"
                 | "refresh_receiving_location"
                 | "cancel_receiving_location"
@@ -297,14 +295,18 @@ impl ReceivingExceptions {
 
         let is_location_event = matches!(
             name,
-            "open_receiving_location" | "refresh_receiving_location" | "save_receiving_location"
+            "open_issue_location"
+                | "save_issue_location"
+                | "open_receiving_location"
+                | "refresh_receiving_location"
+                | "save_receiving_location"
         );
         if !ctx.can_manage(db).await? {
             self.location_modal = None;
             self.resolve_modal = None;
             self.acknowledge_modal = None;
             notice.denied(if is_location_event {
-                "configure the receiving location"
+                "set the stock location"
             } else {
                 "resolve receiving exceptions"
             });
@@ -342,9 +344,23 @@ impl ReceivingExceptions {
         }
 
         match name {
-            "open_receiving_location" => {
+            "open_receiving_location" | "open_issue_location" => {
+                let issue = name == "open_issue_location";
+                let current = if issue {
+                    let client = db.get().await?;
+                    notice
+                        .take(
+                            ctx.inventory()
+                                .issue_location_code(&**client, ctx.scope, company_id)
+                                .await,
+                        )?
+                        .flatten()
+                } else {
+                    self.default_location.clone()
+                };
                 let mut modal = ReceivingLocationForm {
-                    location_code: self.default_location.clone().unwrap_or_default(),
+                    issue,
+                    location_code: current.unwrap_or_default(),
                     location_query: String::new(),
                     locations: LocationChoices::default(),
                     errors: ModalErrors::default(),
@@ -389,7 +405,7 @@ impl ReceivingExceptions {
                     .await?;
                 Ok(false)
             }
-            "save_receiving_location" => {
+            "save_receiving_location" | "save_issue_location" => {
                 let posted =
                     params::form_values_checked(value, "receiving_location", params::FIELD_LIMIT)
                         .map_err(Error::refused)?;
@@ -404,26 +420,36 @@ impl ReceivingExceptions {
                 if let Some(query) = posted.get("location_query") {
                     modal.location_query = query.clone();
                 }
-                let call = contract_call(
-                    ctx.scope,
-                    credential,
-                    "save_receiving_location",
-                    RECEIVING_LOCATION_CONFIGURE,
-                );
+                let (event, contract) = if modal.issue {
+                    (
+                        "save_issue_location",
+                        crate::agent_receiving::ISSUE_LOCATION_CONFIGURE,
+                    )
+                } else {
+                    ("save_receiving_location", RECEIVING_LOCATION_CONFIGURE)
+                };
+                if event != name {
+                    return Err(Error::Invalid);
+                }
+                let call = contract_call(ctx.scope, credential, event, contract);
                 let input = json!({
                     "company_id": company_id,
                     "location_code": code,
                 });
                 match ctx.pages.contracts.submit(db, &call, input).await {
                     Ok(_) => {
-                        notice.saved("Default receiving location saved.");
+                        notice.saved(if modal.issue {
+                            "Issue location saved."
+                        } else {
+                            "Default receiving location saved."
+                        });
                         Ok(true)
                     }
                     Err(error) => {
                         modal.errors = ModalErrors::from_contract_error(
                             error,
                             RECEIVING_LOCATION_FIELDS,
-                            "configure the receiving location",
+                            "set the stock location",
                         )?;
                         modal
                             .locations

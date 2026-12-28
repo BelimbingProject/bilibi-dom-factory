@@ -61,12 +61,41 @@ impl Handler for DeliveryWorker {
                     let _ = tx.rollback().await;
                     if let Some(code) = deduction_error_code(&error) {
                         record_worker_error(db, execution, scope, id, code, &error).await;
+                        // A location save can wake this line while its original job
+                        // still waits. Only the original owns continuing retries.
+                        if args.get("once").is_some() {
+                            return Outcome::Completed;
+                        }
+                        // Keep Queue's initial backoff, then wait at its hourly
+                        // ceiling without consuming another attempt.
+                        if execution.attempt >= 12
+                            && matches!(worker_outcome(&error), Outcome::Retry(_))
+                        {
+                            return match defer(db, execution).await {
+                                Ok(()) => Outcome::Completed,
+                                Err(_) => Outcome::Retry("delivery_posting_unavailable"),
+                            };
+                        }
                     }
-                    worker_outcome(error)
+                    worker_outcome(&error)
                 }
             }
         })
     }
+}
+
+async fn defer(db: &mut Db, execution: &Execution) -> bilibi_database::Result<()> {
+    let client = db.get_mut().await?;
+    let tx = execution
+        .begin(client, "factory.inventory.wait_for_delivery_stock")
+        .await?;
+    execution
+        .defer_until(
+            &tx,
+            std::time::SystemTime::now() + std::time::Duration::from_secs(3600),
+        )
+        .await?;
+    tx.commit().await
 }
 
 async fn record_worker_error(
@@ -207,7 +236,7 @@ fn deduction_error_code(error: &Error) -> Option<&'static str> {
     }
 }
 
-fn worker_outcome(error: Error) -> Outcome {
+fn worker_outcome(error: &Error) -> Outcome {
     match error {
         Error::CompanyArchived => Outcome::Retry("company_archived"),
         Error::InsufficientStock

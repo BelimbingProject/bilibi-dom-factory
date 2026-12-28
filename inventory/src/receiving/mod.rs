@@ -356,6 +356,27 @@ pub(crate) async fn list_page(
     offset: i64,
 ) -> Result<(Vec<PurchaseReceipt>, u64), Error> {
     access::valuation(client, scope, company_id).await?;
+    receipt_rows(
+        client,
+        scope,
+        company_id,
+        status,
+        search,
+        (limit, offset),
+        true,
+    )
+    .await
+}
+
+async fn receipt_rows(
+    client: &(impl tokio_postgres::GenericClient + Sync),
+    scope: &Scope,
+    company_id: i64,
+    status: Option<&str>,
+    search: &str,
+    (limit, offset): (i64, i64),
+    priced: bool,
+) -> Result<(Vec<PurchaseReceipt>, u64), Error> {
     let limit = limit.clamp(1, crate::MAXIMUM_LIMIT);
     let offset = offset.max(0);
     let status = match status.map(str::trim).filter(|value| !value.is_empty()) {
@@ -368,9 +389,15 @@ pub(crate) async fn list_page(
     };
     let search = crate::needle(search);
     let tenant = scope.tenant();
+    // A search result must not reveal a price or private note by matching it.
+    let filter = if priced {
+        RECEIPT_MATCH
+    } else {
+        "tenant_id=$1 AND company_id=$2 AND ($3::text IS NULL OR status=$3) AND ($4 = '' OR strpos(receipt_number::text,$4)>0 OR strpos(order_number::text,$4)>0 OR strpos(lower(description),$4)>0 OR strpos(lower(event_item_ref),$4)>0)"
+    };
     let total: i64 = client
         .query_one(
-            &format!("SELECT count(*) FROM {TABLE} WHERE {RECEIPT_MATCH}"),
+            &format!("SELECT count(*) FROM {TABLE} WHERE {filter}"),
             &[&tenant, &company_id, &status, &search],
         )
         .await?
@@ -378,15 +405,40 @@ pub(crate) async fn list_page(
     let rows = client
         .query(
             &format!(
-                "SELECT {COLUMNS} FROM {TABLE} WHERE {RECEIPT_MATCH} ORDER BY id DESC LIMIT $5 OFFSET $6"
+                "SELECT {COLUMNS} FROM {TABLE} WHERE {filter} ORDER BY id DESC LIMIT $5 OFFSET $6"
             ),
             &[&tenant, &company_id, &status, &search, &limit, &offset],
         )
         .await?;
-    Ok((
-        rows.iter().map(read_row).collect::<Result<Vec<_>, _>>()?,
-        total.max(0) as u64,
-    ))
+    let mut rows = rows.iter().map(read_row).collect::<Result<Vec<_>, _>>()?;
+    if !priced {
+        for row in &mut rows {
+            row.event_unit_cost = None;
+            row.resolved_unit_cost = None;
+            row.event_currency_code = None;
+            row.supplier_reference = None;
+            row.notes = None;
+            row.reason = None;
+            row.rejection_reason = None;
+            row.exception_message = (row.status == PurchaseReceiptStatus::Exception).then(|| {
+                receipt_action(row.exception_code.as_deref().unwrap_or_default()).to_owned()
+            });
+        }
+    }
+    Ok((rows, total.max(0) as u64))
+}
+
+pub(crate) fn receipt_action(code: &str) -> &'static str {
+    match code {
+        "location_unresolved" => "Check the receiving location.",
+        "material_retired" | "item_unresolved" | "material_unresolved" => {
+            "Check the material code."
+        }
+        "unit_unresolved" => "Check the unit on the receipt.",
+        "lot_conflict" | "lot_invalid" | "lot_not_tracked" => "Check the lot code.",
+        "insufficient_stock" => "Check the stock left from this receipt.",
+        _ => "Ask Finance to check the receipt.",
+    }
 }
 
 pub(crate) async fn retry_on(
@@ -510,15 +562,15 @@ impl Inventory {
                 scope.mutation_context("factory.inventory.configure_receiving_location"),
             )
             .await?;
-        match settings::configure_location_setting_on(
-            &mut tx,
-            &self.settings,
-            scope,
-            company_id,
-            contributions::RECEIVING_LOCATION_KEY,
-            code,
-        )
-        .await
+        match self
+            .save_stock_location(
+                &mut tx,
+                scope,
+                company_id,
+                contributions::RECEIVING_LOCATION_KEY,
+                code,
+            )
+            .await
         {
             Ok(saved) => {
                 tx.commit().await?;
@@ -529,6 +581,25 @@ impl Inventory {
                 Err(error)
             }
         }
+    }
+
+    /// Hide prices and private notes from stock posters without valuation access.
+    pub(crate) async fn stock_receipts_page(
+        &self,
+        db: &Db,
+        scope: &Scope,
+        company: i64,
+        status: Option<&str>,
+        search: &str,
+        page: (i64, i64),
+    ) -> Result<(Vec<PurchaseReceipt>, u64), Error> {
+        let client = db.get().await.map_err(bilibi_database::Error::from)?;
+        access::readable(&**client, scope, company).await?;
+        let priced = access::show_costs(&**client, scope).await?;
+        if !priced {
+            access::readable_for(&**client, scope, company, contributions::STOCK_POST).await?;
+        }
+        receipt_rows(&**client, scope, company, status, search, page, priced).await
     }
 
     /// One page of purchase receipt lines. `search` matches number, order,
