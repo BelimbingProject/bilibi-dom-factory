@@ -102,6 +102,8 @@ pub(super) struct Stock {
     pub(super) shortages: Vec<crate::delivery::shortages::Shortage>,
     pub(super) shortage_count: u64,
     pub(super) shortage_columns: ListColumns,
+    // A refused date stays with its deduction even when another row leaves the list.
+    pub(super) refused_dates: HashMap<i64, (String, String)>,
     pub(super) rows: Vec<MaterialTransaction>,
     pub(super) companies: Vec<(i64, String)>,
     /// `None` when the request did not name `company`. `Some("")` lists every
@@ -148,6 +150,7 @@ impl Stock {
             .map_err(|_| Error::Internal)?,
             shortages: Vec::new(),
             shortage_count: 0,
+            refused_dates: HashMap::new(),
             shortage_columns: ListColumns::mount(
                 "delivery-shortages",
                 vec![
@@ -651,7 +654,9 @@ impl Stock {
                 let posted = params::form_values_checked(value, "delivery", params::FIELD_LIMIT)
                     .map_err(Error::refused)?;
                 let id = params::positive_id(posted.get("id").map(String::as_str));
-                let Some(row) = self.shortages.iter().find(|r| Some(r.deduction_id) == id) else {
+                let Some(row) = self.shortages.iter().find(|r| {
+                    Some(r.deduction_id) == id && r.last_error == "delivery_date_missing"
+                }) else {
                     self.notice.say(bilibi_ui::stale_record());
                     return Ok(());
                 };
@@ -671,10 +676,14 @@ impl Stock {
                 .await?
                 {
                     Ok(_) => {
+                        self.refused_dates.remove(&row.deduction_id);
                         self.notice.saved("Delivery posted.");
                         self.load(db, ctx).await?;
                     }
-                    Err(message) => self.notice.say(&message),
+                    Err(message) => {
+                        let date = posted.get("date").cloned().unwrap_or_default();
+                        self.refused_dates.insert(row.deduction_id, (date, message));
+                    }
                 }
             }
             "shortage_grid" => grid(&mut self.shortage_columns, value)?,

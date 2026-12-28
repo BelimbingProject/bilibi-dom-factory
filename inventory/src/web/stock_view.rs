@@ -560,9 +560,18 @@ async fn movements(
     Ok(body)
 }
 
-fn delivery_date_form(id: i64) -> Result<Html> {
+fn delivery_date_form(id: i64, refused: Option<&(String, String)>) -> Result<Html> {
     use bilibi_ui::{Button, ButtonVariant, Cluster, Field, Form, InputKind};
     let form = format!("delivery-{id}");
+    let mut date = Field::in_form("delivery", "date")
+        .id(format!("{form}-date"))
+        .kind(InputKind::Date)
+        .label("Delivery date")
+        .wrapper_class("mb-0")
+        .required();
+    if let Some((value, message)) = refused {
+        date = date.value(value).errors(vec![message.clone()]);
+    }
     super::render(Form {
         id: &form,
         event: "retry_delivery",
@@ -574,14 +583,7 @@ fn delivery_date_form(id: i64) -> Result<Html> {
                         .kind(InputKind::Hidden)
                         .value(id.to_string()),
                 )?,
-                super::render(
-                    Field::in_form("delivery", "date")
-                        .id(format!("{form}-date"))
-                        .kind(InputKind::Date)
-                        .label("Delivery date")
-                        .wrapper_class("mb-0")
-                        .required(),
-                )?,
+                super::render(date)?,
                 super::render(Button {
                     variant: ButtonVariant::Primary,
                     button_type: "submit",
@@ -619,7 +621,9 @@ fn shortages(page: &mut Stock, can_retry: bool) -> Result<Html> {
                 format!("{} · {lots}", r.sku)
             };
             let next = match r.last_error.as_str() {
-                "delivery_date_missing" if can_retry => delivery_date_form(r.deduction_id)?,
+                "delivery_date_missing" if can_retry => {
+                    delivery_date_form(r.deduction_id, page.refused_dates.get(&r.deduction_id))?
+                }
                 "delivery_date_missing" => text("Ask a stock manager to enter the delivery date."),
                 _ => text(r.action),
             };
