@@ -294,7 +294,6 @@ pub(super) async fn resolve_unit(
 /// `(unit cost, total, unit cost to keep on the receipt)` of a receipt line.
 type ReceiptCost = (Option<Decimal>, Option<Decimal>, Option<Decimal>);
 
-#[allow(clippy::too_many_arguments)]
 pub(super) async fn resolve_cost(
     tx: &MutationTransaction<'_>,
     tenant: i64,
