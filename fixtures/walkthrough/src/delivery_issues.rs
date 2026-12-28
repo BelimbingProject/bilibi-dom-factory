@@ -860,7 +860,7 @@ async fn main() -> Result<(), Error> {
             && row["last_error"] == "insufficient_stock"
             && row["action"]
                 .as_str()
-                .is_some_and(|s| s.contains("receive or transfer")),
+                .is_some_and(|s| s.contains("Check stock at delivery.")),
     )?;
     let html = open_page(db, &stock, &manager, "stock", &shortages).await?;
     check(
@@ -870,7 +870,7 @@ async fn main() -> Result<(), Error> {
             "FG-1",
             "2 each",
             "EMPTY",
-            "receive or transfer",
+            "Check stock at delivery.",
         ]
         .iter()
         .all(|text| html.contains(text)),

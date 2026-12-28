@@ -339,6 +339,7 @@ async fn execute_receipt_posting(
         tx,
         tenant,
         item_id,
+        unit_id.unwrap_or(material.native_unit.id),
         row,
         port,
         resolution,

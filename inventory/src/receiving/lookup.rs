@@ -299,6 +299,7 @@ pub(super) async fn resolve_cost(
     tx: &MutationTransaction<'_>,
     tenant: i64,
     item_id: i64,
+    posted_unit_id: i64,
     row: &PurchaseReceipt,
     port: &PortFacts,
     resolution: &ResolvePurchaseReceipt,
@@ -395,8 +396,9 @@ pub(super) async fn resolve_cost(
            ON c.company_id=e.company_id AND c.transaction_entry_id=e.id AND c.entry_kind='posting'
          WHERE r.tenant_id=$1 AND r.company_id=$2 AND r.order_line_id=$3
            AND r.kind='receipt' AND r.status='posted' AND r.resolved_item_id=$4
-           AND r.unit_code=$5 AND r.resolved_unit_cost IS NULL
+           AND lower(btrim(r.unit_code))=lower(btrim($5)) AND r.resolved_unit_cost IS NULL
            AND r.event_unit_cost=$6::text::numeric AND c.currency_code::text=$7
+           AND e.recorded_unit_id=$8
            AND NOT EXISTS (
              SELECT 1 FROM factory_inventory_purchase_receipts v
              WHERE v.tenant_id=r.tenant_id AND v.company_id=r.company_id
@@ -410,6 +412,7 @@ pub(super) async fn resolve_cost(
                 &row.unit_code,
                 &po_unit_price.to_string(),
                 &item_currency,
+                &posted_unit_id,
             ],
         )
         .await?;
@@ -418,8 +421,11 @@ pub(super) async fn resolve_cost(
         .and_then(|quantity| quantity.checked_add(Decimal::from_str(prior.get(0)).ok()?))
         .and_then(|quantity| money.line(item_currency, quantity, po_unit_price))
         .and_then(|total| total.checked_sub(Decimal::from_str(prior.get(1)).ok()?))
-        .filter(|amount| !amount.is_sign_negative())
-        .map(|d| d.normalize())
+        .map(|amount| {
+            money
+                .round(item_currency, amount.max(Decimal::ZERO))
+                .normalize()
+        })
         .ok_or_else(|| Blocker::Exception {
             code: "cost_invalid",
             field: "unit_cost",

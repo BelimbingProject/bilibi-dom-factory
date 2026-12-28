@@ -559,6 +559,29 @@ impl Inventory {
             return Err(Error::MaterialRetired);
         }
         let material_id: i64 = material.get("id");
+        let timezone =
+            crate::settings::valuation_timezone(tx.sql(), &self.settings, scope, company_id)
+                .await?;
+        let delivery_date: String = tx
+            .sql()
+            .query_one(
+                "SELECT ($1::timestamptz AT TIME ZONE $2)::date::text",
+                &[&delivered_at, &timezone],
+            )
+            .await?
+            .get(0);
+        let effective_at = match crate::posting_cost::ensure_period_open(
+            tx.sql(),
+            tenant,
+            company_id,
+            &delivery_date,
+        )
+        .await
+        {
+            Ok(()) => delivered_at,
+            Err(Error::PeriodClosed(_)) => SystemTime::now(),
+            Err(error) => return Err(error),
+        };
         let location_id = self.issue_location(tx.sql(), scope, company_id).await?;
         let unit_code: String = row.get("unit_code");
         let unit_id =
@@ -576,7 +599,7 @@ impl Inventory {
             quantity,
             unit_id,
             &explicit_lots,
-            delivered_at,
+            effective_at,
         )
         .await?;
         let delivery_id: i64 = row.get("delivery_id");
@@ -592,7 +615,7 @@ impl Inventory {
         );
         let request = crate::PostingRequest {
             request_id: event_key,
-            effective_at: Some(delivered_at),
+            effective_at: Some(effective_at),
             evidence: deduction_evidence(
                 &delivery_number,
                 delivery_id,

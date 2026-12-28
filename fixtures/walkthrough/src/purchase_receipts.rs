@@ -1250,11 +1250,14 @@ async fn main() -> Result<(), Error> {
 
     // Two 1.5 kg receipts at 0.33 must clear a single 0.99 bill. Undo
     // the first allocation and replace it while the second is still posted.
-    for (id, original, expected) in [
-        (91, None, "0.50"),
-        (92, None, "0.49"),
-        (93, Some(91), "-0.50"),
-        (94, None, "0.50"),
+    for (id, original, unit, quantity, expected) in [
+        (91, None, "KG", "1.5", "0.50"),
+        (92, None, "kg", "1.5", "0.49"),
+        (93, Some(91), "KG", "1.5", "-0.50"),
+        (94, None, "KG", "1.5", "0.50"),
+        (95, None, "KG", "1.5", "0.50"),
+        (96, Some(92), "kg", "1.5", "-0.49"),
+        (97, None, "KG", "0.01", "0.00"),
     ] {
         let (kind, name) = if original.is_some() {
             ("reversal", "supply_chain/receiving.receipt_reversed")
@@ -1271,8 +1274,8 @@ async fn main() -> Result<(), Error> {
             91,
             9101,
             1,
-            "KG",
-            "1.5",
+            unit,
+            quantity,
             "0",
             json!({"sku":"BULK-1","location_code":"DOCK","unit_cost":"0.33","currency_code":"MYR"}),
         );

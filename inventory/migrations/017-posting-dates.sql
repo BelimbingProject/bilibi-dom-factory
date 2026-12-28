@@ -2,11 +2,21 @@
 ALTER TABLE factory_inventory_delivery_deductions ADD COLUMN delivered_at timestamptz;
 
 UPDATE factory_inventory_delivery_deductions d
-SET delivered_at = e.recorded_at
-FROM base_events e
-WHERE d.transaction_id IS NULL AND e.tenant_id = d.tenant_id
-  AND e.publisher = 'commerce/sales' AND e.name = 'commerce/sales.delivery_delivered'
-  AND e.event_key = d.event_key AND e.payload->>'company_id' = d.company_id::text;
+SET delivered_at = (
+    SELECT e.recorded_at
+    FROM base_events e
+    WHERE e.tenant_id = d.tenant_id
+      AND e.publisher = 'commerce/sales' AND e.name = 'commerce/sales.delivery_delivered'
+      AND e.version IN (1, 2)
+      AND e.payload->'company_id' = to_jsonb(d.company_id)
+      AND e.payload->'delivery_id' = to_jsonb(d.delivery_id)
+      AND e.payload #> '{lines,0,line_number}' = to_jsonb(d.line_number)
+      AND jsonb_typeof(e.payload->'lines') = 'array'
+      AND e.payload #> '{lines,1}' IS NULL
+    ORDER BY e.id
+    LIMIT 1
+)
+WHERE d.transaction_id IS NULL;
 
 UPDATE factory_inventory_delivery_deductions
 SET last_error = 'delivery_date_missing',
