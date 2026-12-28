@@ -388,7 +388,7 @@ pub(crate) enum PostingOrigin<'a> {
     SalesReturn {
         id: i64,
         source_entries: &'a [i64],
-        use_booked_cost: bool,
+        override_amounts: Option<&'a [String]>,
     },
 }
 
@@ -405,13 +405,13 @@ pub(crate) async fn post(
     authority: Option<&'static PostingAuthority>,
     origin: Option<PostingOrigin<'_>>,
 ) -> Result<MaterialTransaction, Error> {
-    let (sales_return_id, source_entries, use_booked_cost) = match &origin {
+    let (sales_return_id, source_entries, override_amounts) = match &origin {
         Some(PostingOrigin::SalesReturn {
             id,
             source_entries,
-            use_booked_cost,
-        }) => (Some(*id), *source_entries, *use_booked_cost),
-        _ => (None, &[][..], false),
+            override_amounts,
+        }) => (Some(*id), *source_entries, *override_amounts),
+        _ => (None, &[][..], None),
     };
     if let Some(PostingOrigin::Import(import)) = origin {
         import.authorize_on(tx.sql()).await?;
@@ -441,13 +441,22 @@ pub(crate) async fn post(
         }
     }
     let show_costs = access::show_costs(tx.sql(), scope).await?;
-    let request = ledger_request::validate(kind, request, use_booked_cost)?;
+    let request = ledger_request::validate(kind, request, sales_return_id.is_some())?;
     let tenant = scope.tenant();
     let actor = scope.actor().user();
     // Production or transform context needs a registered authority, and so
     // does correcting a posting that needed one.
     let original = match request.corrects_transaction_id {
-        Some(original) => Some(read(tx.sql(), tenant, company, original, use_booked_cost).await?),
+        Some(original) => Some(
+            read(
+                tx.sql(),
+                tenant,
+                company,
+                original,
+                sales_return_id.is_some() && override_amounts.is_none(),
+            )
+            .await?,
+        ),
         None => None,
     };
     let production = kind.production()
@@ -466,7 +475,7 @@ pub(crate) async fn post(
     // and conversion versions. Never call mutate on a replay (no audit write).
     let mut fingerprint_input = json!({"kind":kind,"actor_id":actor,"request":request});
     if let Some(id) = sales_return_id {
-        fingerprint_input["sales_return"] = json!([id, source_entries, use_booked_cost]);
+        fingerprint_input["sales_return"] = json!([id, source_entries, override_amounts]);
     }
     let fingerprint: String = tx
         .sql()
@@ -516,16 +525,16 @@ pub(crate) async fn post(
         }
     }
     let (mut entries, links) = plan(tx, scope, kind, &request, &materials).await?;
-    let booked_costs = if source_entries.is_empty() {
-        Vec::new()
-    } else {
+    let restored_costs = if sales_return_id.is_some() {
         restore_source_entries(
             kind,
             &mut entries,
             original.as_ref(),
             source_entries,
-            use_booked_cost,
+            override_amounts,
         )?
+    } else {
+        Vec::new()
     };
     for (position, entry) in entries.iter_mut().enumerate() {
         entry.position = position;
@@ -543,7 +552,7 @@ pub(crate) async fn post(
             native_quantity: &e.native_quantity,
             unit_cost: e.unit_cost,
             extended_cost: e.extended_cost,
-            booked_cost: booked_costs.get(e.position / 2).copied().flatten(),
+            restored_cost: restored_costs.get(e.position / 2).copied(),
         })
         .collect();
     let money = crate::money::StockMoney::load(tx.sql(), currencies, scope, company).await?;

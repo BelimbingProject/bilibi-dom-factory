@@ -7,7 +7,7 @@ use super::{
         resolve_location, resolve_material, resolve_posting_plan, resolve_unit, within_deducted,
         PostingPlan,
     },
-    restore, ResolveSalesReturn, SalesReturn, TABLE,
+    ResolveSalesReturn, SalesReturn, TABLE,
 };
 use crate::{
     ledger,
@@ -368,14 +368,15 @@ async fn try_settle(
     if effective_at > row.occurred_at.min(SystemTime::now()) {
         evidence.push_str(" Dated when its delivery left stock.");
     }
-    let mut movements = BTreeMap::<Option<(SystemTime, i64)>, (Vec<StockLine>, Vec<i64>)>::new();
+    let mut movements =
+        BTreeMap::<Option<(SystemTime, i64)>, (Vec<StockLine>, Vec<i64>, Vec<String>)>::new();
     let resolved_lot_code = match plan {
         PostingPlan::Receipt {
             new_identity,
             resolved_lot_code,
         } => {
             line.identity = new_identity;
-            movements.insert(None, (vec![line], Vec::new()));
+            movements.insert(None, (vec![line], Vec::new(), Vec::new()));
             resolved_lot_code
         }
         PostingPlan::Correction {
@@ -386,104 +387,65 @@ async fn try_settle(
             line.identity_id = identity_id;
             movements.insert(
                 Some((effective_at, delivery_tx_id)),
-                (vec![line], Vec::new()),
+                (vec![line], Vec::new(), Vec::new()),
             );
             resolved_lot_code
         }
         PostingPlan::Restore { resolved_lot_code } => {
-            if let Some(rate) = unit_cost {
-                let same_delivery = delivery_facts
+            let mut amounts = if let Some(rate) = unit_cost {
+                let weights: Vec<_> = delivery_facts
                     .iter()
-                    .all(|fact| fact.transaction_id == delivery_facts[0].transaction_id);
-                if same_delivery
-                    && resolved_lot_code.is_none()
-                    && restore::is_full_undo(
-                        tx,
-                        tenant,
-                        row,
-                        resolution,
-                        (material_id, &material),
-                        item_id,
-                        unit_id,
-                    )
-                    .await?
-                {
-                    let posted = restore::post(
-                        tx,
-                        inventory,
-                        scope,
-                        company_id,
-                        &delivery_facts,
-                        PostingRequest {
-                            request_id: row.event_key.clone(),
-                            evidence,
-                            effective_at: Some(effective_at),
-                            context,
-                            reason: Some(reason.to_owned()),
-                            ..PostingRequest::default()
-                        },
-                        &line,
-                        true,
-                    )
-                    .await?;
-                    return mark_posted(
-                        tx,
-                        tenant,
-                        row,
-                        item_id,
-                        item_sku,
-                        location_id,
-                        unit_id,
-                        Some(posted.delivery_transaction_id),
-                        None,
-                        None,
-                        posted.unit_cost,
-                        vec![posted.transaction_id],
-                    )
-                    .await;
-                }
-                let weights = delivery_facts
-                    .iter()
-                    .map(|fact| {
-                        Decimal::from_str(fact.native_quantity.trim_start_matches('-'))
-                            .map_err(|_| invalid("quantity", "is too large to take back"))
-                    })
-                    .collect::<Result<Vec<_>, _>>()?;
+                    .map(|fact| fact.native_quantity.as_str())
+                    .collect();
                 let money =
                     StockMoney::load(tx.sql(), &inventory.currencies, scope, company_id).await?;
                 let currency: String = tx
                     .sql()
                     .query_one(
                         "SELECT currency_code::text FROM commerce_inventory_items
-                     WHERE tenant_id=$1 AND company_id=$2 AND id=$3",
+                         WHERE tenant_id=$1 AND company_id=$2 AND id=$3",
                         &[&tenant, &company_id, &item_id],
                     )
                     .await?
                     .get(0);
-                let amounts = weights
-                    .iter()
-                    .try_fold(Decimal::ZERO, |total, weight| total.checked_add(*weight))
-                    .and_then(|total| money.line(&currency, total, rate))
-                    .and_then(|total| money.split(&currency, total, &weights))
-                    .ok_or_else(|| invalid("unit_cost", "makes the total too large"))?;
-                for (fact, amount) in delivery_facts.iter().zip(amounts) {
-                    let (lines, sources) = movements
-                        .entry(Some((fact.effective_at, fact.transaction_id)))
-                        .or_default();
-                    let mut restored = fact.restore(&line);
-                    restored.unit_cost = None;
-                    restored.extended_cost = Some(amount);
-                    lines.push(restored);
-                    sources.push(fact.entry_id);
-                }
+                tx.sql()
+                    .query(
+                        "WITH weights AS (
+                             SELECT abs(quantity::numeric) AS weight, position
+                             FROM unnest($1::text[]) WITH ORDINALITY AS q(quantity, position)
+                         ), shares AS (
+                             SELECT position,
+                                    sum(weight) OVER (ORDER BY position) AS through_weight,
+                                    sum(weight) OVER () AS total_weight
+                             FROM weights
+                         ), rounded AS (
+                             SELECT position, round(
+                                 round(total_weight * $2::numeric, $3::int)
+                                 * through_weight / total_weight, $3::int
+                             ) AS through_value
+                             FROM shares
+                         )
+                         SELECT (through_value - lag(through_value, 1, 0::numeric)
+                                     OVER (ORDER BY position))::text
+                         FROM rounded ORDER BY position",
+                        &[&weights, &rate, &money.scale(&currency)],
+                    )
+                    .await?
+                    .into_iter()
+                    .map(|row| row.get::<_, String>(0))
+                    .collect::<Vec<_>>()
+                    .into_iter()
             } else {
-                for fact in &delivery_facts {
-                    let (lines, sources) = movements
-                        .entry(Some((fact.effective_at, fact.transaction_id)))
-                        .or_default();
-                    lines.push(fact.restore(&line));
-                    sources.push(fact.entry_id);
-                }
+                Vec::new().into_iter()
+            };
+            line.unit_cost = None;
+            for fact in &delivery_facts {
+                let (lines, sources, allocated) = movements
+                    .entry(Some((fact.effective_at, fact.transaction_id)))
+                    .or_default();
+                lines.push(fact.restore(&line));
+                sources.push(fact.entry_id);
+                allocated.extend(amounts.next());
             }
             resolved_lot_code
         }
@@ -498,7 +460,7 @@ async fn try_settle(
     };
     let mut posted_ids = Vec::with_capacity(movements.len());
     let mut saved_identity_id = None;
-    for (parent, (lines, source_entries)) in movements {
+    for (parent, (lines, source_entries, allocated)) in movements {
         let parent = parent.map(|(_, id)| id);
         let kind = if parent.is_some() {
             TransactionKind::Correction
@@ -536,7 +498,7 @@ async fn try_settle(
             (!source_entries.is_empty()).then_some(ledger::PostingOrigin::SalesReturn {
                 id: row.id,
                 source_entries: &source_entries,
-                use_booked_cost,
+                override_amounts: unit_cost.map(|_| allocated.as_slice()),
             }),
         )
         .await

@@ -5,18 +5,21 @@ pub(super) fn restore_source_entries<'a>(
     entries: &mut [Planned],
     original: Option<&'a MaterialTransaction>,
     source_ids: &[i64],
-    use_booked_cost: bool,
-) -> Result<Vec<Option<&'a str>>, Error> {
+    override_amounts: Option<&'a [String]>,
+) -> Result<Vec<&'a str>, Error> {
     let original = original
         .filter(|tx| tx.kind == "consumption" && kind == TransactionKind::Correction)
         .ok_or_else(|| invalid("corrects_transaction_id", "must identify a stock issue"))?;
-    if entries.len() != 2 * source_ids.len() {
+    if entries.len() != 2 * source_ids.len()
+        || override_amounts.is_some_and(|amounts| amounts.len() != source_ids.len())
+    {
         return Err(invalid("lines", "must match the original stock entries"));
     }
     entries
         .chunks_exact_mut(2)
         .zip(source_ids)
-        .map(|(pair, id)| {
+        .enumerate()
+        .map(|(index, (pair, id))| {
             let stock = &mut pair[0];
             let source = original
                 .entries
@@ -34,16 +37,13 @@ pub(super) fn restore_source_entries<'a>(
                 .ok_or(Error::TransactionEntryNotFound)?;
             stock.native_quantity = negate(&source.native_quantity);
             pair[1].native_quantity.clone_from(&source.native_quantity);
-            if use_booked_cost {
-                Ok(Some(
-                    source
-                        .extended_cost
-                        .as_deref()
-                        .ok_or(Error::CorrectionCostRequired)?
-                        .trim_start_matches('-'),
-                ))
-            } else {
-                Ok(None)
+            match override_amounts {
+                Some(amounts) => Ok(amounts[index].as_str()),
+                None => Ok(source
+                    .extended_cost
+                    .as_deref()
+                    .ok_or(Error::CorrectionCostRequired)?
+                    .trim_start_matches('-')),
             }
         })
         .collect()

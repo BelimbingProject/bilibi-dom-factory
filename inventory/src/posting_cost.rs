@@ -36,7 +36,7 @@ pub(crate) struct StockEntryPlan<'a> {
     pub native_quantity: &'a str,
     pub unit_cost: Option<Decimal>,
     pub extended_cost: Option<Decimal>,
-    pub booked_cost: Option<&'a str>,
+    pub restored_cost: Option<&'a str>,
 }
 
 pub(crate) struct PostingCostInput<'a> {

@@ -20,7 +20,7 @@ pub(super) async fn plan_correction_costs(
             tx.sql(),
             entry.native_quantity,
             entry.unit_cost,
-            entry.booked_cost.or(explicit_total.as_deref()),
+            entry.restored_cost.or(explicit_total.as_deref()),
             money.scale(&currencies[&entry.material_id]),
         )
         .await?;

@@ -21,10 +21,10 @@ mod accept;
 mod lookup;
 mod posting;
 mod resolve;
-mod restore;
 
 pub(crate) use posting::worker_service;
-pub(crate) use restore::LATER_CORRECTION;
+pub(crate) const LATER_CORRECTION: &str =
+    "t.request_id = sr.event_key || ':' || t.corrects_transaction_id";
 
 pub const EVENT: &str = "commerce/sales.return_received";
 pub const SUBSCRIBER: &str = "factory/inventory.sales_returns";
@@ -188,7 +188,9 @@ pub(crate) const COLUMNS: &str = "id,company_id,event_key,occurred_at,\
         WHERE t.tenant_id=factory_inventory_sales_returns.tenant_id \
           AND t.company_id=factory_inventory_sales_returns.company_id \
           AND (t.sales_return_id=factory_inventory_sales_returns.id \
-               OR t.id=factory_inventory_sales_returns.transaction_id) ORDER BY t.id) AS transaction_ids";
+               OR t.id=factory_inventory_sales_returns.transaction_id \
+               OR t.request_id = factory_inventory_sales_returns.event_key || ':' || t.corrects_transaction_id) \
+        ORDER BY t.id) AS transaction_ids";
 
 pub(crate) fn read_row(row: &Row) -> Result<SalesReturn, Error> {
     let status_str: &str = row.get("status");

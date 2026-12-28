@@ -557,9 +557,7 @@ pub(crate) async fn emit_for_cost_entries(
                  JOIN factory_inventory_transactions rt
                    ON rt.tenant_id = c.tenant_id AND rt.company_id = c.company_id AND rt.id = r.root_tx_id
                  WHERE sr.tenant_id = c.tenant_id AND sr.company_id = c.company_id
-                   AND (sr.id = rt.sales_return_id OR sr.transaction_id = rt.id
-                        OR sr.event_key = rt.request_id
-                        OR rt.request_id = sr.event_key || ':' || rt.corrects_transaction_id)
+                   AND (sr.transaction_id = rt.id OR sr.event_key = rt.request_id)
                ) AS root_is_sales_return
              FROM factory_inventory_cost_entries c
              JOIN factory_inventory_transactions t

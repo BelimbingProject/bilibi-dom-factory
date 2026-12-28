@@ -1623,6 +1623,27 @@ async fn main() -> Result<(), Error> {
                 "full undo restores exactly both lots with their booked costs and source deliveries",
                 restored,
             )?;
+            if split {
+                let mut expected: Vec<i64> = db
+                    .get()
+                    .await?
+                    .query(
+                        "UPDATE factory_inventory_transactions SET sales_return_id=NULL
+                         WHERE tenant_id=1 AND company_id=1 AND sales_return_id=$1 RETURNING id",
+                        &[&id],
+                    )
+                    .await?
+                    .iter()
+                    .map(|row| row.get(0))
+                    .collect();
+                db.release();
+                expected.sort_unstable();
+                let legacy = inventory.get_sales_return(db, &manager, 1, id).await?;
+                check(
+                    "legacy split return lists both corrections",
+                    expected.len() == 2 && legacy.transaction_ids == expected,
+                )?;
+            }
         }
     }
 
