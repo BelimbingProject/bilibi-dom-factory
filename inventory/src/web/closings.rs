@@ -310,7 +310,7 @@ impl Closings {
         self.total_runs = 0;
         self.inspected = None;
 
-        if !ctx.can_view(db).await? {
+        if !ctx.can(db, crate::contributions::VALUATION_VIEW).await? {
             self.notice.denied("view period closings");
             return Ok(());
         }

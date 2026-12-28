@@ -29,7 +29,7 @@ bilibi_walkthrough_fixture::inventory::submit! { bilibi_walkthrough_fixture::reg
     verbs: &[],
     capabilities: &[] as &[CapabilityDefinition],
     roles: &[
-        RoleDefinition { code: "manager", name: "manager", description: "Walkthrough fixture role", grant_all: false, capabilities: &["factory.inventory.configuration.view", "factory.inventory.configuration.manage", "commerce.inventory.item.create", "commerce.inventory.item.list", "commerce.inventory.item.update", "commerce.inventory.item.view"] },
+        RoleDefinition { code: "manager", name: "manager", description: "Walkthrough fixture role", grant_all: false, capabilities: &["factory.inventory.configuration.view", "factory.inventory.configuration.manage", "factory.inventory.catalog.manage", "factory.inventory.stock.post", "factory.inventory.valuation.view", "commerce.inventory.item.create", "commerce.inventory.item.list", "commerce.inventory.item.update", "commerce.inventory.item.view"] },
         RoleDefinition { code: "viewer", name: "viewer", description: "Walkthrough fixture role", grant_all: false, capabilities: &["factory.inventory.configuration.view", "commerce.inventory.item.list", "commerce.inventory.item.view"] },
     ],
     system_principals: &[],

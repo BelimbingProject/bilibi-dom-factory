@@ -4,7 +4,7 @@
 //! and records the execution with its override evidence.
 use crate::{
     completion_holds::{hold_rules, override_request, Applied, Override},
-    contributions::MANAGE,
+    contributions::COMPLETE,
     model::{Completion, Order, Source},
     orders, wip_relief, Error, Result, AUTHORITY,
 };
@@ -384,6 +384,23 @@ impl Completer {
         self.authorize_import(client, scope, company, source)
             .await?;
         if source == Source::Live {
+            bilibi_company::authorize_work_target(client, scope, company, COMPLETE).await?;
+            // Only supplied rates are discretionary. The registered posting
+            // path derives custom-job return costs after this check.
+            if completion
+                .inputs
+                .iter()
+                .chain(&completion.outputs)
+                .any(|line| line.unit_cost.is_some() || line.extended_cost.is_some())
+            {
+                bilibi_company::authorize_work_target(
+                    client,
+                    scope,
+                    company,
+                    "factory.inventory.configuration.manage",
+                )
+                .await?;
+            }
             bilibi_company::authorize_work_target(
                 client,
                 scope,
@@ -528,7 +545,7 @@ impl Completer {
         completion: &Completion,
     ) -> Result<(crate::Execution, bool)> {
         if source == Source::Live {
-            bilibi_company::authorize_work_target(tx.sql(), scope, company, MANAGE).await?;
+            bilibi_company::authorize_work_target(tx.sql(), scope, company, COMPLETE).await?;
         }
         self.authorize_import(tx.sql(), scope, company, source)
             .await?;
@@ -552,7 +569,7 @@ impl Completer {
     ) -> Result<(crate::Execution, bool)> {
         use bilibi_company::{authorize_work_target, require_writable};
         if request.source == Source::Live {
-            authorize_work_target(tx.sql(), scope, company, MANAGE).await?;
+            authorize_work_target(tx.sql(), scope, company, COMPLETE).await?;
         }
         if request.source == Source::Import {
             match authorize_work_target(tx.sql(), scope, company, crate::contributions::IMPORT)

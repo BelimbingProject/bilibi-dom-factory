@@ -87,6 +87,15 @@ fn read(row: &Row) -> Item {
         currency_code: row.get("currency_code"),
     }
 }
+impl Item {
+    fn visible(mut self, show_costs: bool) -> Self {
+        if !show_costs {
+            self.unit_cost_amount = None;
+            self.target_price_amount = None;
+        }
+        self
+    }
+}
 fn audited(item: &Item) -> Value {
     json!({
         "company_id": item.company_id, "sku": item.sku, "status": item.status, "title": item.title,
@@ -108,6 +117,7 @@ pub(crate) async fn search_choices(
     limit: i64,
 ) -> Result<Vec<Item>, Error> {
     readable_for(client, scope, company_id, ITEM_LIST).await?;
+    let show_costs = crate::access::show_costs(client, scope).await?;
     let limit = limit.clamp(1, crate::MAXIMUM_LIMIT);
     let search = crate::needle(search);
     let sql = format!(
@@ -125,7 +135,7 @@ pub(crate) async fn search_choices(
         )
         .await?
         .iter()
-        .map(read)
+        .map(|row| read(row).visible(show_costs))
         .collect())
 }
 
@@ -138,6 +148,7 @@ pub(crate) async fn list(
 ) -> Result<Vec<Item>, Error> {
     let limit = limit(requested)?;
     readable_for(client, scope, company_id, ITEM_LIST).await?;
+    let show_costs = crate::access::show_costs(client, scope).await?;
     let sql = format!(
         "SELECT {COLUMNS} FROM commerce_inventory_items WHERE tenant_id=$1 AND company_id=$2 AND ($3::text IS NULL OR status=$3) ORDER BY sku LIMIT $4"
     );
@@ -145,7 +156,7 @@ pub(crate) async fn list(
         .query(&sql, &[&scope.tenant(), &company_id, &status, &limit])
         .await?
         .iter()
-        .map(read)
+        .map(|row| read(row).visible(show_costs))
         .collect())
 }
 
@@ -159,6 +170,7 @@ pub(crate) async fn by_ids(
         return Ok(Vec::new());
     }
     readable_for(client, scope, company_id, ITEM_LIST).await?;
+    let show_costs = crate::access::show_costs(client, scope).await?;
     let sql = format!(
         "SELECT {COLUMNS} FROM commerce_inventory_items WHERE tenant_id=$1 AND company_id=$2 AND id = ANY($3) ORDER BY sku"
     );
@@ -166,7 +178,7 @@ pub(crate) async fn by_ids(
         .query(&sql, &[&scope.tenant(), &company_id, &ids])
         .await?
         .iter()
-        .map(read)
+        .map(|row| read(row).visible(show_costs))
         .collect())
 }
 
@@ -177,7 +189,10 @@ pub(crate) async fn get(
     item_id: i64,
 ) -> Result<Item, Error> {
     readable_for(client, scope, company_id, ITEM_VIEW).await?;
-    fetch(client, scope, company_id, item_id, false).await
+    let show_costs = crate::access::show_costs(client, scope).await?;
+    Ok(fetch(client, scope, company_id, item_id, false)
+        .await?
+        .visible(show_costs))
 }
 
 /// SKUs are stored upper-case, so the lookup is too.
@@ -188,6 +203,7 @@ pub(crate) async fn get_by_sku(
     sku: &str,
 ) -> Result<Item, Error> {
     readable_for(client, scope, company_id, ITEM_VIEW).await?;
+    let show_costs = crate::access::show_costs(client, scope).await?;
     let sql = format!(
         "SELECT {COLUMNS} FROM commerce_inventory_items WHERE tenant_id=$1 AND company_id=$2 AND sku=$3"
     );
@@ -198,7 +214,7 @@ pub(crate) async fn get_by_sku(
         )
         .await?
         .as_ref()
-        .map(read)
+        .map(|row| read(row).visible(show_costs))
         .ok_or(Error::ItemNotFound)
 }
 
@@ -285,6 +301,9 @@ pub(crate) async fn validate_new(
     new: &NewItem,
 ) -> Result<NewItem, Error> {
     writable_for(tx.sql(), scope, company_id, ITEM_CREATE).await?;
+    if new.unit_cost_amount.is_some() || new.target_price_amount.is_some() {
+        crate::access::writable(tx.sql(), scope, company_id).await?;
+    }
     let settings = settings::effective(tx.sql(), store, scope, company_id).await?;
     let sku = given(Some(&new.sku)).map(|sku| sku.to_uppercase());
     let title = given(Some(&new.title)).map(|_| new.title.clone());

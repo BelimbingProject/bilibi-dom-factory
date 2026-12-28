@@ -6,7 +6,7 @@
 //! types and hold values for that type's property definitions; one without a
 //! type holds none.
 use crate::{
-    access::{readable, writable, writable_for},
+    access::{catalog_writable, readable, writable_for},
     accounting_events::InventoryRole,
     contributions::ITEM_UPDATE,
     error::{Error, FieldError},
@@ -460,7 +460,7 @@ pub(crate) async fn register(
     native_unit_id: i64,
     typing: &MaterialTyping,
 ) -> Result<Material, Error> {
-    writable(tx.sql(), scope, company_id).await?;
+    catalog_writable(tx.sql(), scope, company_id).await?;
     let item = items::fetch(tx.sql(), scope, company_id, item_id, true).await?;
     let (unit, type_id, properties) = accept(
         tx.sql(),
@@ -504,7 +504,7 @@ pub(crate) async fn create(
     native_unit_id: i64,
     typing: &MaterialTyping,
 ) -> Result<Material, Error> {
-    writable(tx.sql(), scope, company_id).await?;
+    catalog_writable(tx.sql(), scope, company_id).await?;
     let new = items::validate_new(tx, store, scope, company_id, new).await?;
     let (unit, type_id, properties) =
         accept(tx.sql(), scope, company_id, None, native_unit_id, typing).await?;
@@ -562,7 +562,7 @@ pub(crate) async fn update_with_tracking(
     lot_tracked: Option<bool>,
     inventory_role: Option<Option<InventoryRole>>,
 ) -> Result<Material, Error> {
-    writable(tx.sql(), scope, company_id).await?;
+    catalog_writable(tx.sql(), scope, company_id).await?;
     writable_for(tx.sql(), scope, company_id, ITEM_UPDATE).await?;
     let (id, before) = fetch(tx.sql(), scope, company_id, item_id, "FOR UPDATE").await?;
     if before.retired {
@@ -634,7 +634,7 @@ pub(crate) async fn set_inventory_role(
     item_id: i64,
     inventory_role: Option<InventoryRole>,
 ) -> Result<Material, Error> {
-    writable(tx.sql(), scope, company_id).await?;
+    catalog_writable(tx.sql(), scope, company_id).await?;
     let (id, before) = fetch(tx.sql(), scope, company_id, item_id, "FOR UPDATE").await?;
     if before.retired {
         return Err(Error::MaterialRetired);
@@ -672,7 +672,7 @@ pub(crate) async fn set_lot_tracked(
     item_id: i64,
     lot_tracked: bool,
 ) -> Result<Material, Error> {
-    writable(tx.sql(), scope, company_id).await?;
+    catalog_writable(tx.sql(), scope, company_id).await?;
     let (id, before) = fetch(tx.sql(), scope, company_id, item_id, "FOR UPDATE").await?;
     if before.retired {
         return Err(Error::MaterialRetired);
@@ -708,7 +708,7 @@ pub(crate) async fn retire(
     company_id: i64,
     item_id: i64,
 ) -> Result<Material, Error> {
-    writable(tx.sql(), scope, company_id).await?;
+    catalog_writable(tx.sql(), scope, company_id).await?;
     let (id, before) = fetch(tx.sql(), scope, company_id, item_id, "FOR UPDATE").await?;
     if before.retired {
         return Err(Error::MaterialRetired);

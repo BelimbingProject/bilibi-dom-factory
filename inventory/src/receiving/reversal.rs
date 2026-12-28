@@ -123,7 +123,7 @@ async fn execute_reversal(
             let orig_tx_id = orig
                 .transaction_id
                 .ok_or_else(|| Blocker::Fatal(Error::TransactionNotFound))?;
-            let orig_tx = ledger::read(tx.sql(), tenant, company_id, orig_tx_id).await?;
+            let orig_tx = ledger::read(tx.sql(), tenant, company_id, orig_tx_id, true).await?;
             let stock_entry = orig_tx
                 .entries
                 .iter()

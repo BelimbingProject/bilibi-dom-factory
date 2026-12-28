@@ -207,7 +207,14 @@ impl Inventory {
             return Err(Error::CompanyNotFound);
         }
         bilibi_company::require_live(client, scope, company_id).await?;
-        let tx = ledger::read(client, scope.tenant(), company_id, transaction_id).await?;
+        let tx = ledger::read(
+            client,
+            scope.tenant(),
+            company_id,
+            transaction_id,
+            crate::access::show_costs(client, scope).await?,
+        )
+        .await?;
         if tx.posting_authority.as_deref() != Some(authority.module()) {
             return Err(Error::TransactionNotFound);
         }

@@ -218,7 +218,7 @@ async fn query_order_costs(
 impl Inventory {
     /// Per-currency material cost consumed onto `order_code` and net Work in
     /// Progress not absorbed into finished-goods stock. Requires
-    /// `factory.inventory.configuration.view` and a live company.
+    /// `factory.inventory.valuation.view` and a live company.
     pub async fn order_cost_summary(
         &self,
         db: &Db,
@@ -239,7 +239,7 @@ impl Inventory {
         company_id: i64,
         order_code: &str,
     ) -> Result<Vec<OrderCostSummary>, Error> {
-        access::readable(client, scope, company_id).await?;
+        access::valuation(client, scope, company_id).await?;
         require_live(client, scope, company_id)
             .await
             .map_err(map_company)?;

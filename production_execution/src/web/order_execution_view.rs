@@ -26,6 +26,7 @@ impl ExecutionDraft {
         locations: &[Location],
         resources: &[Resource],
         can_override: bool,
+        can_cost: bool,
         display: &bilibi_datetime::DisplayContext,
     ) -> Result<Html> {
         if !self.open {
@@ -439,15 +440,23 @@ impl ExecutionDraft {
                     s::render(Grid2 {
                         parts: vec![s::render(ident_kind)?, s::render(ident_code)?],
                     })?,
-                    s::render(Grid2 {
-                        parts: vec![s::render(unit_cost)?, s::render(extended_cost)?],
-                    })?,
+                    if can_cost {
+                        s::render(Grid2 {
+                            parts: vec![s::render(unit_cost)?, s::render(extended_cost)?],
+                        })?
+                    } else {
+                        Html::EMPTY
+                    },
                 ],
             })?;
             body.push(&s::render(Fold {
                 id: &format!("{dom}-advanced"),
-                title: "Identity, role or cost options",
-                summary: "Create a lot/unit tag or set explicit output cost",
+                title: if can_cost {
+                    "Identity, role or cost options"
+                } else {
+                    "Identity and output role"
+                },
+                summary: "",
                 open: adv_out_open,
                 body: adv_out_body,
             })?);

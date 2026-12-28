@@ -85,7 +85,14 @@ pub(crate) async fn get(
     id: i64,
 ) -> Result<MaterialTransaction, Error> {
     access::readable(client, scope, company).await?;
-    read(client, scope.tenant(), company, id).await
+    read(
+        client,
+        scope.tenant(),
+        company,
+        id,
+        access::show_costs(client, scope).await?,
+    )
+    .await
 }
 
 pub(crate) async fn read(
@@ -93,9 +100,10 @@ pub(crate) async fn read(
     tenant: i64,
     company: i64,
     id: i64,
+    show_costs: bool,
 ) -> Result<MaterialTransaction, Error> {
     let row = client.query_opt("SELECT * FROM factory_inventory_transactions WHERE tenant_id=$1 AND company_id=$2 AND id=$3", &[&tenant,&company,&id]).await?.ok_or(Error::TransactionNotFound)?;
-    let entries = client.query("SELECT to_jsonb(e) || jsonb_build_object('native_quantity',e.native_quantity::text,'recorded_quantity',e.recorded_quantity::text,'item_id',m.item_id,'conversion_version',c.version,'unit_cost',CASE WHEN e.role='stock' THEN (SELECT (CASE WHEN e.native_quantity<>0 THEN round(abs(COALESCE(sum(ce.extended_cost),0)/e.native_quantity),12) ELSE COALESCE(max(ce.unit_cost),0) END)::numeric(36,12)::text FROM factory_inventory_cost_entries ce WHERE ce.company_id=e.company_id AND ce.transaction_entry_id=e.id AND ce.entry_kind<>'landed_cost' AND ce.counterpart_role IS NULL) END,'extended_cost',CASE WHEN e.role='stock' THEN (SELECT COALESCE(sum(ce.extended_cost),0)::numeric(48,12)::text FROM factory_inventory_cost_entries ce WHERE ce.company_id=e.company_id AND ce.transaction_entry_id=e.id AND ce.entry_kind<>'landed_cost' AND ce.counterpart_role IS NULL) END,'currency_code',CASE WHEN e.role='stock' THEN (SELECT max(ce.currency_code) FROM factory_inventory_cost_entries ce WHERE ce.company_id=e.company_id AND ce.transaction_entry_id=e.id AND ce.entry_kind<>'landed_cost' AND ce.counterpart_role IS NULL) END) AS entry FROM factory_inventory_transaction_entries e LEFT JOIN factory_inventory_materials m ON m.company_id=e.company_id AND m.id=e.material_id LEFT JOIN factory_inventory_unit_conversions c ON c.company_id=e.company_id AND c.id=e.conversion_id WHERE e.tenant_id=$1 AND e.company_id=$2 AND e.transaction_id=$3 ORDER BY e.id", &[&tenant,&company,&id]).await?.iter().map(|r| serde_json::from_value(r.get("entry")).map_err(|_| bilibi_database::Error::Invalid.into())).collect::<Result<Vec<Entry>,Error>>()?;
+    let entries = client.query("SELECT to_jsonb(e) || jsonb_build_object('native_quantity',e.native_quantity::text,'recorded_quantity',e.recorded_quantity::text,'item_id',m.item_id,'conversion_version',c.version,'unit_cost',CASE WHEN $4 AND e.role='stock' THEN (SELECT (CASE WHEN e.native_quantity<>0 THEN round(abs(COALESCE(sum(ce.extended_cost),0)/e.native_quantity),12) ELSE COALESCE(max(ce.unit_cost),0) END)::numeric(36,12)::text FROM factory_inventory_cost_entries ce WHERE ce.company_id=e.company_id AND ce.transaction_entry_id=e.id AND ce.entry_kind<>'landed_cost' AND ce.counterpart_role IS NULL) END,'extended_cost',CASE WHEN $4 AND e.role='stock' THEN (SELECT COALESCE(sum(ce.extended_cost),0)::numeric(48,12)::text FROM factory_inventory_cost_entries ce WHERE ce.company_id=e.company_id AND ce.transaction_entry_id=e.id AND ce.entry_kind<>'landed_cost' AND ce.counterpart_role IS NULL) END,'currency_code',CASE WHEN $4 AND e.role='stock' THEN (SELECT max(ce.currency_code) FROM factory_inventory_cost_entries ce WHERE ce.company_id=e.company_id AND ce.transaction_entry_id=e.id AND ce.entry_kind<>'landed_cost' AND ce.counterpart_role IS NULL) END) AS entry FROM factory_inventory_transaction_entries e LEFT JOIN factory_inventory_materials m ON m.company_id=e.company_id AND m.id=e.material_id LEFT JOIN factory_inventory_unit_conversions c ON c.company_id=e.company_id AND c.id=e.conversion_id WHERE e.tenant_id=$1 AND e.company_id=$2 AND e.transaction_id=$3 ORDER BY e.id", &[&tenant,&company,&id,&show_costs]).await?.iter().map(|r| serde_json::from_value(r.get("entry")).map_err(|_| bilibi_database::Error::Invalid.into())).collect::<Result<Vec<Entry>,Error>>()?;
     let mut context = BTreeMap::new();
     for (key, column) in [
         ("operation_execution", "operation_execution_ref"),
@@ -142,16 +150,18 @@ pub(crate) async fn read(
 /// then `params`), in the order it gives.
 pub(crate) async fn read_selected(
     client: &(impl GenericClient + Sync),
-    tenant: i64,
+    scope: &Scope,
     company: i64,
     sql: &str,
     params: &[&(dyn tokio_postgres::types::ToSql + Sync)],
 ) -> Result<Vec<MaterialTransaction>, Error> {
+    let tenant = scope.tenant();
+    let show_costs = access::show_costs(client, scope).await?;
     let mut all: Vec<&(dyn tokio_postgres::types::ToSql + Sync)> = vec![&tenant, &company];
     all.extend_from_slice(params);
     let mut result = Vec::new();
     for row in client.query(sql, &all).await? {
-        result.push(read(client, tenant, company, row.get(0)).await?);
+        result.push(read(client, tenant, company, row.get(0), show_costs).await?);
     }
     Ok(result)
 }
@@ -174,8 +184,8 @@ pub(crate) async fn corrections_authorized(
     company: i64,
     id: i64,
 ) -> Result<Vec<MaterialTransaction>, Error> {
-    read(client, scope.tenant(), company, id).await?;
-    read_selected(client, scope.tenant(), company, "WITH RECURSIVE c(id) AS (SELECT id FROM factory_inventory_transactions WHERE tenant_id=$1 AND company_id=$2 AND kind='correction' AND corrects_transaction_id=$3 UNION SELECT t.id FROM factory_inventory_transactions t JOIN c ON t.corrects_transaction_id=c.id WHERE t.tenant_id=$1 AND t.company_id=$2 AND t.kind='correction') SELECT id FROM c ORDER BY id", &[&id]).await
+    read(client, scope.tenant(), company, id, false).await?;
+    read_selected(client, scope, company, "WITH RECURSIVE c(id) AS (SELECT id FROM factory_inventory_transactions WHERE tenant_id=$1 AND company_id=$2 AND kind='correction' AND corrects_transaction_id=$3 UNION SELECT t.id FROM factory_inventory_transactions t JOIN c ON t.corrects_transaction_id=c.id WHERE t.tenant_id=$1 AND t.company_id=$2 AND t.kind='correction') SELECT id FROM c ORDER BY id", &[&id]).await
 }
 
 pub(crate) async fn list(
@@ -190,9 +200,10 @@ pub(crate) async fn list(
     let limit = crate::limit(limit)?;
     let kind = crate::ledger_math::movement_kind(kind)?;
     let rows = client.query("SELECT t.id FROM factory_inventory_transactions t WHERE t.tenant_id=$1 AND t.company_id=$2 AND ($3::bigint IS NULL OR EXISTS(SELECT 1 FROM factory_inventory_transaction_entries e JOIN factory_inventory_materials m ON m.company_id=e.company_id AND m.id=e.material_id WHERE e.tenant_id=t.tenant_id AND e.company_id=t.company_id AND e.transaction_id=t.id AND m.item_id=$3)) AND ($5::text IS NULL OR ($5 <> 'count' AND t.kind = $5) OR ($5 = 'count' AND t.kind = 'correction' AND EXISTS (SELECT 1 FROM factory_inventory_transaction_entries ce WHERE ce.tenant_id=t.tenant_id AND ce.company_id=t.company_id AND ce.transaction_id=t.id AND ce.observation='counted'))) ORDER BY t.id DESC LIMIT $4", &[&scope.tenant(),&company,&item,&limit,&kind]).await?;
+    let show_costs = access::show_costs(client, scope).await?;
     let mut result = Vec::new();
     for row in rows {
-        result.push(read(client, scope.tenant(), company, row.get(0)).await?);
+        result.push(read(client, scope.tenant(), company, row.get(0), show_costs).await?);
     }
     Ok(result)
 }
@@ -215,13 +226,14 @@ pub(crate) async fn list_in(
     let limit = crate::limit(limit)?;
     let kind = crate::ledger_math::movement_kind(kind)?;
     let rows = client.query("SELECT t.id, t.company_id FROM factory_inventory_transactions t WHERE t.tenant_id=$1 AND t.company_id = ANY($2) AND t.company_id > 0 AND ($3::bigint IS NULL OR EXISTS(SELECT 1 FROM factory_inventory_transaction_entries e JOIN factory_inventory_materials m ON m.company_id=e.company_id AND m.id=e.material_id WHERE e.tenant_id=t.tenant_id AND e.company_id=t.company_id AND e.transaction_id=t.id AND m.item_id=$3)) AND ($5::text IS NULL OR ($5 <> 'count' AND t.kind = $5) OR ($5 = 'count' AND t.kind = 'correction' AND EXISTS (SELECT 1 FROM factory_inventory_transaction_entries ce WHERE ce.tenant_id=t.tenant_id AND ce.company_id=t.company_id AND ce.transaction_id=t.id AND ce.observation='counted'))) ORDER BY t.id DESC LIMIT $4", &[&scope.tenant(),&companies,&item,&limit,&kind]).await?;
+    let show_costs = access::show_costs(client, scope).await?;
     let mut result = Vec::new();
     for row in rows {
         let company: i64 = row.get(1);
         if company < 1 {
             return Err(Error::CompanyNotFound);
         }
-        result.push(read(client, scope.tenant(), company, row.get(0)).await?);
+        result.push(read(client, scope.tenant(), company, row.get(0), show_costs).await?);
     }
     Ok(result)
 }
@@ -359,6 +371,15 @@ fn negate(quantity: &str) -> String {
         .map_or_else(|| format!("-{quantity}"), str::to_owned)
 }
 
+pub(crate) const fn posting_key(kind: TransactionKind, production: bool) -> &'static str {
+    use crate::contributions::{CONFIGURATION_MANAGE, PRODUCTION_POST, STOCK_POST};
+    match kind {
+        TransactionKind::Correction => CONFIGURATION_MANAGE,
+        _ if production => PRODUCTION_POST,
+        _ => STOCK_POST,
+    }
+}
+
 #[allow(clippy::too_many_arguments)]
 pub(crate) async fn post(
     tx: &mut MutationTransaction<'_>,
@@ -382,15 +403,31 @@ pub(crate) async fn post(
         }
         bilibi_company::require_writable(tx.sql(), scope, company, true).await?;
     } else {
-        access::writable(tx.sql(), scope, company).await?;
+        access::writable_for(
+            tx.sql(),
+            scope,
+            company,
+            posting_key(kind, authority.is_some()),
+        )
+        .await?;
+        // Production Execution checks operator-supplied costs before adding
+        // its own derived WIP rates. Ordinary receipts have no such authority.
+        if kind == TransactionKind::Receipt
+            && request
+                .all_lines()
+                .any(|line| line.unit_cost.is_some() || line.extended_cost.is_some())
+        {
+            access::writable(tx.sql(), scope, company).await?;
+        }
     }
+    let show_costs = access::show_costs(tx.sql(), scope).await?;
     let request = ledger_request::validate(kind, request)?;
     let tenant = scope.tenant();
     let actor = scope.actor().user();
     // Production or transform context needs a registered authority, and so
     // does correcting a posting that needed one.
     let original = match request.corrects_transaction_id {
-        Some(original) => Some(read(tx.sql(), tenant, company, original).await?),
+        Some(original) => Some(read(tx.sql(), tenant, company, original, false).await?),
         None => None,
     };
     let production = kind.production()
@@ -417,7 +454,7 @@ pub(crate) async fn post(
         .get(0);
     if let Some(row) = tx.sql().query_opt("SELECT id,request_fingerprint FROM factory_inventory_transactions WHERE tenant_id=$1 AND company_id=$2 AND request_id=$3", &[&tenant,&company,&request.request_id]).await? {
         if row.get::<_,String>(1) != fingerprint { return Err(Error::RequestIdConflict); }
-        return read(tx.sql(),tenant,company,row.get(0)).await;
+        return read(tx.sql(),tenant,company,row.get(0),show_costs).await;
     }
     let timezone = crate::settings::valuation_timezone(tx.sql(), settings, scope, company).await?;
     let eff_row = tx.sql().query_one("WITH eff AS (SELECT LEAST(COALESCE($1::timestamptz, clock_timestamp()), clock_timestamp()) AS ts) SELECT ts, (ts AT TIME ZONE $2)::date::text FROM eff", &[&request.effective_at, &timezone]).await?;
@@ -530,7 +567,7 @@ pub(crate) async fn post(
         &cost_entry_ids,
     )
     .await?;
-    read(tx.sql(), tenant, company, id).await
+    read(tx.sql(), tenant, company, id, show_costs).await
 }
 
 type Materials = BTreeMap<i64, (i64, Material)>;

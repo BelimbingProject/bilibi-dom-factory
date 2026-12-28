@@ -112,6 +112,11 @@ bilibi_walkthrough_fixture::inventory::submit! {
                         "commerce.inventory.item.view",
                         "factory.inventory.configuration.view",
                         "factory.inventory.configuration.manage",
+                        "factory.inventory.catalog.manage",
+                        "factory.inventory.stock.post",
+                        "factory.inventory.valuation.view",
+                        "factory.inventory.production.post",
+                        "factory.production-execution.operation.complete",
                         "factory.product-definition.configuration.view",
                         "factory.product-definition.configuration.manage",
                         "factory.production-execution.floor.view",
@@ -1067,7 +1072,7 @@ async fn main() -> Result<(), Error> {
             && detail_html.contains("WIP remaining"),
     )?;
 
-    // Verify floor viewer without factory.inventory.configuration.view sees no cost figures
+    // Verify floor viewer without factory.inventory.valuation.view sees no cost figures
     let mut viewer_detail = mount_page(
         db,
         &pe_pages,

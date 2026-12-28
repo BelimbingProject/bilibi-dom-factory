@@ -22,25 +22,6 @@ impl ProductionImport<'_> {
         )
         .await
     }
-
-    async fn apply_cost_visibility_on(
-        &self,
-        client: &(impl tokio_postgres::GenericClient + Sync),
-        transactions: &mut [MaterialTransaction],
-    ) -> Result<(), Error> {
-        match access::readable(client, self.scope(), self.company()).await {
-            Ok(()) => Ok(()),
-            Err(Error::Access(bilibi_database::Error::Forbidden)) => {
-                for entry in transactions.iter_mut().flat_map(|tx| &mut tx.entries) {
-                    entry.unit_cost = None;
-                    entry.extended_cost = None;
-                    entry.currency_code = None;
-                }
-                Ok(())
-            }
-            Err(error) => Err(error),
-        }
-    }
 }
 
 impl Inventory {
@@ -88,12 +69,14 @@ impl Inventory {
         id: i64,
     ) -> Result<MaterialTransaction, Error> {
         import.authorize_on(client).await?;
-        let mut transaction =
-            ledger::read(client, import.scope().tenant(), import.company(), id).await?;
-        import
-            .apply_cost_visibility_on(client, std::slice::from_mut(&mut transaction))
-            .await?;
-        Ok(transaction)
+        ledger::read(
+            client,
+            import.scope().tenant(),
+            import.company(),
+            id,
+            access::show_costs(client, import.scope()).await?,
+        )
+        .await
     }
 
     /// Material lookup needed to prepare an import, without configuration view.
@@ -140,18 +123,14 @@ impl Inventory {
         identity: i64,
     ) -> Result<Trace, Error> {
         import.authorize_on(client).await?;
-        let mut trace = genealogy::trace_authorized(
+        genealogy::trace_authorized(
             client,
             import.scope(),
             import.company(),
             identity,
             genealogy::Direction::Backward,
         )
-        .await?;
-        import
-            .apply_cost_visibility_on(client, &mut trace.receipts)
-            .await?;
-        Ok(trace)
+        .await
     }
 
     /// Correction evidence used by imported run yield, including corrections
@@ -163,13 +142,7 @@ impl Inventory {
         transaction: i64,
     ) -> Result<Vec<MaterialTransaction>, Error> {
         import.authorize_on(client).await?;
-        let mut corrections =
-            ledger::corrections_authorized(client, import.scope(), import.company(), transaction)
-                .await?;
-        import
-            .apply_cost_visibility_on(client, &mut corrections)
-            .await?;
-        Ok(corrections)
+        ledger::corrections_authorized(client, import.scope(), import.company(), transaction).await
     }
 
     /// Recorded balance and conversion evidence used by imported run yield.
@@ -223,7 +196,7 @@ impl Inventory {
             }
             (true, true) => return Err(bilibi_database::Error::Invalid.into()),
         };
-        let mut transaction = ledger::post(
+        ledger::post(
             tx,
             &self.settings,
             &self.events,
@@ -235,10 +208,6 @@ impl Inventory {
             Some(import.authority),
             Some(import),
         )
-        .await?;
-        import
-            .apply_cost_visibility_on(tx.sql(), std::slice::from_mut(&mut transaction))
-            .await?;
-        Ok(transaction)
+        .await
     }
 }

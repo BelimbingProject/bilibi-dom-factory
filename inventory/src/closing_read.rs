@@ -103,7 +103,7 @@ pub(crate) async fn list(
             return Err(invalid("period_month", "must be between 1 and 12"));
         }
     }
-    access::readable(client, scope, company).await?;
+    access::valuation(client, scope, company).await?;
     let predicate = "c.tenant_id=$1 AND c.company_id=$2
         AND ($3::integer IS NULL OR c.period_year=$3)
         AND ($4::integer IS NULL OR c.period_month=$4)";
@@ -152,7 +152,7 @@ pub(crate) async fn line_values(
     company: i64,
     closing_ids: &[i64],
 ) -> Result<Vec<(i64, String, String)>, Error> {
-    access::readable(client, scope, company).await?;
+    access::valuation(client, scope, company).await?;
     let rows = client
         .query(
             "SELECT closing_id, currency_code::text, closing_value::numeric(48,12)::text
@@ -207,7 +207,7 @@ pub(crate) async fn get(
     company: i64,
     closing_id: i64,
 ) -> Result<PeriodClosing, Error> {
-    access::readable(client, scope, company).await?;
+    access::valuation(client, scope, company).await?;
     get_authorized(client, scope.tenant(), company, closing_id).await
 }
 

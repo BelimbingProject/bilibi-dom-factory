@@ -247,7 +247,7 @@ impl Valuation {
         self.ledger_entries.clear();
         self.total_rows = 0;
 
-        if !ctx.can_view(db).await? {
+        if !ctx.can(db, crate::contributions::VALUATION_VIEW).await? {
             self.notice.denied("view inventory valuation");
             return Ok(());
         }

@@ -1,14 +1,6 @@
-//! The two gates every operation passes, in the facade, before its own work:
-//! a read needs its view capability and a live company of the scope's tenant
-//! (Bilimbi `live_company/2`); a write needs its manage capability, the
-//! company as an authorized target, and takes the company row so an archived
-//! company is judged as the write will see it (`lock_writable_company`).
-//!
-//! Units, locations, material types, materials, conversions and item
-//! settings are configuration (`factory.inventory.configuration.*`); the item
-//! master is gated by Belimbing's `commerce.inventory.item.*` keys. An
-//! operation that writes both, such as creating a material with its item,
-//! needs both.
+//! Authorize the explicit operating company before reading or locking it.
+//! Catalog maintenance, stock movements and production postings have separate
+//! grants. Inventory configuration retains adjustments and financial writes.
 use crate::{
     contributions::{CONFIGURATION_MANAGE, CONFIGURATION_VIEW},
     error::{company, Error},
@@ -30,10 +22,12 @@ pub(crate) async fn require_listed_companies(
     if companies.is_empty() {
         return Ok(());
     }
-    // One question for the whole list, never one per company. A role bound to
-    // one company does not count: this capability is not company-scoped.
-    let held = bilibi_authz::companies_holding_any(client, scope, companies, &[CONFIGURATION_VIEW])
-        .await?;
+    let held: std::collections::HashSet<_> =
+        bilibi_company::work_companies(client, scope, &[CONFIGURATION_VIEW])
+            .await?
+            .into_iter()
+            .map(|c| c.id.get())
+            .collect();
     if companies.iter().all(|company| held.contains(company)) {
         Ok(())
     } else {
@@ -86,4 +80,45 @@ pub(crate) async fn writable_for(
         .map_err(company)?;
     require_writable(client, scope, company_id, true).await?;
     Ok(())
+}
+
+pub(crate) async fn catalog_writable(
+    client: &(impl GenericClient + Sync),
+    scope: &Scope,
+    company_id: i64,
+) -> Result<(), Error> {
+    writable_for(
+        client,
+        scope,
+        company_id,
+        crate::contributions::CATALOG_MANAGE,
+    )
+    .await
+}
+
+pub(crate) async fn valuation(
+    client: &(impl GenericClient + Sync),
+    scope: &Scope,
+    company_id: i64,
+) -> Result<(), Error> {
+    readable_for(
+        client,
+        scope,
+        company_id,
+        crate::contributions::VALUATION_VIEW,
+    )
+    .await
+}
+
+// Valuation is tenant-scoped. Decide once for a whole page of already
+// authorized stock records, including a page spanning several companies.
+pub(crate) async fn show_costs(
+    client: &(impl GenericClient + Sync),
+    scope: &Scope,
+) -> Result<bool, Error> {
+    Ok(
+        bilibi_authz::decide(client, scope, crate::contributions::VALUATION_VIEW)
+            .await?
+            .allowed,
+    )
 }

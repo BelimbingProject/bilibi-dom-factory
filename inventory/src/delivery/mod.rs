@@ -526,7 +526,14 @@ impl Inventory {
                     "has already been settled and cannot be retried",
                 ));
             }
-            return ledger::read(tx.sql(), tenant, company_id, transaction_id).await;
+            return ledger::read(
+                tx.sql(),
+                tenant,
+                company_id,
+                transaction_id,
+                access::show_costs(tx.sql(), scope).await?,
+            )
+            .await;
         }
         let item_id: i64 = row.get("item_id");
         let material = tx

@@ -5,8 +5,7 @@
 //! `/factory/stock/{id}`, `/factory/lots` and `/factory/lots/{id}`.
 //!
 //! Every page is a mounted state over the [`Inventory`] facade. The route guard
-//! checks `factory.inventory.configuration.view` on each request and live event;
-//! each write-shaped event checks `…configuration.manage`, then calls the shared
+//! checks the page read key. Each write checks its action and calls the shared
 //! operation. The owner rechecks that capability inside the transaction. Lists
 //! are the shared `FlexTable` over built-in `ListColumns`. Units, material types
 //! and conversions have no sort. Conversions, Materials, Stock

@@ -16,6 +16,11 @@ use std::collections::HashMap;
 
 pub(super) async fn render(page: &mut Stock, db: &Db, ctx: &Ctx<'_>) -> Result<String> {
     let manage = ctx.can_manage(db).await?;
+    let post = ctx.can(db, crate::contributions::STOCK_POST).await?;
+    let costs = ctx.can(db, crate::contributions::VALUATION_VIEW).await?;
+    if !costs && page.cost_tab() {
+        page.load(db, ctx).await?;
+    }
     let exceptions_tab = page.is_exceptions_tab();
     let transfers_tab = page.is_transfer_exceptions_tab();
     let returns_tab = page.is_return_exceptions_tab();
@@ -101,6 +106,14 @@ pub(super) async fn render(page: &mut Stock, db: &Db, ctx: &Ctx<'_>) -> Result<S
             ..Tab::patch(&landed_costs_href, &landed_costs_label, landed_costs_tab)
         },
     ];
+    if !costs {
+        tabs.retain(|tab| {
+            matches!(
+                tab.id,
+                "stock-tab-movements" | "stock-tab-transfer-exceptions"
+            )
+        });
+    }
     if page.shortage_count > 0 || shortages_tab {
         tabs.insert(
             1,
@@ -267,13 +280,16 @@ pub(super) async fn render(page: &mut Stock, db: &Db, ctx: &Ctx<'_>) -> Result<S
     let can_post = posting_refusal.is_none();
     let allowed = |name: &str| {
         can_post
-            && manage
+            && match name {
+                "open_count" | "open_location" => manage,
+                _ => post,
+            }
             && super::posting::open_refused(name, ctx.company(), materials, locations).is_none()
     };
     body.push(&movements(page, db, ctx, manage && can_post, &allowed).await?);
     if can_post {
         if let Some(form) = &page.posting {
-            body.push(&posting_view::posting_modal(form, &page.catalog)?);
+            body.push(&posting_view::posting_modal(form, &page.catalog, manage)?);
         }
         if let Some(form) = &page.location {
             body.push(&posting_view::location_modal(form)?);

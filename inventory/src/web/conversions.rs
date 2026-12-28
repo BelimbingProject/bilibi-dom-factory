@@ -318,7 +318,7 @@ impl Conversions {
                 }
             }
             "open_publish" => {
-                if !ctx.can_manage(db).await? {
+                if !ctx.can(db, crate::contributions::CATALOG_MANAGE).await? {
                     self.publish = None;
                     self.units.clear();
                     self.notice.denied("manage conversions");
@@ -333,7 +333,7 @@ impl Conversions {
                 }
             }
             "save_conversion" => {
-                if !ctx.can_manage(db).await? {
+                if !ctx.can(db, crate::contributions::CATALOG_MANAGE).await? {
                     self.publish = None;
                     self.notice.denied("manage conversions");
                     return Ok(());
@@ -424,7 +424,7 @@ impl Conversions {
     }
 
     pub(super) async fn render(&self, db: &bilibi_database::Db, ctx: &Ctx<'_>) -> Result<String> {
-        let manage = ctx.can_manage(db).await?;
+        let manage = ctx.can(db, crate::contributions::CATALOG_MANAGE).await?;
         let rows = self
             .materials
             .iter()

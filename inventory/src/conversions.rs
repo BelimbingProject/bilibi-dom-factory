@@ -5,7 +5,7 @@
 //! version and a converted quantity that names its version can always be
 //! recomputed.
 use crate::{
-    access::{readable, writable},
+    access::{catalog_writable, readable},
     error::{Error, FieldError},
     materials,
     units::{self, Unit},
@@ -127,7 +127,7 @@ pub(crate) async fn define(
     unit_id: i64,
     factor: Decimal,
 ) -> Result<Conversion, Error> {
-    writable(tx.sql(), scope, company_id).await?;
+    catalog_writable(tx.sql(), scope, company_id).await?;
     let (material_id, material) =
         materials::fetch(tx.sql(), scope, company_id, item_id, "FOR UPDATE").await?;
     let unit = units::fetch(tx.sql(), scope, company_id, unit_id, "FOR SHARE").await?;

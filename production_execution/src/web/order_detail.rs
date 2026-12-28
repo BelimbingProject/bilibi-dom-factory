@@ -59,6 +59,8 @@ pub(super) struct OrderDetail {
     pub(super) time: OrderTime,
     pub(super) panels: Vec<OrderPanel>,
     pub(super) can_manage: bool,
+    pub(super) can_complete: bool,
+    pub(super) can_cost: bool,
     pub(super) can_override: bool,
     pub(super) display: DisplayContext,
     pub(super) pending_transition: Option<PendingTransition>,
@@ -144,6 +146,8 @@ impl OrderDetail {
             time: OrderTime::new()?,
             panels: Vec::new(),
             can_manage: false,
+            can_complete: false,
+            can_cost: false,
             can_override: false,
             display: DisplayContext::anonymous(),
             pending_transition: None,
@@ -185,9 +189,14 @@ impl OrderDetail {
         self.wip_reliefs.clear();
         self.panels.clear();
         self.can_manage = s::can(db, scope, caps::MANAGE).await?;
+        self.can_complete = s::can(db, scope, caps::COMPLETE).await?
+            && s::can(db, scope, "factory.inventory.production.post").await?;
+        self.can_cost = s::can(db, scope, "factory.inventory.configuration.manage").await?;
         self.can_override = s::can(db, scope, caps::HOLD_OVERRIDE).await?;
         if !self.can_manage {
             self.pending_transition = None;
+        }
+        if !self.can_complete {
             self.execution_draft.open = false;
             self.execution_draft.clear_errors();
         }
@@ -545,12 +554,31 @@ impl OrderDetail {
         {
             return Ok(());
         }
-        if !s::can(db, scope, caps::MANAGE).await? {
+        let transition = matches!(
+            kind,
+            "request_release"
+                | "request_start"
+                | "request_end"
+                | "confirm_release"
+                | "confirm_start"
+                | "confirm_end"
+        );
+        let permitted = if transition {
+            s::can(db, scope, caps::MANAGE).await?
+        } else {
+            s::can(db, scope, caps::COMPLETE).await?
+                && s::can(db, scope, "factory.inventory.production.post").await?
+        };
+        if !permitted {
             self.pending_transition = None;
             self.execution_draft.open = false;
             self.execution_draft.clear_errors();
             self.load(db, scope).await?;
-            self.error = Some(bilibi_ui::forbidden("manage production orders"));
+            self.error = Some(bilibi_ui::forbidden(if transition {
+                "manage production orders"
+            } else {
+                "record an execution"
+            }));
             return Ok(());
         }
         self.error = None;

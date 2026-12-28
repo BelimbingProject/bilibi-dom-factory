@@ -461,7 +461,7 @@ pub(crate) async fn preview(
     year: i32,
     month: i32,
 ) -> Result<ClosingPreview, Error> {
-    access::readable(client, scope, company).await?;
+    access::valuation(client, scope, company).await?;
     Ok(
         calculate(client, settings, currencies, scope, company, year, month)
             .await?
@@ -786,7 +786,7 @@ impl Inventory {
         scope: &Scope,
         company: i64,
     ) -> Result<(String, String), Error> {
-        access::readable(client, scope, company).await?;
+        access::valuation(client, scope, company).await?;
         let timezone = settings::valuation_timezone(client, &self.settings, scope, company).await?;
         closing_read::default_period(client, scope.tenant(), company, &timezone).await
     }

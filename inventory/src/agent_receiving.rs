@@ -3,7 +3,7 @@
 use crate::{
     agent_operations::{integer, inventory, limit, optional, refuse},
     agent_valuation::instant,
-    contributions::{CONFIGURATION_MANAGE, CONFIGURATION_VIEW, RECEIVING_LOCATION_KEY},
+    contributions::{CONFIGURATION_MANAGE, RECEIVING_LOCATION_KEY, VALUATION_VIEW},
     receiving::{self, PurchaseReceipt, ResolvePurchaseReceipt},
     settings, Decimal,
 };
@@ -405,7 +405,7 @@ macro_rules! read {
                 "lot",
                 "inventory",
             ],
-            capability: CONFIGURATION_VIEW,
+            capability: VALUATION_VIEW,
             input: $input,
             output: $output,
             handler: Handler::Read(&Read::$handler),
@@ -495,7 +495,7 @@ inventory::submit! { Contribution::new(DEFINITIONS, "factory/inventory.receiving
         title: "Purchase receiving and exceptions",
         summary: "Automatic stock intake from Supply Chain goods receipts, lot tracking, reversals and exception resolution.",
         keywords: &["receiving", "purchase receipt", "exception", "lot_tracked", "reversal", "inventory"],
-        capability: CONFIGURATION_VIEW,
+        capability: VALUATION_VIEW,
         body: "Inventory subscribes to Supply Chain receiving events (goods_received and receipt_reversed) and stocks accepted quantities automatically. Materials flagged lot_tracked always create a lot identity (from the receipt's lot code when present, otherwise numbered automatically); non-lot-tracked materials receive unidentified stock. Reversals post a Correction against the original stocked receipt.\n\nLines that cannot be resolved automatically (unknown item/SKU, missing receiving location, unit without conversion, currency mismatch, or reversal with insufficient stock) land in exception status and appear on Stock -> Receiving exceptions and via factory.inventory.purchase_receipt.list(status: \"exception\"). Fix the underlying catalog or location setting (such as factory.inventory.receiving_location.configure) and call factory.inventory.purchase_receipt.retry (optionally overriding item_id, location_id, unit_id, lot_code or unit_cost), or dismiss an unrecoverable exception with factory.inventory.purchase_receipt.acknowledge.",
     }],
 }) }

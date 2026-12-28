@@ -681,7 +681,10 @@ macro_rules! write {
             title: $title,
             summary: $summary,
             keywords: &["inventory", "catalog", "factory"],
-            capability: CONFIGURATION_MANAGE,
+            capability: match $handler {
+                Write::Settings => CONFIGURATION_MANAGE,
+                _ => crate::contributions::CATALOG_MANAGE,
+            },
             input: $input,
             output: saved_output,
             handler: Handler::SafeWrite(&$handler),

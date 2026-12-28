@@ -295,7 +295,7 @@ pub(crate) async fn get_on(
     company_id: i64,
     id: i64,
 ) -> Result<PurchaseReceipt, Error> {
-    access::readable(client, scope, company_id).await?;
+    access::valuation(client, scope, company_id).await?;
     fetch_on(client, scope.tenant(), company_id, id, false).await
 }
 
@@ -344,7 +344,7 @@ pub(crate) async fn list_page(
     limit: i64,
     offset: i64,
 ) -> Result<(Vec<PurchaseReceipt>, u64), Error> {
-    access::readable(client, scope, company_id).await?;
+    access::valuation(client, scope, company_id).await?;
     let limit = limit.clamp(1, crate::MAXIMUM_LIMIT);
     let offset = offset.max(0);
     let status = match status.map(str::trim).filter(|value| !value.is_empty()) {

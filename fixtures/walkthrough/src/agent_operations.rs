@@ -26,7 +26,7 @@ bilibi_walkthrough_fixture::walkthrough_module_roles!();
 bilibi_walkthrough_fixture::inventory::submit! { Contribution::new(VOCABULARY,"factory.h5.roles",Provenance {module:"base/authz",source:file!(),line:line!()}, &VocabularyContribution {
     domains:&[],verbs:&[],capabilities:&[] as &[CapabilityDefinition],system_principals:&[],
     roles:&[
-        RoleDefinition {code:"manager",name:"manager",description:"Walkthrough fixture role",grant_all:false,capabilities:&["factory.inventory.configuration.view","factory.inventory.configuration.manage","commerce.inventory.item.create","commerce.inventory.item.view"]},
+        RoleDefinition {code:"manager",name:"manager",description:"Walkthrough fixture role",grant_all:false,capabilities:&["factory.inventory.configuration.view","factory.inventory.configuration.manage", "factory.inventory.catalog.manage", "factory.inventory.stock.post", "factory.inventory.valuation.view","commerce.inventory.item.create","commerce.inventory.item.view"]},
         RoleDefinition {code:"viewer",name:"viewer",description:"Walkthrough fixture role",grant_all:false,capabilities:&["factory.inventory.configuration.view"]},
     ],
 }) }
@@ -569,7 +569,7 @@ async fn main() -> Result<(), Error> {
             db,
             &admin.scope,
             manager.scope.user(),
-            "factory.inventory.configuration.manage",
+            "factory.inventory.stock.post",
             Some(bilibi_authz::grants::Direct::Deny),
         )
         .await?;
@@ -584,7 +584,7 @@ async fn main() -> Result<(), Error> {
             db,
             &admin.scope,
             manager.scope.user(),
-            "factory.inventory.configuration.manage",
+            "factory.inventory.stock.post",
             None,
         )
         .await?;

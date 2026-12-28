@@ -290,7 +290,7 @@ impl Materials {
             }
             "cancel_retire" => self.confirming = None,
             kind @ ("new" | "edit" | "save_material" | "retire" | "retire_material") => {
-                if !ctx.can_manage(db).await? {
+                if !ctx.can(db, crate::contributions::CATALOG_MANAGE).await? {
                     self.confirming = None;
                     self.notice.denied("manage materials");
                     return Ok(());
@@ -602,7 +602,7 @@ impl Materials {
     }
 
     pub(super) async fn render(&self, db: &bilibi_database::Db, ctx: &Ctx<'_>) -> Result<String> {
-        let manage = ctx.can_manage(db).await?;
+        let manage = ctx.can(db, crate::contributions::CATALOG_MANAGE).await?;
         let mut actions = link("Material types", "/factory/material-types")?;
         actions.push(&link("Conversions", "/factory/conversions")?);
         if manage {
