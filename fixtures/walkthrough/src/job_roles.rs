@@ -13,6 +13,7 @@ use bilibi_factory_production_execution::{
     Completion, NewOrder, OrderKind, ProductionExecution, Source,
 };
 use bilibi_tenancy::Scope;
+use bilibi_user::{AccountError, AccountField};
 use serde_json::json;
 use std::time::SystemTime;
 
@@ -82,7 +83,7 @@ async fn main() -> Result<(), Error> {
     let admin = login(db, &app, "ai@agent.my").await?;
     let c = bilibi_walkthrough_fixture::checking().await?;
     desks::assign_viewer_and_manager(db, &[]).await?;
-    c.batch_execute("INSERT INTO user_desks(tenant_id,user_id,company_id) VALUES (1,2,2),(1,4,1),(1,7,1) ON CONFLICT DO NOTHING").await?;
+    c.batch_execute("INSERT INTO user_desks(tenant_id,user_id,company_id) VALUES (1,2,2),(1,4,1),(1,6,1),(1,7,1) ON CONFLICT DO NOTHING").await?;
 
     // Remove the fixture's example roles. Give Staff separately, with no desk
     // on the Staff-only account and a company limit on Warehouse only.
@@ -649,6 +650,57 @@ async fn main() -> Result<(), Error> {
             None,
         )
         .await?;
+    // A Tenant Admin maintains accounts holding an ordinary Factory job, and
+    // an account holding Finance stays with the Owner.
+    let tenant_admin: i64 = c
+        .query_one(
+            "SELECT id FROM roles WHERE tenant_id=1 AND code='tenant_admin' AND is_system",
+            &[],
+        )
+        .await?
+        .get(0);
+    grants
+        .assign_role(db, &admin, staff.user(), tenant_admin, true)
+        .await?;
+    let tenant_admin = login(db, &app, "staff@example.test").await?;
+    for (user, job) in [
+        (engineer.user(), "Engineering"),
+        (warehouse.user(), "Warehouse"),
+        (operator.user(), "Production"),
+    ] {
+        let account = app.user.account(db, &tenant_admin, user).await?;
+        let renamed = app
+            .user
+            .update_account(
+                db,
+                &tenant_admin,
+                user,
+                account.version,
+                AccountField::Name,
+                &format!("{job} person"),
+            )
+            .await?;
+        assert_eq!(renamed.name, format!("{job} person"));
+        println!("Tenant Admin renamed the {job} account");
+    }
+    let account = app.user.account(db, &tenant_admin, finance.user()).await?;
+    assert!(
+        matches!(
+            app.user
+                .update_account(
+                    db,
+                    &tenant_admin,
+                    finance.user(),
+                    account.version,
+                    AccountField::Name,
+                    "Wrong name",
+                )
+                .await,
+            Err(AccountError::Outranked)
+        ),
+        "Tenant Admin renamed a Finance account"
+    );
+    println!("Tenant Admin could not rename the Finance account");
     println!(
         "Verified Staff, Engineering, Warehouse, Finance and Production. Order {}, lot {}, movement {}",
         order.id, lot, moved.id

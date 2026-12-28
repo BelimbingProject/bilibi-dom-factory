@@ -1,8 +1,8 @@
 //! Bilimbi.Factory.ProductionExecution.Contributions vocabulary. Menu,
 //! Production Orders, shop-floor and configuration pages.
 use bilibi_authz::{
-    CapabilityDefinition as C, RoleDefinition, SystemPrincipalDefinition, VocabularyContribution,
-    VOCABULARY,
+    CapabilityDefinition as C, OrdinaryJobs, RoleDefinition, SystemPrincipalDefinition,
+    VocabularyContribution, ORDINARY_JOBS, VOCABULARY,
 };
 use bilibi_module_registry::{
     contributions::{Access, Embed, EmbedContext, EMBEDS},
@@ -56,6 +56,10 @@ inventory::submit! { Contribution::new(VOCABULARY,"factory/production_execution"
     ],
     system_principals:&[SystemPrincipalDefinition {name:WIP_PRINCIPAL,capabilities:&[MANAGE]}],
 }) }
+// Ordinary business jobs: an administrator may maintain these accounts.
+inventory::submit! { Contribution::new(ORDINARY_JOBS,"factory/production_execution",Provenance {
+    module:"factory/production_execution",source:file!(),line:line!(),
+}, &OrdinaryJobs(&["production"])) }
 
 bilibi_menu::contribute!(
     "factory/production_execution",

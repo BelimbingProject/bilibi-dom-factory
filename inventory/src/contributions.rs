@@ -3,8 +3,9 @@
 //! capabilities under their durable keys, the Factory menu, and the company
 //! settings the item master reads.
 use bilibi_authz::{
-    CapabilityDefinition as C, OptionalCapabilities, RoleDefinition, SystemPrincipalDefinition,
-    VocabularyContribution, OPTIONAL_CAPABILITIES, VOCABULARY,
+    CapabilityDefinition as C, OptionalCapabilities, OrdinaryJobs, RoleDefinition,
+    SystemPrincipalDefinition, VocabularyContribution, OPTIONAL_CAPABILITIES, ORDINARY_JOBS,
+    VOCABULARY,
 };
 use bilibi_menu::{MenuItem, Requirement};
 use bilibi_module_registry::{
@@ -101,6 +102,9 @@ inventory::submit! { Contribution::new(VOCABULARY, "factory/inventory", provenan
     ],
     system_principals: &[SystemPrincipalDefinition { name: DELIVERY_PRINCIPAL, capabilities: &[CONFIGURATION_MANAGE, STOCK_POST, bilibi_product::VIEW] }],
 }) }
+// Ordinary business jobs: an administrator may maintain these accounts. Finance
+// stays unmarked, so an account holding it keeps the Owner's checks.
+inventory::submit! { Contribution::new(ORDINARY_JOBS, "factory/inventory", provenance!(), &OrdinaryJobs(&["engineering", "production", "warehouse"])) }
 inventory::submit! { Contribution::new(OPTIONAL_CAPABILITIES, "factory-inventory:supply_chain_purchasing", provenance!(), &OptionalCapabilities {
     principal: DELIVERY_PRINCIPAL,
     module: "supply_chain/purchasing",
