@@ -497,7 +497,6 @@ async fn build_payload(form: &mut PostForm, db: &Db, ctx: &Ctx<'_>) -> Result<Op
     if form.action == PostAction::Receipt {
         let identity_code = form.identity_code.clone();
         let identity_kind = form.identity_kind.clone();
-        let unit_cost = form.unit_cost.clone();
         if let Some(code) = params::blank_to_none(Some(identity_code.trim())) {
             let kind = if identity_kind == "unit" {
                 "unit"
@@ -506,19 +505,16 @@ async fn build_payload(form: &mut PostForm, db: &Db, ctx: &Ctx<'_>) -> Result<Op
             };
             line.insert("identity".into(), json!({"kind": kind, "code": code}));
         }
-        if let Some(cost) = params::blank_to_none(Some(unit_cost.trim())) {
-            line.insert("unit_cost".into(), json!(cost));
-        }
     } else {
         let identity_id = form.identity_id.clone();
         if let Some(identity_id) = params::positive_id(Some(identity_id.as_str())) {
             line.insert("identity_id".into(), json!(identity_id));
         }
     }
-    if form.action == PostAction::Count {
-        let unit_cost = form.unit_cost.clone();
-        let cost = params::blank_to_none(Some(unit_cost.trim())).unwrap_or_else(|| "0".into());
-        line.insert("unit_cost".into(), json!(cost));
+    if matches!(form.action, PostAction::Count | PostAction::Receipt) {
+        if let Some(cost) = params::blank_to_none(Some(&form.unit_cost)) {
+            line.insert("unit_cost".into(), json!(cost));
+        }
     }
     if form.errors.banner.is_some() || !form.errors.fields.is_empty() {
         return Ok(None);

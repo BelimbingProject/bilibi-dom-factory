@@ -4685,7 +4685,7 @@ async fn main() -> Result<(), BoxError> {
                 item_id: material.item_id,
                 location_id: Some(loc1.id),
                 quantity: dec("-5"),
-                observation: Observation::Counted,
+                observation: Observation::Measured,
                 ..StockLine::default()
             }],
             ..PostingRequest::default()
@@ -4697,6 +4697,24 @@ async fn main() -> Result<(), BoxError> {
             &format!("{sku} refuses an unpriced partial correction"),
             matches!(refusal, Err(InvError::CorrectionCostRequired)),
         )?;
+        partial.lines[0].observation = Observation::Counted;
+        if rates[0] != rates[1] {
+            for (quantity, expected) in [("-2", "-40"), ("2", "40")] {
+                let mut count = partial.clone();
+                count.request_id = format!("{sku}-count-{quantity}");
+                count.lines[0].quantity = dec(quantity);
+                let counted = inv
+                    .record_correction(db, &manager.scope, c2, &count)
+                    .await?;
+                check(
+                    &format!("{sku} prices a count of {quantity} at the average of both receipts"),
+                    counted.entries.iter().any(|entry| {
+                        entry.role == "stock"
+                            && eq_dec(entry.extended_cost.as_deref().unwrap_or(""), expected)
+                    }),
+                )?;
+            }
+        }
         partial.lines[0].extended_cost = Some(dec("50"));
         let posted = inv
             .record_correction(db, &manager.scope, c2, &partial)

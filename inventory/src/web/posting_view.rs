@@ -289,10 +289,10 @@ fn count_fields(form: &PostForm, catalog: &Catalog, item_id: Option<i64>) -> Res
     )?);
     body.push(&super::render(
         Field::in_form("posting", "unit_cost")
-            .label("Unit cost of the adjustment")
+            .label("Unit cost")
             .value(&form.unit_cost)
             .attr("inputmode", "decimal")
-            .hint("Leave blank to record this adjustment at zero cost.")
+            .hint("Leave blank to use the current average cost.")
             .errors(form.errors.field_errors("unit_cost", "Unit cost")),
     )?);
     Ok(body)

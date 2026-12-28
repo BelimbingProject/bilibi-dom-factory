@@ -192,11 +192,11 @@ async fn material_pool(
              SELECT
                GREATEST(0::numeric, q_date)::numeric(36,12)::text,
                (CASE WHEN q_date <= 0 THEN 0::numeric ELSE GREATEST(0::numeric, v_date) END)::numeric(48,12)::text,
-               (CASE
+               trim_scale((CASE
                  WHEN q_date > 0 AND v_date >= 0 THEN round(v_date / q_date, 12)
                  WHEN last_uc_date > 0 THEN last_uc_date
                  ELSE last_uc_all
-               END)::numeric(36,12)::text
+               END)::numeric(36,12))::text
              FROM dated",
             &[
                 &tenant,
@@ -216,7 +216,7 @@ async fn material_pool(
 async fn explicit_inflow_cost(
     client: &(impl GenericClient + Sync),
     native_quantity: &str,
-    unit_cost: Option<Decimal>,
+    unit_cost: Option<&str>,
     extended_cost: Option<&str>,
     scale: i32,
 ) -> Result<(String, String), Error> {
@@ -225,12 +225,12 @@ async fn explicit_inflow_cost(
             "WITH calc AS (
                SELECT CASE
                  WHEN $3::text::numeric IS NOT NULL THEN $3::text::numeric
-                 WHEN $2::numeric IS NOT NULL THEN round(abs($1::text::numeric) * $2::numeric, $4::int)
+                 WHEN $2::text::numeric IS NOT NULL THEN round(abs($1::text::numeric) * $2::text::numeric, $4::int)
                  ELSE 0::numeric
                END AS ext
              )
              SELECT
-               COALESCE(round($2::numeric, 12), round(ext / abs($1::text::numeric), 12))::numeric(36,12)::text,
+               COALESCE(round($2::text::numeric, 12), round(ext / abs($1::text::numeric), 12))::numeric(36,12)::text,
                ext::numeric(48,12)::text
              FROM calc",
             &[&native_quantity, &unit_cost, &extended_cost, &scale],
@@ -337,7 +337,7 @@ pub(crate) async fn plan_posting_costs(
                 let (uc, ec) = explicit_inflow_cost(
                     tx.sql(),
                     entry.native_quantity,
-                    entry.unit_cost,
+                    entry.unit_cost.map(|rate| rate.to_string()).as_deref(),
                     entry
                         .extended_cost
                         .map(|total| total.to_string())
@@ -508,7 +508,7 @@ async fn plan_transform_costs(
             let (uc, ec) = explicit_inflow_cost(
                 tx.sql(),
                 entry.native_quantity,
-                entry.unit_cost,
+                entry.unit_cost.map(|rate| rate.to_string()).as_deref(),
                 entry
                     .extended_cost
                     .map(|total| total.to_string())
