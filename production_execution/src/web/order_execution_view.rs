@@ -559,11 +559,17 @@ impl ExecutionDraft {
         })?;
         parts.push(s::render(Fold {
             id: "exec-extra-fold",
-            title: "Variance or hold override",
+            title: if can_override {
+                "Variance or hold override"
+            } else {
+                "Variance"
+            },
             summary: if variance_required {
                 "Required because input and output quantities differ"
-            } else {
+            } else if can_override {
                 "Explain a quantity difference or override an active material hold"
+            } else {
+                "Explain a quantity difference"
             },
             open: variance_required
                 || !self.variance_evidence.is_empty()

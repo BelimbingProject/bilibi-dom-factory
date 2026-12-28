@@ -518,7 +518,7 @@ impl Conversions {
             PageVariant::List,
             Header {
                 title: text("Conversions"),
-                subtitle: "The new factor applies from now on.",
+                subtitle: "New factors apply only to future movements.",
                 ..Header::default()
             },
             "conversion-error",
