@@ -254,6 +254,7 @@ fn text(field: &'static str, value: &str, max: usize) -> Result<(), Error> {
 pub(crate) fn validate(
     kind: TransactionKind,
     request: &PostingRequest,
+    restoration: bool,
 ) -> Result<PostingRequest, Error> {
     let mut r = request.clone();
     text("request_id", &r.request_id, 255)?;
@@ -293,8 +294,8 @@ pub(crate) fn validate(
         if !r.lines.is_empty() {
             return Err(invalid("lines", "is not accepted for this transaction"));
         }
-        validate_lines(kind, "inputs", &mut r.inputs, false)?;
-        validate_lines(kind, "outputs", &mut r.outputs, true)?;
+        validate_lines(kind, "inputs", &mut r.inputs, false, false)?;
+        validate_lines(kind, "outputs", &mut r.outputs, true, false)?;
         if let Some(variance) = &r.variance {
             validate_variance(variance)?;
         }
@@ -305,7 +306,7 @@ pub(crate) fn validate(
         if r.variance.is_some() {
             return Err(invalid("variance", "is not accepted for this transaction"));
         }
-        validate_lines(kind, "lines", &mut r.lines, false)?;
+        validate_lines(kind, "lines", &mut r.lines, false, restoration)?;
     }
     if let Some(m) = &mut r.receipt_measurement {
         if kind != TransactionKind::Receipt {
@@ -361,6 +362,7 @@ fn validate_lines(
     field: &'static str,
     lines: &mut [StockLine],
     outputs: bool,
+    restoration: bool,
 ) -> Result<(), Error> {
     if lines.is_empty() {
         return Err(invalid(field, "needs at least one line"));
@@ -433,6 +435,7 @@ fn validate_lines(
             return Err(fail("unit_cost and extended_cost cannot both be provided"));
         }
         if kind == TransactionKind::Correction
+            && !restoration
             && line.unit_cost.is_none()
             && line.extended_cost.is_none()
         {

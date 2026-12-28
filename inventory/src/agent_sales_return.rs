@@ -62,6 +62,7 @@ fn sales_return_json(row: &SalesReturn, review: bool) -> Value {
         "exception_code": row.exception_code,
         "exception_message": row.exception_message,
         "transaction_id": row.transaction_id,
+        "transaction_ids": row.transaction_ids,
         "identity_id": row.identity_id,
         "delivery_transaction_id": row.delivery_transaction_id,
     });
@@ -72,6 +73,7 @@ fn sales_return_json(row: &SalesReturn, review: bool) -> Value {
     }
     if review {
         map.remove("transaction_id");
+        map.remove("transaction_ids");
         map.remove("identity_id");
         map.remove("delivery_transaction_id");
     }
@@ -495,6 +497,6 @@ inventory::submit! { Contribution::new(DEFINITIONS, "factory/inventory.sales_ret
         summary: "Automatic stock intake from Commerce sales returns into the dedicated Sales return location, valuing from the original delivery issue or effective-date WACD.",
         keywords: &["sales return", "return", "exception", "location", "lot", "inventory"],
         capability: VALUATION_VIEW,
-        body: "Inventory subscribes to Commerce sales.return_received v1 and v2 events and restocks manufactured and bought-in goods matched as on delivery into the configured Sales return location (never into the sellable Finished goods issue location automatically). Returns are valued at the original delivery deduction's cost when present or effective-date WACD, and, with no lot_code, return into the original delivered lot only when a single lot was deducted and the return quantity is no more than what was taken from that lot less what earlier returns already put back. A return of everything the order item issued from several lots puts each lot back at its booked cost, one movement for each delivery. Any other return creates RET-<return_number>-<line_number> for lot-tracked materials.\n\nLines that cannot be posted automatically (missing Sales return location, damaged/inspection flag, missing conversion, or retired material) land in exception status and appear on Stock -> Return exceptions and via factory.inventory.sales_return.list(status: \"exception\"). Configure factory.inventory.return_location.configure and call factory.inventory.sales_return.retry, or dismiss with factory.inventory.sales_return.acknowledge.",
+        body: "Inventory subscribes to Commerce sales.return_received v1 and v2 events and restocks manufactured and bought-in goods matched as on delivery into the configured Sales return location (never into the sellable Finished goods issue location automatically). Returns are valued at the original delivery deduction's cost when present or effective-date WACD. With no lot_code, a full undo restores the original lots when the quantity matches the full deduction in its original unit or converts from a supported unit to the exact posted native quantity, and every issue had a known lot. Each correction points to its source delivery and reverses its net booked cost at settlement unless the reviewer overrides the cost. The return's transaction_ids lists all movements, including each correction for split deliveries. Other unnamed returns use the single known lot when its remaining deducted quantity covers the return, or create RET-<return_number>-<line_number> for lot-tracked materials.\n\nLines that cannot be posted automatically (missing Sales return location, damaged/inspection flag, missing conversion, or retired material) land in exception status and appear on Stock -> Return exceptions and via factory.inventory.sales_return.list(status: \"exception\"). Configure factory.inventory.return_location.configure and call factory.inventory.sales_return.retry, or dismiss with factory.inventory.sales_return.acknowledge.",
     }],
 }) }

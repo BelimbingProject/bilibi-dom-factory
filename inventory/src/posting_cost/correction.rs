@@ -15,11 +15,12 @@ pub(super) async fn plan_correction_costs(
     ordered.sort_by_key(|entry| entry.native_quantity.starts_with('-'));
     for entry in ordered {
         let pool = pools.get_mut(&entry.material_id).expect("material pool");
+        let explicit_total = entry.extended_cost.map(|total| total.to_string());
         let (unit_cost, unsigned_ec) = explicit_inflow_cost(
             tx.sql(),
             entry.native_quantity,
             entry.unit_cost,
-            entry.extended_cost,
+            entry.restored_cost.or(explicit_total.as_deref()),
             money.scale(&currencies[&entry.material_id]),
         )
         .await?;

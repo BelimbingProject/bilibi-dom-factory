@@ -227,24 +227,28 @@ fn render_row(
         SalesReturnStatus::Acknowledged => (BadgeKind::Neutral, "Acknowledged"),
     };
 
-    let detail_slot = if let Some(tx_id) = row.transaction_id {
+    let mut detail_slot = Html::EMPTY;
+    if row.transaction_ids.is_empty() {
+        detail_slot.push(&text(row.exception_message.as_deref().unwrap_or("—")));
+    }
+    for (index, tx_id) in row.transaction_ids.iter().enumerate() {
+        if index > 0 {
+            detail_slot.push(&text(" · "));
+        }
         let tx_str = tx_id.to_string();
         let href = format!("/factory/stock/{tx_str}");
-        let mut html = render(RecordLink {
+        detail_slot.push(&render(RecordLink {
             workspace: framed,
             kind: "factory/inventory_movement",
             record_id: &tx_str,
             href: &href,
             class: "font-medium text-link hover:underline",
             body: text(&format!("Movement #{tx_str}")),
-        })?;
-        if let Some(lot) = row.resolved_lot_code.as_deref() {
-            html.push(&text(&format!(" · Lot {lot}")));
-        }
-        html
-    } else {
-        text(row.exception_message.as_deref().unwrap_or("—"))
-    };
+        })?);
+    }
+    if let Some(lot) = row.resolved_lot_code.as_deref() {
+        detail_slot.push(&text(&format!(" · Lot {lot}")));
+    }
 
     let mut flex = FlexRow::new(&id_str)
         .cell("return_doc", return_cell)

@@ -3,14 +3,16 @@
 use super::{
     fetch_on, invalid,
     lookup::{
-        lookup_deducted, lookup_delivery_facts, resolve_cost, resolve_location, resolve_material,
-        resolve_posting_plan, resolve_unit, within_deducted, PostingPlan,
+        lookup_deducted, lookup_delivery_facts, original_lot_restoration, resolve_cost,
+        resolve_location, resolve_material, resolve_posting_plan, resolve_unit, within_deducted,
+        PostingPlan,
     },
-    restore, ResolveSalesReturn, SalesReturn, TABLE,
+    ResolveSalesReturn, SalesReturn, TABLE,
 };
 use crate::{
     ledger,
     ledger_request::{Observation, PostingRequest, StockLine, TransactionKind},
+    money::StockMoney,
     Decimal, Error, Inventory,
 };
 use bilibi_database::{Change, Error as DbError, MutationTransaction};
@@ -278,232 +280,300 @@ async fn try_settle(
         item_id,
     )
     .await?;
-    let full_undo = restore::is_full_undo(
+    let coverage = within_deducted(
         tx,
-        tenant,
         row,
-        resolution,
-        (material_id, &material),
+        material_id,
         item_id,
         unit_id,
+        &delivery_facts,
+        None,
+        tenant,
     )
     .await?;
-    if !full_undo
-        && !within_deducted(
-            tx,
-            row,
-            material_id,
-            item_id,
-            unit_id,
-            &delivery_facts,
-            None,
-            tenant,
-        )
-        .await?
-    {
-        return Err(not_deducted(row));
-    }
-    let effective_at = row.occurred_at.min(SystemTime::now());
-    let unit_cost = resolve_cost(
-        tx,
-        inventory,
-        scope,
-        company_id,
-        material_id,
+    let restoration = original_lot_restoration(
+        &material,
         row,
         resolution,
         &delivery_facts,
-        effective_at,
-    )
-    .await?;
+        coverage.full_undo,
+    );
+    if !coverage.fits && restoration.is_none() {
+        return Err(not_deducted(row));
+    }
+    let mut effective_at = row.occurred_at.min(SystemTime::now());
+    if restoration.is_some() {
+        if let Some(latest_issue) = delivery_facts.iter().map(|fact| fact.effective_at).max() {
+            effective_at = effective_at.max(latest_issue);
+        }
+    }
+    let use_booked_cost =
+        restoration.is_some() && resolution.unit_cost.is_none() && row.resolved_unit_cost.is_none();
+    let unit_cost = if use_booked_cost {
+        None
+    } else {
+        Some(
+            resolve_cost(
+                tx,
+                inventory,
+                scope,
+                company_id,
+                material_id,
+                row,
+                resolution,
+                &delivery_facts,
+                effective_at,
+            )
+            .await?,
+        )
+    };
+    let plan = match restoration {
+        Some(plan) => plan,
+        None => {
+            resolve_posting_plan(
+                tx,
+                tenant,
+                company_id,
+                material_id,
+                &material,
+                row,
+                resolution,
+                &delivery_facts,
+                item_id,
+                unit_id,
+            )
+            .await?
+        }
+    };
+    let quantity = Decimal::from_str(row.quantity.trim())
+        .map_err(|_| Blocker::Fatal(invalid("quantity", "must be a positive decimal")))?;
     let mut context = BTreeMap::new();
     context.insert("shipment".into(), shipment_ref(row));
-    let correction_reason = row
+    let mut line = StockLine {
+        item_id,
+        location_id: Some(location_id),
+        quantity,
+        unit_id,
+        observation: Observation::Declared,
+        unit_cost,
+        ..StockLine::default()
+    };
+    let reason = row
         .reason
         .as_deref()
         .map(str::trim)
         .filter(|s| !s.is_empty())
         .unwrap_or("Sales return received");
-    if full_undo {
-        let restored = restore::post(
-            tx,
-            inventory,
-            scope,
-            company_id,
-            &delivery_facts,
-            PostingRequest {
-                request_id: row.event_key.clone(),
-                evidence: return_evidence(row),
-                effective_at: Some(effective_at),
-                context,
-                reason: Some(correction_reason.to_owned()),
-                ..PostingRequest::default()
-            },
-            &StockLine {
-                item_id,
-                location_id: Some(location_id),
-                observation: Observation::Declared,
-                unit_cost: Some(unit_cost),
-                ..StockLine::default()
-            },
-            resolution.unit_cost.is_some() || row.resolved_unit_cost.is_some(),
-        )
-        .await?;
-        return mark_posted(
-            tx,
-            tenant,
-            row,
-            Settled {
-                transaction_id: restored.transaction_id,
-                // Several lots came back, so the return names none of them.
-                identity_id: None,
-                lot_code: None,
-                delivery_transaction_id: Some(restored.delivery_transaction_id),
-                item_id,
-                item_sku,
-                location_id,
-                unit_id,
-                unit_cost: restored.unit_cost,
-            },
-        )
-        .await;
+    let mut evidence = return_evidence(row);
+    if effective_at > row.occurred_at.min(SystemTime::now()) {
+        evidence.push_str(" Dated when its delivery left stock.");
     }
-    let plan = resolve_posting_plan(
-        tx,
-        tenant,
-        company_id,
-        material_id,
-        &material,
-        row,
-        resolution,
-        &delivery_facts,
-        item_id,
-        unit_id,
-    )
-    .await?;
-
-    let quantity = Decimal::from_str(row.quantity.trim())
-        .map_err(|_| Blocker::Fatal(invalid("quantity", "must be a positive decimal")))?;
-    let (
-        kind,
-        corrects_transaction_id,
-        reason,
-        identity_id,
-        identity,
-        resolved_lot_code,
-        delivery_tx_id,
-    ) = match plan {
+    let mut movements =
+        BTreeMap::<Option<(SystemTime, i64)>, (Vec<StockLine>, Vec<i64>, Vec<String>)>::new();
+    let resolved_lot_code = match plan {
         PostingPlan::Receipt {
             new_identity,
             resolved_lot_code,
-        } => (
-            TransactionKind::Receipt,
-            None,
-            None,
-            None,
-            new_identity,
-            resolved_lot_code,
-            None,
-        ),
+        } => {
+            line.identity = new_identity;
+            movements.insert(None, (vec![line], Vec::new(), Vec::new()));
+            resolved_lot_code
+        }
         PostingPlan::Correction {
             delivery_tx_id,
             identity_id,
             resolved_lot_code,
-        } => (
-            TransactionKind::Correction,
-            Some(delivery_tx_id),
-            Some(correction_reason.to_owned()),
-            identity_id,
+        } => {
+            line.identity_id = identity_id;
+            movements.insert(
+                Some((effective_at, delivery_tx_id)),
+                (vec![line], Vec::new(), Vec::new()),
+            );
+            resolved_lot_code
+        }
+        PostingPlan::Restore { resolved_lot_code } => {
+            let mut amounts = if let Some(rate) = unit_cost {
+                let weights: Vec<_> = delivery_facts
+                    .iter()
+                    .map(|fact| fact.native_quantity.as_str())
+                    .collect();
+                let money =
+                    StockMoney::load(tx.sql(), &inventory.currencies, scope, company_id).await?;
+                let currency: String = tx
+                    .sql()
+                    .query_one(
+                        "SELECT currency_code::text FROM commerce_inventory_items
+                         WHERE tenant_id=$1 AND company_id=$2 AND id=$3",
+                        &[&tenant, &company_id, &item_id],
+                    )
+                    .await?
+                    .get(0);
+                tx.sql()
+                    .query(
+                        "WITH weights AS (
+                             SELECT abs(quantity::numeric) AS weight, position
+                             FROM unnest($1::text[]) WITH ORDINALITY AS q(quantity, position)
+                         ), shares AS (
+                             SELECT position,
+                                    sum(weight) OVER (ORDER BY position) AS through_weight,
+                                    sum(weight) OVER () AS total_weight
+                             FROM weights
+                         ), rounded AS (
+                             SELECT position, round(
+                                 round(total_weight * $2::numeric, $3::int)
+                                 * through_weight / total_weight, $3::int
+                             ) AS through_value
+                             FROM shares
+                         )
+                         SELECT (through_value - lag(through_value, 1, 0::numeric)
+                                     OVER (ORDER BY position))::text
+                         FROM rounded ORDER BY position",
+                        &[&weights, &rate, &money.scale(&currency)],
+                    )
+                    .await?
+                    .into_iter()
+                    .map(|row| row.get::<_, String>(0))
+                    .collect::<Vec<_>>()
+                    .into_iter()
+            } else {
+                Vec::new().into_iter()
+            };
+            line.unit_cost = None;
+            for fact in &delivery_facts {
+                let (lines, sources, allocated) = movements
+                    .entry(Some((fact.effective_at, fact.transaction_id)))
+                    .or_default();
+                lines.push(fact.restore(&line));
+                sources.push(fact.entry_id);
+                allocated.extend(amounts.next());
+            }
+            resolved_lot_code
+        }
+    };
+    let delivery_tx_id = if movements.len() == 1 {
+        movements
+            .keys()
+            .next()
+            .and_then(|key| key.map(|(_, id)| id))
+    } else {
+        None
+    };
+    let mut posted_ids = Vec::with_capacity(movements.len());
+    let mut saved_identity_id = None;
+    for (parent, (lines, source_entries, allocated)) in movements {
+        let parent = parent.map(|(_, id)| id);
+        let kind = if parent.is_some() {
+            TransactionKind::Correction
+        } else {
+            TransactionKind::Receipt
+        };
+        let request = PostingRequest {
+            request_id: if posted_ids.is_empty() {
+                row.event_key.clone()
+            } else {
+                format!(
+                    "{}:{}",
+                    row.event_key,
+                    parent.expect("split delivery parent")
+                )
+            },
+            evidence: evidence.clone(),
+            effective_at: Some(effective_at),
+            context: context.clone(),
+            reason: parent.map(|_| reason.to_owned()),
+            corrects_transaction_id: parent,
+            lines,
+            ..PostingRequest::default()
+        };
+        let posted = ledger::post(
+            tx,
+            &inventory.settings,
+            &inventory.events,
+            &inventory.currencies,
+            scope,
+            company_id,
+            kind,
+            &request,
             None,
-            resolved_lot_code,
-            Some(delivery_tx_id),
-        ),
+            (!source_entries.is_empty()).then_some(ledger::PostingOrigin::SalesReturn {
+                id: row.id,
+                source_entries: &source_entries,
+                override_amounts: unit_cost.map(|_| allocated.as_slice()),
+            }),
+        )
+        .await
+        .map_err(|error| {
+            if posted_ids.is_empty() {
+                Blocker::from(error)
+            } else {
+                tx.poison();
+                Blocker::Fatal(error)
+            }
+        })?;
+        if resolved_lot_code.is_some() {
+            saved_identity_id = posted
+                .entries
+                .iter()
+                .find(|entry| entry.role == "stock")
+                .and_then(|entry| entry.identity_id);
+        }
+        posted_ids.push(posted.id);
+    }
+
+    let resolved_cost_str = match unit_cost {
+        Some(cost) => cost.to_string(),
+        None => tx
+            .sql()
+            .query_one(
+                "SELECT round(sum(extended_cost) / sum(native_quantity), 12)::text
+                 FROM factory_inventory_cost_entries
+                 WHERE tenant_id=$1 AND company_id=$2 AND transaction_id=ANY($3)
+                   AND entry_kind='posting'",
+                &[&tenant, &company_id, &posted_ids],
+            )
+            .await?
+            .get::<_, String>(0),
     };
-
-    let request = PostingRequest {
-        request_id: row.event_key.clone(),
-        evidence: return_evidence(row),
-        effective_at: Some(effective_at),
-        context,
-        reason,
-        corrects_transaction_id,
-        lines: vec![StockLine {
-            item_id,
-            location_id: Some(location_id),
-            quantity,
-            unit_id,
-            observation: Observation::Declared,
-            identity_id,
-            identity,
-            unit_cost: Some(unit_cost),
-            ..StockLine::default()
-        }],
-        ..PostingRequest::default()
-    };
-
-    let posted = ledger::post(
-        tx,
-        &inventory.settings,
-        &inventory.events,
-        &inventory.currencies,
-        scope,
-        company_id,
-        kind,
-        &request,
-        None,
-        None,
-    )
-    .await?;
-
-    let saved_identity_id = posted
-        .entries
-        .iter()
-        .find(|entry| entry.role == "stock")
-        .and_then(|entry| entry.identity_id);
     mark_posted(
         tx,
         tenant,
         row,
-        Settled {
-            transaction_id: posted.id,
-            identity_id: saved_identity_id,
-            lot_code: resolved_lot_code,
-            delivery_transaction_id: delivery_tx_id,
-            item_id,
-            item_sku,
-            location_id,
-            unit_id,
-            unit_cost: unit_cost.to_string(),
-        },
+        item_id,
+        item_sku,
+        location_id,
+        unit_id,
+        delivery_tx_id,
+        saved_identity_id,
+        resolved_lot_code,
+        resolved_cost_str,
+        posted_ids,
     )
     .await
-}
-
-/// How a return was settled, as its record keeps it.
-struct Settled {
-    transaction_id: i64,
-    identity_id: Option<i64>,
-    lot_code: Option<String>,
-    delivery_transaction_id: Option<i64>,
-    item_id: i64,
-    item_sku: String,
-    location_id: i64,
-    unit_id: Option<i64>,
-    unit_cost: String,
 }
 
 async fn mark_posted(
     tx: &mut MutationTransaction<'_>,
     tenant: i64,
     row: &SalesReturn,
-    settled: Settled,
-) -> std::result::Result<SalesReturn, Blocker> {
-    let (company_id, id) = (row.company_id, row.id);
+    item_id: i64,
+    item_sku: String,
+    location_id: i64,
+    unit_id: Option<i64>,
+    delivery_tx_id: Option<i64>,
+    saved_identity_id: Option<i64>,
+    resolved_lot_code: Option<String>,
+    resolved_cost_str: String,
+    posted_ids: Vec<i64>,
+) -> Result<SalesReturn, Blocker> {
+    let company_id = row.company_id;
+    let transaction_id = posted_ids[0];
+    let id = row.id;
     let old = json!({
         "status": row.status.as_str(),
         "transaction_id": row.transaction_id,
         "exception_code": row.exception_code,
     });
+    let sku_log = item_sku;
     tx.mutate(move |sql| {
         Box::pin(async move {
             let affected = sql
@@ -520,14 +590,14 @@ async fn mark_posted(
                         &tenant,
                         &company_id,
                         &id,
-                        &settled.transaction_id,
-                        &settled.identity_id,
-                        &settled.delivery_transaction_id,
-                        &settled.item_id,
-                        &settled.location_id,
-                        &settled.unit_id,
-                        &settled.lot_code,
-                        &settled.unit_cost,
+                        &transaction_id,
+                        &saved_identity_id,
+                        &delivery_tx_id,
+                        &item_id,
+                        &location_id,
+                        &unit_id,
+                        &resolved_lot_code,
+                        &resolved_cost_str,
                     ],
                 )
                 .await?;
@@ -542,9 +612,10 @@ async fn mark_posted(
                     old,
                     new: json!({
                         "status": "posted",
-                        "transaction_id": settled.transaction_id,
-                        "identity_id": settled.identity_id,
-                        "sku": settled.item_sku,
+                        "transaction_id": transaction_id,
+                        "transaction_ids": posted_ids,
+                        "identity_id": saved_identity_id,
+                        "sku": sku_log,
                     }),
                 }],
             ))

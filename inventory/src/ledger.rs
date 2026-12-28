@@ -17,6 +17,9 @@ use serde_json::{json, Value};
 use std::{collections::BTreeMap, time::SystemTime};
 use tokio_postgres::GenericClient;
 
+mod restoration;
+use restoration::restore_source_entries;
+
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct Entry {
     pub id: i64,
@@ -380,6 +383,15 @@ pub(crate) const fn posting_key(kind: TransactionKind, production: bool) -> &'st
     }
 }
 
+pub(crate) enum PostingOrigin<'a> {
+    Import(&'a crate::ProductionImport<'a>),
+    SalesReturn {
+        id: i64,
+        source_entries: &'a [i64],
+        override_amounts: Option<&'a [String]>,
+    },
+}
+
 #[allow(clippy::too_many_arguments)]
 pub(crate) async fn post(
     tx: &mut MutationTransaction<'_>,
@@ -391,9 +403,17 @@ pub(crate) async fn post(
     kind: TransactionKind,
     request: &PostingRequest,
     authority: Option<&'static PostingAuthority>,
-    import: Option<&crate::ProductionImport<'_>>,
+    origin: Option<PostingOrigin<'_>>,
 ) -> Result<MaterialTransaction, Error> {
-    if let Some(import) = import {
+    let (sales_return_id, source_entries, override_amounts) = match &origin {
+        Some(PostingOrigin::SalesReturn {
+            id,
+            source_entries,
+            override_amounts,
+        }) => (Some(*id), *source_entries, *override_amounts),
+        _ => (None, &[][..], None),
+    };
+    if let Some(PostingOrigin::Import(import)) = origin {
         import.authorize_on(tx.sql()).await?;
         if request
             .all_lines()
@@ -421,13 +441,22 @@ pub(crate) async fn post(
         }
     }
     let show_costs = access::show_costs(tx.sql(), scope).await?;
-    let request = ledger_request::validate(kind, request)?;
+    let request = ledger_request::validate(kind, request, sales_return_id.is_some())?;
     let tenant = scope.tenant();
     let actor = scope.actor().user();
     // Production or transform context needs a registered authority, and so
     // does correcting a posting that needed one.
     let original = match request.corrects_transaction_id {
-        Some(original) => Some(read(tx.sql(), tenant, company, original, false).await?),
+        Some(original) => Some(
+            read(
+                tx.sql(),
+                tenant,
+                company,
+                original,
+                sales_return_id.is_some() && override_amounts.is_none(),
+            )
+            .await?,
+        ),
         None => None,
     };
     let production = kind.production()
@@ -444,11 +473,15 @@ pub(crate) async fn post(
     // The Core writable-company lock serialises posts even when a conflicting
     // request names disjoint materials. Material locks also order retirement
     // and conversion versions. Never call mutate on a replay (no audit write).
+    let mut fingerprint_input = json!({"kind":kind,"actor_id":actor,"request":request});
+    if let Some(id) = sales_return_id {
+        fingerprint_input["sales_return"] = json!([id, source_entries, override_amounts]);
+    }
     let fingerprint: String = tx
         .sql()
         .query_one(
             "SELECT encode(sha256(convert_to($1::jsonb::text,'UTF8')),'hex')",
-            &[&json!({"kind":kind,"actor_id":actor,"request":request})],
+            &[&fingerprint_input],
         )
         .await?
         .get(0);
@@ -492,6 +525,17 @@ pub(crate) async fn post(
         }
     }
     let (mut entries, links) = plan(tx, scope, kind, &request, &materials).await?;
+    let restored_costs = if sales_return_id.is_some() {
+        restore_source_entries(
+            kind,
+            &mut entries,
+            original.as_ref(),
+            source_entries,
+            override_amounts,
+        )?
+    } else {
+        Vec::new()
+    };
     for (position, entry) in entries.iter_mut().enumerate() {
         entry.position = position;
     }
@@ -508,6 +552,7 @@ pub(crate) async fn post(
             native_quantity: &e.native_quantity,
             unit_cost: e.unit_cost,
             extended_cost: e.extended_cost,
+            restored_cost: restored_costs.get(e.position / 2).copied(),
         })
         .collect();
     let money = crate::money::StockMoney::load(tx.sql(), currencies, scope, company).await?;
@@ -532,7 +577,7 @@ pub(crate) async fn post(
     let (id, cost_entry_ids) = tx.mutate(move |sql| Box::pin(async move {
         let measurement = request.receipt_measurement.as_ref().map(|m| json!(m));
         let context = |key: &str| request.context.get(key);
-        let row = sql.query_one("INSERT INTO factory_inventory_transactions(tenant_id,company_id,kind,request_id,request_fingerprint,actor_type,actor_id,evidence,receipt_measurement,reason,corrects_transaction_id,posting_authority,operation_execution_ref,order_or_batch_ref,work_centre_ref,shipment_ref,destination_ref,effective_at,recorded_at) VALUES($1,$2,$3,$4,$5,'user',$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,clock_timestamp()) RETURNING id,to_jsonb(factory_inventory_transactions) AS saved", &[&tenant,&company,&kind.name(),&request.request_id,&fingerprint,&actor,&request.evidence,&measurement,&request.reason,&request.corrects_transaction_id,&module,&context("operation_execution"),&context("order_or_batch"),&context("work_centre"),&context("shipment"),&context("destination"),&effective]).await?;
+        let row = sql.query_one("INSERT INTO factory_inventory_transactions(tenant_id,company_id,kind,request_id,request_fingerprint,actor_type,actor_id,evidence,receipt_measurement,reason,corrects_transaction_id,posting_authority,operation_execution_ref,order_or_batch_ref,work_centre_ref,shipment_ref,destination_ref,effective_at,recorded_at,sales_return_id) VALUES($1,$2,$3,$4,$5,'user',$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,clock_timestamp(),$18) RETURNING id,to_jsonb(factory_inventory_transactions) AS saved", &[&tenant,&company,&kind.name(),&request.request_id,&fingerprint,&actor,&request.evidence,&measurement,&request.reason,&request.corrects_transaction_id,&module,&context("operation_execution"),&context("order_or_batch"),&context("work_centre"),&context("shipment"),&context("destination"),&effective,&sales_return_id]).await?;
         let id: i64 = row.get("id");
         let mut changes = vec![Change { kind:"factory_inventory_transactions".into(),id,old:json!({}),new:row.get("saved") }];
         let mut entry_ids = Vec::with_capacity(entries.len());

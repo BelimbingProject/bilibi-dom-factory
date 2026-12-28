@@ -501,7 +501,8 @@ pub(crate) async fn emit_for_cost_entries(
                EXISTS(
                  SELECT 1 FROM factory_inventory_sales_returns sr
                  WHERE sr.tenant_id = c.tenant_id AND sr.company_id = c.company_id
-                   AND (sr.transaction_id = t.id OR sr.event_key = t.request_id OR {LATER_CORRECTION})
+                   AND (sr.id = t.sales_return_id OR sr.transaction_id = t.id
+                        OR sr.event_key = t.request_id OR {LATER_CORRECTION})
                ) AS is_sales_return,
                e.observation,
                (e.native_quantity < 0) AS entry_native_qty_negative,
