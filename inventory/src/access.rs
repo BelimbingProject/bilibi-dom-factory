@@ -9,7 +9,7 @@ use bilibi_company::{authorize_work_target, require_writable};
 use bilibi_tenancy::Scope;
 use tokio_postgres::GenericClient;
 
-/// Every id is a positive company the role may view without a current desk.
+/// Every id is a positive company where the person has a desk and may view.
 /// Company 0 is refused and never queried.
 pub(crate) async fn require_listed_companies(
     client: &(impl GenericClient + Sync),

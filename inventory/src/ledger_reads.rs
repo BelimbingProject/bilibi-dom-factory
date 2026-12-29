@@ -245,7 +245,7 @@ impl Inventory {
     }
 
     /// Movements across the companies the role allows. An empty slice returns
-    /// no rows. Company 0 is never queried, and a desk is not required.
+    /// no rows. Company 0 is never queried, and each company needs a desk.
     pub async fn list_transactions_in(
         &self,
         db: &Db,
@@ -302,7 +302,7 @@ impl Inventory {
     }
 
     /// Lots and units across the companies the role allows. An empty slice
-    /// returns no rows. Company 0 is never queried, and a desk is not required.
+    /// returns no rows. Company 0 is never queried, and each company needs a desk.
     pub async fn list_identities_in(
         &self,
         db: &Db,

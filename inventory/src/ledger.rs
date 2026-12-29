@@ -212,8 +212,8 @@ pub(crate) async fn list(
 }
 
 /// Movements in every positive `companies` id, newest first. An empty slice
-/// reads nothing. Company 0 is never queried. The role is proved per company
-/// without a current desk.
+/// reads nothing. Company 0 is never queried. The desk and the role are
+/// proved per company.
 pub(crate) async fn list_in(
     client: &(impl GenericClient + Sync),
     scope: &Scope,

@@ -105,12 +105,7 @@ pub(super) async fn render_tab(
         .map(|row| render_row(row, money, &display, framed, compact, manage))
         .collect::<Result<Vec<_>>>()?;
 
-    let empty = if landed_costs.company_id.is_none() {
-        EmptyState::missing(
-            "Select a company",
-            "Choose a desk to view landed cost exceptions.",
-        )
-    } else if !list.search.trim().is_empty() || !status_filter.is_empty() {
+    let empty = if !list.search.trim().is_empty() || !status_filter.is_empty() {
         let mut empty = EmptyState::missing(
             "No matching landed costs",
             "Clear the search or status filter to return to open exceptions.",

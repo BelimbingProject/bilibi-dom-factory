@@ -66,9 +66,9 @@ and a company ID; the company must be live and inside the scope's tenant.
 | `retry_landed_cost`, `acknowledge_landed_cost` | `…configuration.manage` and `…valuation.view` | retries a landed cost exception or dismisses it with a reason |
 | `posting_authority_registered` | none | whether a reference is a contributed authority |
 
-The target must be an operating company within the caller's grants. A desk
-selects a company on the page. The facade checks the explicit target even when
-the caller has no desk there. Each write checks the capability again inside
+The target must be an operating company where the caller has a desk (or All
+desks) and the capability. Without a desk there the call is refused, whatever
+the role allows. Each write checks the capability again inside
 one `MutationBoundary` transaction and audits every affected row. A record of another company is reported as not found. Failures are
 `Error`: its texts are Bilimbi's ("Unit not found", "Code has already been
 taken", "Invalid item statuses", "Material type in use").
@@ -294,7 +294,7 @@ The `delivery-issues` walkthrough covers bought-in lots, duplicate deliveries, s
 
 `factory/inventory.sales_line_cost` answers what one unit of a sales line costs, so a selling module can show margin while someone quotes. It is a read port (`apps/base/ports/README.md`): one line per call, on the caller's client and scope, with no stock or cost writes. Inventory names no selling module's crate.
 
-The caller needs `commerce.sales.margin.view` for the company, checked with Core Company's `authorize_work_target`: the tenant must operate the company, and a desk there is neither needed nor enough. The selling module declares that right and decides who holds it. No Inventory or product right is needed, and Inventory's own rights do not replace it. A caller without the right is refused; a malformed request is `Invalid`.
+The caller needs `commerce.sales.margin.view` for the company, checked with Core Company's `authorize_work_target`: the tenant must operate the company and the caller must have a desk there (or All desks), and neither replaces the right. The selling module declares that right and decides who holds it. No Inventory or product right is needed, and Inventory's own rights do not replace it. A caller without the right is refused; a malformed request is `Invalid`.
 
 ```json
 {"company_id":1,"product_id":42,"unit":"ea","quantity":"2","price_on":"2026-12-28","currency_code":"USD"}
@@ -462,7 +462,7 @@ Before upgrading, list staff who currently post, maintain definitions, control o
 | Operators | **Production** (`production`) reads definitions and materials, completes started operations, records personal time, wastage and measurements. Includes `factory.inventory.production.post` for the stock effects of production. |
 | Material and process maintainers | **Engineering** (`engineering`) maintains items, materials, units, conversions, resource types, resources, formulas and routings. Includes Core product read access. |
 
-Assign Staff separately. Finance, Production and Engineering include tenant-wide permissions. Review their reach across the tenant before assignment. A desk selects a workplace and grants no job. Check direct denies and custom roles after reconciliation.
+Assign Staff separately. Finance, Production and Engineering include tenant-wide permissions. Review their reach across the tenant before assignment. A desk opens a workplace and grants no job. Check direct denies and custom roles after reconciliation.
 
 - For custom grants, keep `factory.inventory.configuration.view` for quantity and catalogue reads. Add `factory.inventory.catalog.manage` for catalogue changes, `commerce.inventory.item.create` and `.update` for the item side, and `factory.inventory.stock.post` for ordinary movements. Add the item list and view keys for choosers.
 - **Finance** already grants `factory.inventory.valuation.view` and `factory.inventory.configuration.manage` alongside the inventory reads. For narrower custom grants, give `factory.inventory.valuation.view` alongside the inventory reads for read-only cost entries, order costs, priced exceptions and monthly previews (other readers get quantities without unit costs, extended costs or item prices, including on retries and traces), and add `factory.inventory.configuration.manage` only for explicit costs, corrections, settings, locations, exception resolution and close. Include `factory.inventory.stock.post` for receipts and for retrying or resolving purchase receipt, sales return, warehouse transfer or delivery deduction exceptions that move stock.
@@ -623,13 +623,13 @@ Every route under `factory/inventory.pages` supports framing. Stock shows receiv
 | --- | --- | --- |
 | `/factory/units` | `units` | list; New unit, Edit (name only; the code is fixed), Retire |
 | `/factory/material-types` | `material_types` | list; New type, Edit, Retire; optional default `Inventory role` and JSON property definitions |
-| `/factory/materials` | `materials` | list with a Company column and filter, search on SKU or name, and pages of 25, 50 or 100 over every match; with no current desk the list is every company the role allows (company 0 is never queried). New material (item, native unit, type, optional `Inventory role` override, lot-tracked toggle, JSON values), Edit, Retire |
+| `/factory/materials` | `materials` | list with a Company column and filter, search on SKU or name, and pages of 25, 50 or 100 over every match. New material (item, native unit, type, optional `Inventory role` override, lot-tracked toggle, JSON values), Edit, Retire |
 | `/factory/conversions` | `conversions` | materials table with search and pages of 25, 50 or 100 over every match, then the picked material's versions table. The publish modal searches units |
 | `/factory/valuation` | `valuation` | WACD stock valuation balances (with cut-off date and location breakdown), append-only cost ledger tab, and Settle cost basis modal calling `factory.inventory.cost_basis.record` via `PageContracts` |
 | `/factory/closings` | `closings` | live monthly WACD closing and recalculation preview, Close period / Post recalculation modal calling `factory.inventory.closing.record` via `PageContracts`, and immutable closing-run inspection |
 | `/factory/stock` | `stock` | movement list (`Movements` tab) with search, kind filter and pages of 25, 50 or 100 over every match (the total counts every match), the `Receiving exceptions` tab for Supply Chain purchase receipts, the `Transfer exceptions` tab for Supply Chain warehouse transfer order events, the `Sales return exceptions` tab for Commerce sales returns (retry, manual resolution, `Sales return location` configuration and dismissal), and the `Landed cost exceptions` tab for Supply Chain landed cost events (retry and dismissal). Each exception tab searches and pages every match, and its resolve and location modals search materials, locations, units and lots. Receive stock, Transfer stock, Issue stock and Record a count call `receipt.record`, `transfer.record`, `consumption.record` and `correction.record`; the material, lot and movement choosers search every record. A new location calls `location.create` (with optional default `cost_center`). Production output and transforms are listed and posted on the shop floor. A receipt sends quantity, location, source reference, an optional lot or unit code and an optional unit cost, and does not send a weigh ticket. A count that leaves the lot or unit blank uses the unidentified quantity at that material and location as the book |
 | `/factory/stock/{id}` | `movement` | one movement, its corrections and its balance; Count, transfer and issue use the same contracts. The form presets location and identity from the first positive stock entry, or from the first stock entry when every stock leg is a draw |
-| `/factory/lots` | `lots` | lot and unit list with a Company column and filter, search, kind and status filters and pages of 25, 50 or 100 over every match (the total counts every match); with no current desk the list is every company the role allows (company 0 is never queried). Status is available or depleted from stock positions. A receipt on Stock can create an identity; production output and transforms create theirs on the shop floor |
+| `/factory/lots` | `lots` | lot and unit list with a Company column and filter, search, kind and status filters and pages of 25, 50 or 100 over every match (the total counts every match). Status is available or depleted from stock positions. A receipt on Stock can create an identity; production output and transforms create theirs on the shop floor |
 | `/factory/lots/{id}` | `lot` | one identity, its positions, draws and traces; transfer, issue and count use the same contracts as Stock |
 
 Lists are `FlexTable` over built-in `ListColumns` (column settings, drag
@@ -640,9 +640,10 @@ material list. Materials, Stock Movements, the Stock exception tabs,
 [Delivery shortages](#delivery-issues) and `/factory/closings` support pagination.
 Bilimbi's `data-confirm` on Retire is a
 `ConfirmDialog` ("Retire this unit?", "…material type?", "…material?"). Flash
-and alert texts, element IDs and labels on the configuration pages are Bilimbi's. Stock, Lots and Materials
-stay reachable with no current desk. Their main lists can show every company
-the role allows. A write on those pages needs a desk. When Movements is
+and alert texts, element IDs and labels on the configuration pages are Bilimbi's. Every page
+needs a desk: without one the host says "No desk assigned yet" and who can
+assign one. The Stock, Lots and Materials lists can show every company where
+the person has a desk and the permission. When Movements is
 filtered to another company, switch your desk to that company before posting
 stock or adding a location.
 
