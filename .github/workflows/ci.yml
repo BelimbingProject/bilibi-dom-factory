@@ -30,6 +30,6 @@ concurrency:
 jobs:
   mounted:
     name: Mounted in Bilibi
-    uses: BelimbingProject/bilibi/.github/workflows/domain.yml@fm/patterns-followups
+    uses: BelimbingProject/bilibi/.github/workflows/domain.yml@main
     with:
       container_id: factory
