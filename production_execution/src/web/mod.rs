@@ -2,6 +2,13 @@
 //! `/factory/orders/{id}`), Sales Order production embed, Shop floor
 //! (`/factory/floor`), and configuration code pages, behind one page adapter.
 mod codes;
+mod fault_page;
+mod fault_setup;
+mod fault_setup_view;
+mod fault_shared;
+mod fault_widget;
+mod faults;
+mod faults_view;
 mod floor;
 mod labour;
 mod order_acceptance;
@@ -37,6 +44,7 @@ use bilibi_ui::page::{
     LiveBody, LiveFuture, LiveInput, LiveRequest, LiveState, MountFuture, Page, PageBody,
     PageFuture, PageRequest, PanelSpec,
 };
+pub(crate) use fault_widget::FaultWidget;
 use std::sync::Arc;
 
 #[derive(Clone)]
@@ -48,6 +56,18 @@ pub(crate) struct RecordPanel {
 }
 
 pub(crate) fn record_panels() -> bilibi_module_registry::Result<Vec<RecordPanel>> {
+    panels_for(
+        "production-order-panel",
+        &["factory/production_order", "factory_production_orders"],
+    )
+}
+
+pub(crate) fn fault_panels() -> bilibi_module_registry::Result<Vec<RecordPanel>> {
+    panels_for("fault-panel", &[crate::records::FAULT_RECORD_KIND])
+}
+
+/// The panels other modules put on one kind of record page.
+fn panels_for(prefix: &str, kinds: &[&str]) -> bilibi_module_registry::Result<Vec<RecordPanel>> {
     let mut panels = Vec::new();
     for entry in inventory::iter::<Contribution>
         .into_iter()
@@ -55,20 +75,15 @@ pub(crate) fn record_panels() -> bilibi_module_registry::Result<Vec<RecordPanel>
     {
         let embed = entry.get::<Embed>()?;
         let include = match embed.context {
-            EmbedContext::Record {
-                kind: "factory/production_order" | "factory_production_orders",
-            } => true,
             EmbedContext::Record { kind: "*" } => {
                 matches!(embed.slot, "record.documents" | "record.activities")
             }
+            EmbedContext::Record { kind } => kinds.contains(&kind),
             _ => false,
         };
         if include {
             panels.push(RecordPanel {
-                id: format!(
-                    "production-order-panel-{}",
-                    entry.id.replace(['.', '/'], "-")
-                ),
+                id: format!("{prefix}-{}", entry.id.replace(['.', '/'], "-")),
                 slot: embed.slot,
                 embed: entry.id,
                 access: embed.access,
@@ -87,6 +102,7 @@ pub(crate) struct Pages {
     pub(crate) products: Arc<Products>,
     pub(crate) contracts: Arc<PageContracts>,
     pub(crate) panels: Vec<RecordPanel>,
+    pub(crate) fault_panels: Vec<RecordPanel>,
     pub(crate) directory: Arc<bilibi_principal_directory::PrincipalDirectory>,
     pub(crate) display: Arc<DisplayPolicy>,
     pub(crate) locales: Arc<bilibi_locale::Locales>,
@@ -98,6 +114,8 @@ impl Page<Scope, Error> for Pages {
             "orders" | "sales-order-panel" => Some("Production orders"),
             "order" => Some("Production order"),
             "floor" => Some("Shop floor"),
+            "faults" => Some("Faults"),
+            "fault" => Some("Fault"),
             _ => codes::Kind::for_operation(operation)
                 .ok()
                 .map(|kind| kind.title()),
@@ -153,6 +171,27 @@ impl Page<Scope, Error> for Pages {
                         title: None,
                     })
                 }
+                "faults" => {
+                    let mut list = faults::FaultsList::new(self, request.query, request.framed)?;
+                    list.load(request.db, scope).await?;
+                    Ok(PageBody {
+                        html: list.view()?,
+                        live: true,
+                        title: None,
+                    })
+                }
+                "fault" => {
+                    let id =
+                        bilibi_ui::params::positive_id(request.path.get("id").map(String::as_str))
+                            .ok_or(Error::NotFound)?;
+                    let mut record = fault_page::FaultRecord::new(self, id)?;
+                    record.load(request.db, scope).await?;
+                    Ok(PageBody {
+                        html: record.view()?,
+                        live: true,
+                        title: record.title_name(),
+                    })
+                }
                 _ => {
                     let mut codes = codes::Codes::new(self, request.operation)?;
                     codes.load(request.db, scope).await?;
@@ -198,6 +237,19 @@ impl Page<Scope, Error> for Pages {
                     let mut floor = floor::Floor::new(self)?;
                     floor.select(request.db, scope, request.query).await?;
                     Ok(Some(Box::new(floor) as Box<dyn LiveState<Scope, Error>>))
+                }
+                "faults" => {
+                    let mut list = faults::FaultsList::new(self, request.query, request.framed)?;
+                    list.load(request.db, scope).await?;
+                    Ok(Some(Box::new(list) as Box<dyn LiveState<Scope, Error>>))
+                }
+                "fault" => {
+                    let id =
+                        bilibi_ui::params::positive_id(request.path.get("id").map(String::as_str))
+                            .ok_or(Error::NotFound)?;
+                    let mut record = fault_page::FaultRecord::new(self, id)?;
+                    record.load(request.db, scope).await?;
+                    Ok(Some(Box::new(record) as Box<dyn LiveState<Scope, Error>>))
                 }
                 _ => {
                     let mut codes = codes::Codes::new(self, request.operation)?;
@@ -314,6 +366,55 @@ impl LiveState<Scope, Error> for codes::Codes {
             }
             Ok(LiveBody {
                 html: self.view()?,
+                ..LiveBody::default()
+            })
+        })
+    }
+}
+
+impl LiveState<Scope, Error> for faults::FaultsList {
+    fn update<'a>(&'a mut self, request: LiveRequest<'a, Scope>) -> LiveFuture<'a, Error> {
+        Box::pin(async move {
+            match request.input {
+                LiveInput::Params(query) => self.params(request.db, request.scope, query).await?,
+                LiveInput::Refresh => self.load(request.db, request.scope).await?,
+                LiveInput::Event(payload) => {
+                    self.event(request.db, request.scope, request.credential, payload)
+                        .await?
+                }
+            }
+            let (redirect, flash) = self.take_outcome();
+            Ok(LiveBody {
+                html: self.view()?,
+                query: self.query(),
+                redirect,
+                flash,
+                ..LiveBody::default()
+            })
+        })
+    }
+}
+
+impl LiveState<Scope, Error> for fault_page::FaultRecord {
+    fn panels(&self) -> Vec<PanelSpec> {
+        self.panel_specs()
+    }
+
+    fn update<'a>(&'a mut self, request: LiveRequest<'a, Scope>) -> LiveFuture<'a, Error> {
+        Box::pin(async move {
+            match request.input {
+                LiveInput::Params(_) | LiveInput::Refresh => {
+                    self.load(request.db, request.scope).await?
+                }
+                LiveInput::Event(payload) => {
+                    self.event(request.db, request.scope, request.credential, payload)
+                        .await?
+                }
+            }
+            let flash = self.take_flash();
+            Ok(LiveBody {
+                html: self.view()?,
+                flash,
                 ..LiveBody::default()
             })
         })

@@ -291,6 +291,7 @@ impl SalesOrderPanel {
             ..Card::default()
         })?);
         Ok(s::render(s::PageView {
+            actions: Html::EMPTY,
             body: s::render(Stack { parts })?,
             error: Html::EMPTY,
             flash,
