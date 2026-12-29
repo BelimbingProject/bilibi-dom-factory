@@ -88,8 +88,8 @@ pub(super) async fn submit_contract(
     }
 }
 
-pub(super) fn created_execution_hint(origin: Source) -> &'static str {
-    if origin == Source::Import {
+pub(super) fn created_execution_hint(order: &Order) -> &'static str {
+    if order.awaits_acceptance() {
         "This order was imported and is not released here."
     } else {
         "Release and start this order to record operation executions."
@@ -97,10 +97,15 @@ pub(super) fn created_execution_hint(origin: Source) -> &'static str {
 }
 
 pub(super) fn order_status_label(order: &Order) -> &'static str {
-    status_label(order.status, order.origin)
+    if order.awaits_acceptance() {
+        "Imported"
+    } else {
+        order.status.label()
+    }
 }
 
-pub(super) fn status_label(status: OrderStatus, origin: Source) -> &'static str {
+/// A past stage in the status history: an imported order began as Imported.
+pub(super) fn past_status_label(status: OrderStatus, origin: Source) -> &'static str {
     if origin == Source::Import && status == OrderStatus::Created {
         "Imported"
     } else {

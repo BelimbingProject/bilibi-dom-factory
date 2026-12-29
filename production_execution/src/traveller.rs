@@ -62,7 +62,12 @@ fn invalid(field: &'static str, message: &'static str) -> Error {
     Error::Invalid { field, message }
 }
 
-async fn validate_quantity(client: &Transaction<'_>, raw: &str) -> Result<String> {
+/// An exact positive decimal that fits `numeric(36,12)`, as typed.
+pub(crate) async fn positive_quantity(
+    client: &Transaction<'_>,
+    field: &'static str,
+    raw: &str,
+) -> Result<String> {
     let text = raw.trim();
     let valid: bool = client
         .query_one(
@@ -73,7 +78,7 @@ async fn validate_quantity(client: &Transaction<'_>, raw: &str) -> Result<String
         .await?
         .get(0);
     if !valid {
-        return Err(invalid("Target quantity", "must be a positive decimal"));
+        return Err(invalid(field, "must be a positive decimal"));
     }
     Ok(text.to_owned())
 }
@@ -105,7 +110,7 @@ impl ProductionExecution {
         let (quantity, unit) = match (&plan.target_quantity, plan.target_unit_id, unit_code) {
             (None, None, None) => (None, None),
             (Some(quantity), Some(id), None) => {
-                let text = validate_quantity(client, quantity).await?;
+                let text = positive_quantity(client, "Target quantity", quantity).await?;
                 let inventory = &self.completer.inventory;
                 let unit = match import {
                     Some(import) => inventory.get_import_unit_on(client, import, id).await?,
@@ -120,7 +125,7 @@ impl ProductionExecution {
                 if code.chars().count() > 32 || code.contains('\0') {
                     return Err(invalid("Target unit", "should be at most 32 character(s)"));
                 }
-                let text = validate_quantity(client, quantity).await?;
+                let text = positive_quantity(client, "Target quantity", quantity).await?;
                 (Some(text), Some(code.to_owned()))
             }
             (_, None, Some(_)) => {

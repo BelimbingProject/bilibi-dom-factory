@@ -202,6 +202,7 @@ impl OrderDetail {
                 });
             }
         }
+        items.extend(self.acceptance_facts()?);
         let cost_text = self.material_cost_text();
         if let Some(ref cost) = cost_text {
             items.push(Fact {
@@ -364,7 +365,7 @@ impl OrderDetail {
             let mut empty = EmptyState::missing(
                 "No executions recorded",
                 match order.status {
-                    OrderStatus::Created => os::created_execution_hint(order.origin),
+                    OrderStatus::Created => os::created_execution_hint(order),
                     OrderStatus::Released => "Start this order to record operation executions.",
                     OrderStatus::Started => {
                         "Record a run to deduct materials consumed or add items produced."
@@ -417,7 +418,7 @@ impl OrderDetail {
 
     fn history_card(&self, order: &Order) -> Result<Html> {
         let status_label = |raw: &str| match OrderStatus::parse(raw) {
-            Some(status) => os::status_label(status, order.origin).to_owned(),
+            Some(status) => os::past_status_label(status, order.origin).to_owned(),
             None => raw.to_owned(),
         };
         let mut events = Vec::with_capacity(self.history.len());
@@ -528,7 +529,7 @@ impl OrderDetail {
         }
         if self.can_manage {
             match order.status {
-                OrderStatus::Created if order.origin != crate::Source::Import => {
+                OrderStatus::Created if !order.awaits_acceptance() => {
                     actions.push(&s::render(Button {
                         id: "order-action-release",
                         variant: ButtonVariant::Primary,

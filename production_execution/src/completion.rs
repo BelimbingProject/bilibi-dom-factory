@@ -6,6 +6,7 @@ use crate::{
     completion_holds::{hold_rules, override_request, Applied, Override},
     contributions::COMPLETE,
     model::{Completion, Order, Source},
+    order_acceptance::admit_run,
     orders, wip_relief, Error, Result, AUTHORITY,
 };
 use bilibi_currency::Currencies;
@@ -400,14 +401,8 @@ impl Completer {
         bilibi_company::require_live(client, scope, company).await?;
         let order = orders::get_order(client, scope, company, order_id).await?;
         let recorded = orders::recorded(client, scope, company, &completion.request_id).await?;
-        if source == Source::Live && !recorded {
-            match order.status {
-                crate::OrderStatus::Started => {}
-                crate::OrderStatus::Ended => return Err(Error::OrderEnded),
-                crate::OrderStatus::Created | crate::OrderStatus::Released => {
-                    return Err(Error::OrderNotStarted);
-                }
-            }
+        if !recorded {
+            admit_run(client, scope, &order, source, completion.started_at).await?;
         }
         let (mut request, resource) = match (
             order.product_id,
@@ -565,16 +560,7 @@ impl Completer {
             }
         }
         require_writable(tx.sql(), scope, company, true).await?;
-        let status_row = tx
-            .sql()
-            .query_opt(
-                "SELECT status FROM factory_production_orders WHERE tenant_id=$1 AND company_id=$2 AND id=$3 FOR UPDATE",
-                &[&scope.tenant(), &company, &order.id],
-            )
-            .await?
-            .ok_or(Error::OrderNotFound)?;
-        let current_status = crate::OrderStatus::parse(status_row.get("status"))
-            .ok_or(bilibi_database::Error::Invalid)?;
+        let locked = orders::lock_order(tx.sql(), scope, company, order.id).await?;
         let mut fingerprinted = request.clone();
         if fingerprinted.derived_variance {
             fingerprinted.variance = None;
@@ -615,15 +601,7 @@ impl Completer {
             }
             return Ok((execution, false));
         }
-        if request.source == Source::Live {
-            match current_status {
-                crate::OrderStatus::Started => {}
-                crate::OrderStatus::Ended => return Err(Error::OrderEnded),
-                crate::OrderStatus::Created | crate::OrderStatus::Released => {
-                    return Err(Error::OrderNotStarted);
-                }
-            }
-        }
+        admit_run(tx.sql(), scope, &locked, request.source, request.started_at).await?;
         let transaction = self.post(tx, scope, company, order, request).await?;
         let (tenant, source) = (scope.tenant(), request.source.name());
         let inputs = serde_json::to_value(&request.inputs)?;

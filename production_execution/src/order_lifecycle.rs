@@ -460,6 +460,12 @@ impl ProductionExecution {
             return Err(Error::OrderNotFound);
         }
         let current = orders::get_order(tx.sql(), scope, company, order_id).await?;
+        if scope.principal().is_some()
+            && current.origin == Source::Import
+            && matches!(to, OrderStatus::Released | OrderStatus::Started)
+        {
+            return Err(bilibi_database::Error::Forbidden.into());
+        }
         if expected_version.is_some_and(|v| v <= 0) {
             return Err(bilibi_database::Error::Conflict.into());
         }
@@ -471,10 +477,7 @@ impl ProductionExecution {
         if current.status != from {
             return Err(Error::InvalidOrderTransition);
         }
-        if current.origin == Source::Import
-            && from == OrderStatus::Created
-            && to == OrderStatus::Released
-        {
+        if current.awaits_acceptance() {
             return Err(Error::Invalid {
                 field: "Order",
                 message: "was imported and cannot be released here.",

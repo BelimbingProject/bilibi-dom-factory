@@ -14,6 +14,8 @@ pub enum Error {
     OrderNotStarted,
     #[error("Order is ended")]
     OrderEnded,
+    #[error("Accepting an order needs a signed-in person acting as themselves")]
+    AcceptanceNeedsPerson,
     #[error("Execution not found")]
     ExecutionNotFound,
     #[error("Import not authorized")]

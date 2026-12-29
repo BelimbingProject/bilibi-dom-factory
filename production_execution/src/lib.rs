@@ -23,6 +23,7 @@ mod import;
 mod labour;
 mod measurements;
 mod model;
+mod order_acceptance;
 mod order_lifecycle;
 mod orders;
 mod outcomes;
@@ -39,9 +40,10 @@ mod wip_relief_worker;
 pub use error::Error;
 pub use import::Importer;
 pub use model::{
-    Approver, Completion, Execution, ExecutionPage, HoldOverride, HoldOverrideRequest, NewOrder,
-    Order, OrderKind, OrderListFilter, OrderPage, OrderStatus, Source, StagedSalesOrderLine,
-    WipRelief,
+    AcceptanceWithdrawal, Approver, Completion, Execution, ExecutionPage, HoldOverride,
+    HoldOverrideRequest, NewAcceptance, NewOrder, Order, OrderAcceptance, OrderKind,
+    OrderListFilter, OrderPage, OrderStatus, Source, StagedSalesOrderLine, WipRelief,
+    WithdrawnAcceptance,
 };
 pub use outcomes::{ProductionTrace, RunYield, TraceOrder, TraceRun, UnitYield, YieldBalance};
 pub use traveller::{Traveller, TravellerStep, WorkInstruction, WorkPlan, WorkStep};
@@ -428,7 +430,8 @@ inventory::submit! { Module {
         ("factory-production-execution-007-custom-orders",include_str!("../migrations/007-custom-orders.sql")),
         ("factory-production-execution-008-sales-line-replays",include_str!("../migrations/008-sales-line-replays.sql")),
         ("factory-production-execution-009-sales-event-date",include_str!("../migrations/009-sales-event-date.sql")),
-        ("factory-production-execution-010-wastage-source",include_str!("../migrations/010-wastage-source.sql"))],
+        ("factory-production-execution-010-wastage-source",include_str!("../migrations/010-wastage-source.sql")),
+        ("factory-production-execution-011-order-acceptance",include_str!("../migrations/011-order-acceptance.sql"))],
     services: &[Service { id:SERVICE, factory: |services| {
         let mutations: Arc<MutationBoundary> = services.get("base/database.mutations")?;
         let inventory: Arc<Inventory> = services.get(bilibi_factory_inventory::SERVICE)?;

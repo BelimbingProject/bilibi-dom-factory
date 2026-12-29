@@ -85,8 +85,13 @@ pub struct Order {
     pub sales_order_number: Option<String>,
     pub demand_ref: Option<String>,
     /// `live` for an order created here, `import` for one brought in from
-    /// another system. An imported order is not released here.
+    /// another system. It never changes. An imported order is released here
+    /// only while it is `accepted`.
     pub origin: Source,
+    /// Whether an imported order is accepted as local work.
+    pub accepted: bool,
+    /// How many times this order was accepted or withdrawn; `0` when never.
+    pub acceptance_revision: i32,
     pub released_at: Option<SystemTime>,
     pub started_at: Option<SystemTime>,
     pub ended_at: Option<SystemTime>,
@@ -97,6 +102,63 @@ impl Order {
     pub fn is_custom(&self) -> bool {
         self.formula_version.is_none() && self.routing_version.is_none()
     }
+
+    /// Whether this imported order still waits for acceptance before release.
+    pub fn awaits_acceptance(&self) -> bool {
+        self.origin == Source::Import && !self.accepted && self.status == OrderStatus::Created
+    }
+}
+
+/// A supervisor's decision that an imported order continues as local work.
+#[derive(Clone, Debug)]
+pub struct NewAcceptance {
+    /// Company-unique retry key, at most 240 bytes.
+    pub acceptance_id: String,
+    /// The order's `acceptance_revision` the decision was made on.
+    pub expected_revision: i32,
+    /// Approved quantity still to make, as an exact positive decimal.
+    pub remaining_quantity: String,
+    pub unit_id: i64,
+    /// Work here starts at or after this time; earlier work belongs to the
+    /// system the order came from.
+    pub live_from: SystemTime,
+    pub reason: String,
+    /// Reference to the reviewed source evidence.
+    pub evidence: String,
+}
+
+/// Taking an acceptance back before the order is released.
+#[derive(Clone, Debug)]
+pub struct AcceptanceWithdrawal {
+    pub acceptance_id: String,
+    /// The order's `acceptance_revision` the decision was made on.
+    pub expected_revision: i32,
+    pub reason: String,
+}
+
+/// One saved acceptance, with its withdrawal when there is one.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct OrderAcceptance {
+    pub order_id: i64,
+    pub acceptance_id: String,
+    pub revision: i32,
+    pub remaining_quantity: String,
+    pub unit_id: i64,
+    pub unit_code: String,
+    pub live_from: SystemTime,
+    pub reason: String,
+    pub evidence: String,
+    pub actor: Approver,
+    pub accepted_at: SystemTime,
+    pub withdrawal: Option<WithdrawnAcceptance>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct WithdrawnAcceptance {
+    pub revision: i32,
+    pub reason: String,
+    pub actor: Approver,
+    pub withdrawn_at: SystemTime,
 }
 
 /// Filter and pagination parameters for listing production orders.
@@ -185,7 +247,8 @@ impl Source {
     }
 }
 
-/// An imported override's historical approver, source evidence only.
+/// Who approved something: an imported override's historical approver (source
+/// evidence only), or the signed-in person behind an order acceptance.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Approver {
     /// `user`, or `agent` with `acting_for_user_id`.

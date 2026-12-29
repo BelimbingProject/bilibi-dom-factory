@@ -17,6 +17,8 @@ pub(crate) const COMPLETE: &str = "factory.production-execution.operation.comple
 pub(crate) const MANAGE: &str = "factory.production-execution.configuration.manage";
 /// Completing an operation from a historical source.
 pub(crate) const IMPORT: &str = "factory.production-execution.import";
+/// Accepting an imported order as local work, or withdrawing that.
+pub(crate) const ACCEPT: &str = "factory.production-execution.imported-order.accept";
 /// Consuming material before its hold has elapsed.
 pub(crate) const HOLD_OVERRIDE: &str = "factory.production-execution.material-hold.override";
 
@@ -32,6 +34,7 @@ pub(crate) const WIP_PRINCIPAL: &str = "factory-production-execution";
 const CAPABILITIES: &[&str] = &[
     COMPLETE,
     IMPORT,
+    ACCEPT,
     HOLD_OVERRIDE,
     FLOOR_VIEW,
     VIEW,
@@ -46,8 +49,8 @@ const CAPABILITIES: &[&str] = &[
 inventory::submit! { Contribution::new(VOCABULARY,"factory/production_execution",Provenance {
     module:"factory/production_execution",source:file!(),line:line!(),
 }, &VocabularyContribution {
-    domains:&["factory"],verbs:&["import","override","record","correct","complete"],
-    capabilities:&[C::tenant(COMPLETE),C::tenant(IMPORT),C::tenant(HOLD_OVERRIDE),C::tenant(FLOOR_VIEW),C::tenant(VIEW),C::tenant(MANAGE),
+    domains:&["factory"],verbs:&["import","accept","override","record","correct","complete"],
+    capabilities:&[C::tenant(COMPLETE),C::tenant(IMPORT),C::tenant(ACCEPT),C::tenant(HOLD_OVERRIDE),C::tenant(FLOOR_VIEW),C::tenant(VIEW),C::tenant(MANAGE),
         C::tenant(WASTAGE_RECORD),C::tenant(WASTAGE_CORRECT),C::tenant(LABOUR_RECORD),C::tenant(LABOUR_MANAGE),C::tenant(MEASUREMENT_RECORD),C::tenant(MEASUREMENT_CORRECT)],
     roles:&[
         RoleDefinition::extension("tenant_owner", CAPABILITIES),
