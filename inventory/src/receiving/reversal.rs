@@ -2,7 +2,7 @@
 use super::{
     fetch_on, invalid, read_row,
     resolve::{receipt_evidence, shipment_ref, Blocker, PortFacts},
-    PurchaseReceipt, PurchaseReceiptStatus, COLUMNS, TABLE,
+    returns, PurchaseReceipt, PurchaseReceiptKind, PurchaseReceiptStatus, COLUMNS, TABLE,
 };
 use crate::{
     ledger,
@@ -42,11 +42,18 @@ async fn execute_reversal(
 ) -> std::result::Result<PurchaseReceipt, Blocker> {
     let tenant = scope.tenant();
     let company_id = row.company_id;
-    let reverses_receipt_id = row
-        .reverses_receipt_id
-        .ok_or_else(|| Blocker::Fatal(invalid("reverses_receipt_id", "can't be blank")))?;
+    let received_qty = Decimal::from_str(row.received_quantity.trim())
+        .map_err(|_| Blocker::Fatal(invalid("received_quantity", "must be a decimal")))?;
 
-    let orig_row = tx
+    let returning = row.kind == PurchaseReceiptKind::Return;
+    let (orig, prior) = if returning {
+        returns::source(tx, tenant, row, received_qty).await?
+    } else {
+        let reverses_receipt_id = row
+            .reverses_receipt_id
+            .ok_or_else(|| Blocker::Fatal(invalid("reverses_receipt_id", "can't be blank")))?;
+
+        let orig_row = tx
         .sql()
         .query_opt(
             &format!(
@@ -58,25 +65,23 @@ async fn execute_reversal(
         )
         .await?;
 
-    let received_qty = Decimal::from_str(row.received_quantity.trim())
-        .map_err(|_| Blocker::Fatal(invalid("received_quantity", "must be a decimal")))?;
-
-    let Some(orig_raw) = orig_row else {
-        if received_qty <= Decimal::ZERO {
-            return mark_acknowledged(tx, tenant, row, None)
-                .await
-                .map_err(Blocker::Fatal);
-        }
-        return Err(Blocker::Exception {
-            code: "original_receipt_missing",
-            field: "purchase_receipt",
-            message: format!(
+        let Some(orig_raw) = orig_row else {
+            if received_qty <= Decimal::ZERO {
+                return mark_acknowledged(tx, tenant, row, None)
+                    .await
+                    .map_err(Blocker::Fatal);
+            }
+            return Err(Blocker::Exception {
+                code: "original_receipt_missing",
+                field: "purchase_receipt",
+                message: format!(
                 "Original goods receipt #{reverses_receipt_id} line {} was not found in Inventory.",
-                row.line_number
+                row.line_number.expect("Receiving document")
             ),
-        });
+            });
+        };
+        (read_row(&orig_raw)?, Decimal::ZERO)
     };
-    let orig = read_row(&orig_raw)?;
 
     match orig.status {
         PurchaseReceiptStatus::Pending => Err(Blocker::Retry("waiting_for_original_receipt")),
@@ -97,26 +102,28 @@ async fn execute_reversal(
                     .await
                     .map_err(Blocker::Fatal);
             }
-            let already_reversed = tx
-                .sql()
-                .query_opt(
-                    &format!(
-                        "SELECT 1 FROM {TABLE} \
+            let already_reversed = !returning
+                && tx
+                    .sql()
+                    .query_opt(
+                        &format!(
+                            "SELECT 1 FROM {TABLE} \
                          WHERE tenant_id=$1 AND company_id=$2 \
                            AND reverses_purchase_receipt_id=$3 AND status='posted' AND id <> $4 \
                          LIMIT 1"
-                    ),
-                    &[&tenant, &company_id, &orig.id, &row.id],
-                )
-                .await?
-                .is_some();
+                        ),
+                        &[&tenant, &company_id, &orig.id, &row.id],
+                    )
+                    .await?
+                    .is_some();
             if already_reversed {
                 return Err(Blocker::Exception {
                     code: "already_reversed",
                     field: "purchase_receipt",
                     message: format!(
                         "Original goods receipt #{} line {} has already been reversed.",
-                        orig.receipt_number, orig.line_number
+                        orig.receipt_number,
+                        orig.line_number.expect("Receiving document")
                     ),
                 });
             }
@@ -138,22 +145,41 @@ async fn execute_reversal(
             let recorded_qty = stock_entry
                 .recorded_quantity
                 .ok_or_else(|| Blocker::Fatal(invalid("quantity", "missing recorded quantity")))?;
-            let (unit_cost, extended_cost) = reversal_cost(stock_entry);
+            let (quantity, unit_cost, extended_cost) = if returning {
+                let cost =
+                    returns::cost(tx, inventory, scope, stock_entry, prior, received_qty).await?;
+                (received_qty, None, Some(cost))
+            } else {
+                let (rate, total) = reversal_cost(stock_entry);
+                (recorded_qty, rate, total)
+            };
 
             let reason = row
                 .reason
                 .as_deref()
                 .map(str::trim)
                 .filter(|value| !value.is_empty())
-                .unwrap_or("Purchase receipt reversed")
+                .unwrap_or(if returning {
+                    "Goods returned to supplier"
+                } else {
+                    "Purchase receipt reversed"
+                })
                 .to_owned();
             let evidence = format!(
-                "Reversal receipt #{} of {}",
+                "{} #{} of {}",
+                if returning {
+                    "Purchase return"
+                } else {
+                    "Reversal receipt"
+                },
                 row.receipt_number,
                 receipt_evidence(&orig)
             );
             let mut context = BTreeMap::new();
-            context.insert("shipment".into(), shipment_ref(row));
+            context.insert(
+                "shipment".into(),
+                shipment_ref(if returning { &orig } else { row }),
+            );
             let request = PostingRequest {
                 request_id: row.event_key.clone(),
                 evidence,
@@ -164,7 +190,7 @@ async fn execute_reversal(
                 lines: vec![StockLine {
                     item_id,
                     location_id: Some(location_id),
-                    quantity: -recorded_qty,
+                    quantity: -quantity,
                     unit_id: stock_entry.recorded_unit_id,
                     conversion_version: stock_entry.conversion_version,
                     observation: Observation::Declared,
@@ -188,7 +214,24 @@ async fn execute_reversal(
                 None,
                 None,
             )
-            .await?;
+            .await
+            .map_err(|error| match error {
+                Error::InsufficientStock
+                | Error::InsufficientIdentityStock
+                | Error::InsufficientUnidentifiedStock
+                    if returning =>
+                {
+                    Blocker::Exception {
+                        code: "insufficient_stock",
+                        field: "purchase_receipt",
+                        message: format!(
+                            "Check whether enough stock remains from receipt #{}.",
+                            orig.receipt_number
+                        ),
+                    }
+                }
+                other => Blocker::from(other),
+            })?;
 
             let transaction_id = posted.id;
             let id = row.id;

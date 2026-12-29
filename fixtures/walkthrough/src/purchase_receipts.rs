@@ -65,10 +65,22 @@ bilibi_walkthrough_fixture::inventory::submit! {
     bilibi_walkthrough_fixture::registry::Module {
         id: "supply_chain/purchasing",
         layer: bilibi_walkthrough_fixture::registry::Layer::Domains,
-        dependencies: &["base/authz", "base/ports"],
+        dependencies: &["base/authz", "base/events", "base/ports"],
         migrations: &[],
         services: &[],
     }
+}
+bilibi_walkthrough_fixture::inventory::submit! {
+    bilibi_walkthrough_fixture::registry::Contribution::new(
+        bilibi_events::EVENTS,
+        "supply_chain/purchasing.goods_returned",
+        bilibi_walkthrough_fixture::registry::Provenance {
+            module: "supply_chain/purchasing",
+            source: file!(),
+            line: line!(),
+        },
+        &bilibi_events::EventType { version: 1 },
+    )
 }
 bilibi_walkthrough_fixture::inventory::submit! {
     bilibi_walkthrough_fixture::registry::Contribution::new(
@@ -1315,6 +1327,153 @@ async fn main() -> Result<(), Error> {
         )?;
     }
 
+    // One returned box takes twelve pieces out of the original lot. The
+    // remaining 38 pieces cannot cover another four boxes.
+    for (id, quantity, posted) in [(1, "1", true), (2, "4", false)] {
+        let key = format!("goods-returned:{id}:line:{id}");
+        let payload = json!({"company_id":1,"order_id":11,"order_line_id":201,
+            "return_id":id,"return_number":id,"return_line_id":id,"quantity":quantity,"unit":"box"});
+        let name = "supply_chain/purchasing.goods_returned";
+        publish_event(
+            &boundary, db, &events, &manager, name, "order:11", &key, &payload,
+        )
+        .await?;
+        let returned = wait_settled(db, &inventory, &manager, &key).await?;
+        if posted {
+            let movement = inventory
+                .get_transaction(
+                    db,
+                    &manager,
+                    1,
+                    returned
+                        .transaction_id
+                        .ok_or("missing purchase return correction")?,
+                )
+                .await?;
+            check(
+                "purchase return corrects the original receipt and lot",
+                movement.corrects_transaction_id == r2.transaction_id
+                    && returned.identity_id == Some(id2_id)
+                    && returned.resolved_location_id == Some(main_loc),
+            )?;
+            let count: i64 = db.get().await?.query_one(
+                "SELECT count(*) FROM base_events WHERE tenant_id=$1 AND name='factory/inventory.cost_reversed'
+                 AND payload->>'transaction_id'=$2 AND payload->>'counterpart_role'='goods_received_not_invoiced'
+                 AND (payload->>'amount')::numeric=-24 AND (payload->>'quantity')::numeric=-12",
+                &[&manager.tenant(),&movement.id.to_string()]).await?.get(0);
+            check(
+                "one box reverses 24 against goods received not invoiced",
+                count == 1,
+            )?;
+            check(
+                "purchase return replay is idempotent",
+                matches!(
+                    publish_event(
+                        &boundary, db, &events, &manager, name, "order:11", &key, &payload
+                    )
+                    .await?,
+                    Recorded::Existing(_)
+                ),
+            )?;
+        } else {
+            check(
+                "used stock holds the entire purchase return",
+                returned.exception_code.as_deref() == Some("insufficient_stock")
+                    && returned.transaction_id.is_none(),
+            )?;
+        }
+        let position = inventory
+            .get_stock_position(db, &manager, 1, lot_auto.item_id, main_loc)
+            .await?;
+        check(
+            "38 pieces remain",
+            inventory
+                .same_quantity(db, &manager, 1, &position.quantity, "38")
+                .await?,
+        )?;
+    }
+
+    let early = "goods-returned:3:line:3";
+    publish_event(
+        &boundary,
+        db,
+        &events,
+        &manager,
+        "supply_chain/purchasing.goods_returned",
+        "order:98",
+        early,
+        &json!({"company_id":1,"order_id":98,"order_line_id":9801,"return_id":3,
+        "return_number":3,"return_line_id":3,"quantity":"1.2345","unit":"KG"}),
+    )
+    .await?;
+    let held = wait_settled(db, &inventory, &manager, early).await?;
+    check(
+        "a return cannot draw from another order",
+        held.exception_code.as_deref() == Some("return_unmatched"),
+    )?;
+    let receipt = receipt_payload(
+        98,
+        98,
+        "receipt",
+        None,
+        None,
+        98,
+        9801,
+        1,
+        "KG",
+        "2",
+        "0",
+        json!({"sku":"BULK-1","location_code":"DOCK","unit_cost":"5","currency_code":"MYR"}),
+    );
+    publish_event(
+        &boundary,
+        db,
+        &events,
+        &manager,
+        "supply_chain/receiving.goods_received",
+        "order:98",
+        "posting:9800:line:1",
+        &receipt,
+    )
+    .await?;
+    for _ in 0..80 {
+        if inventory
+            .get_purchase_receipt(db, &manager, 1, held.id)
+            .await?
+            .transaction_id
+            .is_some()
+        {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(200)).await;
+    }
+    let retried = inventory
+        .get_purchase_receipt(db, &manager, 1, held.id)
+        .await?;
+    let movement = inventory
+        .get_transaction(
+            db,
+            &manager,
+            1,
+            retried.transaction_id.ok_or("early return still held")?,
+        )
+        .await?;
+    let stock = movement
+        .entries
+        .iter()
+        .find(|e| e.role == "stock")
+        .ok_or("missing correction")?;
+    check(
+        "late receipt releases the exact fractional return at receipt cost",
+        stock.native_quantity.parse::<Decimal>()? == Decimal::new(-12345, 4)
+            && stock
+                .extended_cost
+                .as_deref()
+                .ok_or("missing cost")?
+                .parse::<Decimal>()?
+                == Decimal::new(-617, 2),
+    )?;
+
     // 11. Page checks.
     let pages = app
         .services
@@ -1324,7 +1483,9 @@ async fn main() -> Result<(), Error> {
     let stock_html = open_page(db, &pages, &manager, "stock", &query).await?;
     check(
         "stock exceptions tab renders open exceptions",
-        stock_html.contains("receiving-exceptions-table") && stock_html.contains("PENDING-MAP-SKU"),
+        stock_html.contains("receiving-exceptions-table")
+            && stock_html.contains("PENDING-MAP-SKU")
+            && stock_html.contains("Purchase return #2"),
     )?;
     let materials_html = open_page(db, &pages, &manager, "materials", &HashMap::new()).await?;
     check(

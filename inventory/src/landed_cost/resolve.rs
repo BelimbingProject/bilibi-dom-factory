@@ -165,7 +165,7 @@ pub(super) async fn load_receipt_target(
             field: "purchase_receipt",
             message: format!(
                 "Resolve purchase receipt #{} line {} in receiving exceptions before retrying this landed cost.",
-                receipt.receipt_number, receipt.line_number
+                receipt.receipt_number, receipt.line_number.expect("Receiving document")
             ),
         }),
         PurchaseReceiptStatus::Acknowledged | PurchaseReceiptStatus::Cancelled => Ok(None),

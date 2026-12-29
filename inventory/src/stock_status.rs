@@ -46,7 +46,7 @@ impl Inventory {
             StockRecord::Receipt => "SELECT transaction_id,resolved_location_id AS location_id,
                 exception_code AS error,kind='reversal' AS reversed
                 FROM factory_inventory_purchase_receipts
-                WHERE tenant_id=$1 AND company_id=$2 AND receipt_id=$3 AND status IN ('posted','pending','exception')",
+                WHERE tenant_id=$1 AND company_id=$2 AND receipt_id=$3 AND kind<>'return' AND status IN ('posted','pending','exception')",
             StockRecord::Delivery => "SELECT transaction_id,location_id,last_error AS error,false AS reversed
                 FROM factory_inventory_delivery_deductions WHERE tenant_id=$1 AND company_id=$2 AND delivery_id=$3",
             StockRecord::Order => "SELECT transaction_id,location_id,last_error AS error,false AS reversed

@@ -82,9 +82,9 @@ pub(super) async fn render(page: &mut Stock, db: &Db, ctx: &Ctx<'_>) -> Result<S
         "Transfer exceptions".into()
     };
     let returns_label = if page.returns.open_count > 0 {
-        format!("Return exceptions ({})", page.returns.open_count)
+        format!("Sales return exceptions ({})", page.returns.open_count)
     } else {
-        "Return exceptions".into()
+        "Sales return exceptions".into()
     };
     let landed_costs_label = if page.landed_costs.open_count > 0 {
         format!("Landed cost exceptions ({})", page.landed_costs.open_count)

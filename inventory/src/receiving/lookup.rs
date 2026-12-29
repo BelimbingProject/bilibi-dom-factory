@@ -61,7 +61,9 @@ pub(super) async fn resolve_material(
                 field: "item_id",
                 message: format!(
                     "Purchase order #{} line {} ({}) has no SKU, so choose a material to stock.",
-                    row.order_number, row.order_line_number, row.description
+                    row.order_number.expect("Receiving document"),
+                    row.order_line_number.expect("Receiving document"),
+                    row.description
                 ),
             });
         };
@@ -401,7 +403,7 @@ pub(super) async fn resolve_cost(
            AND NOT EXISTS (
              SELECT 1 FROM factory_inventory_purchase_receipts v
              WHERE v.tenant_id=r.tenant_id AND v.company_id=r.company_id
-               AND v.reverses_purchase_receipt_id=r.id AND v.status='posted'
+               AND v.kind='reversal' AND v.reverses_purchase_receipt_id=r.id AND v.status='posted'
            )",
             &[
                 &tenant,
@@ -495,11 +497,20 @@ pub(super) async fn resolve_lot(
         }
         explicit_code.to_owned()
     } else {
-        let base = format!("LOT-{}-{}", row.receipt_number, row.line_number);
+        let base = format!(
+            "LOT-{}-{}",
+            row.receipt_number,
+            row.line_number.expect("Receiving document")
+        );
         if !lot_exists(tx, tenant, company_id, material_id, &base).await? {
             base
         } else {
-            let fallback = format!("LOT-{}-{}-R{}", row.receipt_number, row.line_number, row.id);
+            let fallback = format!(
+                "LOT-{}-{}-R{}",
+                row.receipt_number,
+                row.line_number.expect("Receiving document"),
+                row.id
+            );
             if !lot_exists(tx, tenant, company_id, material_id, &fallback).await? {
                 fallback
             } else {

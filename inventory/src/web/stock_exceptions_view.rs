@@ -77,7 +77,7 @@ pub(super) async fn render_tab(
             kind: StatusKind::Info,
             id: "receiving-exception-access",
             class: "",
-            body: text("Ask Finance to check the reversal."),
+            body: text("Ask Finance to check this exception."),
         })?);
     }
 
@@ -91,9 +91,9 @@ pub(super) async fn render_tab(
                 ToolbarControl::search(
                     "exceptions-search",
                     "search",
-                    "Search receipts",
+                    "Search receipts and returns",
                     &form["search"],
-                    "Search by receipt, PO, SKU or exception",
+                    "Search receipts and returns",
                 ),
                 ToolbarControl::select(
                     "exceptions-status",
@@ -102,7 +102,7 @@ pub(super) async fn render_tab(
                     status_filter,
                     choices(&[
                         ("Open exceptions", ""),
-                        ("All incoming receipts", "all"),
+                        ("All receipts and returns", "all"),
                         ("Posted", "posted"),
                         ("Pending", "pending"),
                         ("Acknowledged", "acknowledged"),
@@ -127,7 +127,7 @@ pub(super) async fn render_tab(
         )
     } else if !list.search.trim().is_empty() || !status_filter.is_empty() {
         let mut empty = EmptyState::missing(
-            "No matching purchase receipts",
+            "No matching receipts or returns",
             "Clear the search or status filter to return to open exceptions.",
         );
         empty.action = action(
@@ -196,18 +196,11 @@ fn render_row(
     let can_dismiss = rights.can_dismiss_priced();
     let can_post_retry = rights.can_post_priced();
     let id_str = row.id.to_string();
-    let kind_word = match row.kind {
-        PurchaseReceiptKind::Receipt => "Receipt",
-        PurchaseReceiptKind::Reversal => "Reversal",
-    };
-    let title = format!(
-        "{kind_word} #{} · Line {}",
-        row.receipt_number, row.line_number
-    );
-    let receipt_cell = if compact {
+    let title = row.document();
+    let receipt_cell = if compact || row.kind == PurchaseReceiptKind::Return {
         Cell::text(title)
     } else {
-        let mut sub = format!("PO #{}", row.order_number);
+        let mut sub = format!("PO #{}", row.order_number.ok_or(Error::Invalid)?);
         if let Some(reference) = row.supplier_reference.as_deref() {
             sub.push_str(&format!(" · {reference}"));
         }
@@ -283,7 +276,14 @@ fn render_row(
                 },
                 name: "id",
                 value: &id_str,
-                ..IconButton::new("arrow-path", "Retry receipt")
+                ..IconButton::new(
+                    "arrow-path",
+                    if row.kind == PurchaseReceiptKind::Return {
+                        "Retry purchase return"
+                    } else {
+                        "Retry receipt"
+                    },
+                )
             })?);
         }
         if can_post_retry && row.moves_stock() {
@@ -497,13 +497,9 @@ fn render_acknowledge_modal(form: &AcknowledgeForm) -> Result<Html> {
             .label("Reason")
             .value(&form.reason)
             .required()
-            .hint("Explain why this receiving exception is dismissed without posting stock.")
             .errors(form.errors.field_errors("reason", "Reason")),
     )?);
-    let description = format!(
-        "Dismiss receipt #{} · line {} without creating or reversing stock.",
-        form.receipt_number, form.line_number
-    );
+    let description = format!("Dismiss {} without moving stock?", form.document);
     let body = render(Form {
         id: "acknowledge-exception-form",
         event: "acknowledge_purchase_receipt",
