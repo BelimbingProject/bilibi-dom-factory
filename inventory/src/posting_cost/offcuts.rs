@@ -1,5 +1,7 @@
 //! Price a custom job's unpriced returns after planning its actual draws.
 //! Supplied prices take precedence. Never use another material's draw.
+//! The replay applies the same rule to revised draw costs in
+//! `factory_inventory_return_amounts` (migration 021); change both together.
 use super::{BTreeMap, Error, PlannedCost, PostingCostInput};
 use bilibi_database::MutationTransaction;
 use serde_json::json;

@@ -26,6 +26,8 @@ pub(crate) struct PlannedCost {
     pub unit_cost: String,
     pub extended_cost: String,
     pub explicit_extended_cost: Option<String>,
+    /// Priced from the job's draws, so a revised draw cost reprices it.
+    pub follows_draws: bool,
 }
 
 /// Stock entry input passed from `ledger::post` to [`plan_posting_costs`].
@@ -362,6 +364,8 @@ pub(crate) async fn plan_posting_costs(
                     unit_cost: uc,
                     extended_cost: ec,
                     explicit_extended_cost: None,
+                    follows_draws: entry.restored_cost.is_none()
+                        && returns.contains_key(&entry.position),
                 });
             }
         }
@@ -393,6 +397,7 @@ pub(crate) async fn plan_posting_costs(
                     unit_cost: uc,
                     extended_cost: ec,
                     explicit_extended_cost: None,
+                    follows_draws: false,
                 });
             }
         }
@@ -412,6 +417,7 @@ pub(crate) async fn plan_posting_costs(
                     unit_cost: uc,
                     extended_cost: ec,
                     explicit_extended_cost: None,
+                    follows_draws: false,
                 });
             }
         }
@@ -493,6 +499,7 @@ async fn plan_transform_costs(
             unit_cost: uc,
             extended_cost: ec,
             explicit_extended_cost: None,
+            follows_draws: false,
         });
     }
 
@@ -532,6 +539,7 @@ async fn plan_transform_costs(
                 unit_cost: uc,
                 extended_cost: ec,
                 explicit_extended_cost: None,
+                follows_draws: returned.is_some(),
             });
         } else if single_input_currency && input_currency.as_deref() == Some(cur.as_str()) {
             derived_indices.push(idx);
@@ -597,6 +605,7 @@ async fn plan_transform_costs(
                 unit_cost: row.get(0),
                 extended_cost: row.get(1),
                 explicit_extended_cost: None,
+                follows_draws: false,
             });
         }
     }
@@ -619,7 +628,7 @@ pub(crate) async fn insert_posting_costs(
         let entry_id = entry_ids[cost.entry_position];
         let row = sql
             .query_one(
-                "INSERT INTO factory_inventory_cost_entries(tenant_id,company_id,transaction_id,transaction_entry_id,closing_id,material_id,location_id,native_unit_id,currency_code,entry_kind,cost_source,native_quantity,unit_cost,extended_cost,explicit_extended_cost,request_id,request_fingerprint,actor_type,actor_id,evidence,reason,recorded_at) VALUES($1,$2,$3,$4,NULL,$5,$6,$7,$8,'posting',$9,$10::text::numeric,$11::text::numeric,$12::text::numeric,$13::text::numeric,NULL,NULL,'user',$14,$15,$16,clock_timestamp()) RETURNING id,to_jsonb(factory_inventory_cost_entries) AS saved",
+                "INSERT INTO factory_inventory_cost_entries(tenant_id,company_id,transaction_id,transaction_entry_id,closing_id,material_id,location_id,native_unit_id,currency_code,entry_kind,cost_source,native_quantity,unit_cost,extended_cost,explicit_extended_cost,request_id,request_fingerprint,actor_type,actor_id,evidence,reason,recorded_at,follows_draws) VALUES($1,$2,$3,$4,NULL,$5,$6,$7,$8,'posting',$9,$10::text::numeric,$11::text::numeric,$12::text::numeric,$13::text::numeric,NULL,NULL,'user',$14,$15,$16,clock_timestamp(),$17) RETURNING id,to_jsonb(factory_inventory_cost_entries) AS saved",
                 &[
                     &meta.tenant,
                     &meta.company,
@@ -637,6 +646,7 @@ pub(crate) async fn insert_posting_costs(
                     &meta.actor,
                     &meta.evidence,
                     &meta.reason,
+                    &cost.follows_draws,
                 ],
             )
             .await?;
