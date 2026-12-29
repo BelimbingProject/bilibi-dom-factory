@@ -31,6 +31,9 @@ The exceptions are the sealed sibling reads: [production import reads](#producti
 and `get_execution_resource_on`, which reads a resource inside a sibling's already
 authorized write without `.view`, given a registered Inventory `PostingAuthority`
 and a live company.
+Shop-floor work also reads resources with the floor view alone:
+`list_resources_by_ids`, `search_floor_resources`, and `floor_resource_on` /
+`floor_resource_by_code_on` on a sibling's connection.
 
 - `create_definition`, `get_definition`, `list_definitions`: one definition per
   Core product and company, and one per Inventory item. The product must exist in

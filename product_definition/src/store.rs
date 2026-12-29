@@ -142,6 +142,32 @@ pub(crate) async fn search_resources<T: DeserializeOwned>(
         .collect()
 }
 
+/// The active resource with `code`: the exact code, else the only one that
+/// differs from it by letter case.
+pub(crate) async fn resource_by_code<T: DeserializeOwned>(
+    client: &(impl GenericClient + Sync),
+    scope: &Scope,
+    company: i64,
+    code: &str,
+) -> Result<Option<T>> {
+    let sql = format!(
+        "SELECT {}, code = $3 FROM {} t WHERE tenant_id=$1 AND company_id=$2
+           AND retired_at IS NULL AND lower(code) = lower($3)
+         ORDER BY (code = $3) DESC, id LIMIT 2",
+        Kind::Resource.projection(),
+        Kind::Resource.table()
+    );
+    let rows = client
+        .query(&sql, &[&scope.tenant(), &company, &code.trim()])
+        .await?;
+    match rows.first() {
+        Some(row) if rows.len() == 1 || row.get::<_, bool>(1) => {
+            Ok(Some(serde_json::from_value(row.get(0))?))
+        }
+        _ => Ok(None),
+    }
+}
+
 /// One keyset page: rows with key greater than `after`, ordered by that key.
 pub(crate) async fn list_after<T: DeserializeOwned>(
     client: &(impl GenericClient + Sync),
