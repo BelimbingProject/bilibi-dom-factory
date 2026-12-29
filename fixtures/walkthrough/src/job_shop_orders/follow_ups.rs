@@ -256,6 +256,14 @@ pub(crate) async fn run(
                     unabsorbed_wip: "240.00".into(),
                 }],
     )?;
+    let excess = shop.run_job(
+        db, ret, "mo-ret-01-excess", json!([]),
+        json!([{"item_id": bar, "location_id": stores.offcuts, "quantity": "1201", "observation": "measured", "output_role": "offcut"}]),
+    ).await;
+    verify(
+        "an output-only return cannot draw the same value twice",
+        excess.is_err(),
+    )?;
     shop.end(db, ret).await?;
     verify(
         "Later offcut return: end_order relieves only the net -240.00",

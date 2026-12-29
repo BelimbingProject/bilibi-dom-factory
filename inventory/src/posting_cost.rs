@@ -11,6 +11,7 @@ use std::{collections::BTreeMap, time::SystemTime};
 use tokio_postgres::GenericClient;
 
 mod correction;
+mod offcuts;
 
 /// One stock entry's planned `posting` cost row inside `ledger::post`.
 #[derive(Clone, Debug)]
@@ -50,6 +51,7 @@ pub(crate) struct PostingCostInput<'a> {
     pub money: &'a StockMoney,
     /// The transaction this posting corrects.
     pub corrects: Option<i64>,
+    pub custom_order: Option<&'a str>,
 }
 
 pub(crate) struct PostingCostWrite<'a> {
@@ -333,15 +335,16 @@ pub(crate) async fn plan_posting_costs(
     let mut planned = Vec::with_capacity(input.stock_entries.len());
     match input.kind {
         TransactionKind::Receipt | TransactionKind::Output => {
+            let returns = offcuts::amounts(tx, tenant, input, &currencies, &[]).await?;
             for entry in input.stock_entries {
                 let (uc, ec) = explicit_inflow_cost(
                     tx.sql(),
                     entry.native_quantity,
                     entry.unit_cost.map(|rate| rate.to_string()).as_deref(),
-                    entry
+                    returns.get(&entry.position).map(String::as_str).or(entry
                         .extended_cost
                         .map(|total| total.to_string())
-                        .as_deref(),
+                        .as_deref()),
                     input.money.scale(&currencies[&entry.material_id]),
                 )
                 .await?;
@@ -410,15 +413,7 @@ pub(crate) async fn plan_posting_costs(
             }
         }
         TransactionKind::Transform => {
-            plan_transform_costs(
-                tx,
-                input.stock_entries,
-                input.money,
-                &currencies,
-                &mut pools,
-                &mut planned,
-            )
-            .await?;
+            plan_transform_costs(tx, tenant, input, &currencies, &mut pools, &mut planned).await?;
         }
         TransactionKind::Correction => {
             correction::plan_correction_costs(
@@ -459,12 +454,14 @@ async fn takes_back(
 
 async fn plan_transform_costs(
     tx: &mut MutationTransaction<'_>,
-    stock_entries: &[StockEntryPlan<'_>],
-    money: &StockMoney,
+    tenant: i64,
+    input: &PostingCostInput<'_>,
     currencies: &BTreeMap<i64, String>,
     pools: &mut BTreeMap<i64, (String, String, String)>,
     planned: &mut Vec<PlannedCost>,
 ) -> Result<(), Error> {
+    let stock_entries = input.stock_entries;
+    let money = input.money;
     let mut input_exts = Vec::new();
     let mut input_currency: Option<String> = None;
     let mut single_input_currency = true;
@@ -496,6 +493,7 @@ async fn plan_transform_costs(
         });
     }
 
+    let returns = offcuts::amounts(tx, tenant, input, currencies, planned).await?;
     let outputs: Vec<&StockEntryPlan<'_>> = stock_entries
         .iter()
         .filter(|e| !e.native_quantity.starts_with('-'))
@@ -504,15 +502,16 @@ async fn plan_transform_costs(
     let mut derived_indices = Vec::new();
     for (idx, entry) in outputs.iter().enumerate() {
         let cur = &currencies[&entry.material_id];
-        if entry.unit_cost.is_some() || entry.extended_cost.is_some() {
+        let returned = returns.get(&entry.position);
+        if entry.unit_cost.is_some() || entry.extended_cost.is_some() || returned.is_some() {
             let (uc, ec) = explicit_inflow_cost(
                 tx.sql(),
                 entry.native_quantity,
                 entry.unit_cost.map(|rate| rate.to_string()).as_deref(),
-                entry
+                returned.map(String::as_str).or(entry
                     .extended_cost
                     .map(|total| total.to_string())
-                    .as_deref(),
+                    .as_deref()),
                 money.scale(cur),
             )
             .await?;
@@ -539,10 +538,10 @@ async fn plan_transform_costs(
     }
 
     if let Some(first) = outputs.first().filter(|_| !derived_indices.is_empty()) {
-        if outputs
-            .iter()
-            .any(|entry| entry.native_unit_id != first.native_unit_id)
-        {
+        if outputs.iter().any(|entry| {
+            entry.native_unit_id != first.native_unit_id
+                || input_currency.as_ref() != currencies.get(&entry.material_id)
+        }) {
             return Err(Error::TransformOutputCostRequired);
         }
         let derived_qtys: Vec<&str> = derived_indices
