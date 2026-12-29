@@ -262,6 +262,43 @@ pub(crate) async fn run(
         event_version_for_key(db, "return:701:revision:2:received:line:1").await? == 2,
     )?;
 
+    // Republish each final line with a new key. Only the first publication
+    // should reach the WIP worker, so wait for acknowledgement on the copies.
+    for (name, subject, action) in [
+        (
+            "commerce/sales.delivery_delivered",
+            "delivery:601",
+            "delivered",
+        ),
+        ("commerce/sales.return_received", "return:701", "received"),
+    ] {
+        let original = format!("{subject}:revision:2:{action}:line:1");
+        let mut payload: Value = db
+            .get()
+            .await?
+            .query_one(
+                "SELECT payload FROM base_events WHERE tenant_id = 1 AND event_key = $1",
+                &[&original],
+            )
+            .await?
+            .get(0);
+        db.release();
+        payload["revision"] = json!(3);
+        let key = format!("{subject}:revision:3:{action}:line:1");
+        publish_event(
+            &boundary,
+            db,
+            &events,
+            &manager.scope,
+            name,
+            subject,
+            &key,
+            payload,
+        )
+        .await?;
+        wait_event_ack(db, &key).await?;
+    }
+
     publish_event(
         &boundary,
         db,
@@ -298,7 +335,7 @@ pub(crate) async fn run(
         .list_staged_sales_order_lines(db, &manager.scope, 1, Some(21), None, true, Some(10))
         .await?;
     verify(
-        "Version 2 order_status_changed marks staged order #21 cancelled with net delivered 3",
+        "Republished delivery and return leave cancelled order #21 at 3 delivered",
         staged_21.len() == 1
             && staged_21[0].sales_order_status == "cancelled"
             && staged_21[0].delivered_quantity == "3",
