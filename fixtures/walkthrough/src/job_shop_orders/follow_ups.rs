@@ -1,17 +1,17 @@
 //! What happens to a custom job after its first draw: a cost revised after it
-//! ended, an offcut returned in a later run, and a job naming a product with a
-//! stocked finished yield.
+//! ended, an offcut returned in a later run, a job naming a product with a
+//! stocked finished yield, and returned offcuts repriced with their draws.
 use crate::{core_products, dec, plan_commit, verify, wip_events_for_order, Actor, Error};
 use bilibi_agent_api::plans::Plans;
 use bilibi_database::Db;
 use bilibi_factory_inventory::{
-    CostBasisRequest, Inventory, MaterialTransaction, MaterialTyping, NewItem, Observation,
-    OrderCostSummary, PostingRequest, StockLine,
+    ClosePeriodRequest, CostBasisRequest, Inventory, MaterialTransaction, MaterialTyping, NewItem,
+    Observation, OrderCostSummary, PostingRequest, StockLine,
 };
 use bilibi_factory_product_definition::{NewDefinition, ProductDefinition};
 use bilibi_factory_production_execution::ProductionExecution;
 use serde_json::{json, Value};
-use std::time::Duration;
+use std::time::{Duration, SystemTime};
 
 pub(crate) struct Stores {
     pub(crate) length_unit: i64,
@@ -56,6 +56,7 @@ impl Shop<'_> {
         location: i64,
         quantity: &str,
         unit_cost: &str,
+        effective_at: Option<SystemTime>,
     ) -> Result<MaterialTransaction, Error> {
         Ok(self
             .inventory
@@ -66,6 +67,7 @@ impl Shop<'_> {
                 &PostingRequest {
                     request_id: format!("rcpt-follow-up-{item}"),
                     evidence: "Supplier delivery".into(),
+                    effective_at,
                     lines: vec![StockLine {
                         item_id: item,
                         location_id: Some(location),
@@ -108,25 +110,89 @@ impl Shop<'_> {
         outputs: Value,
     ) -> Result<(), Error> {
         let now = jiff::Timestamp::now().to_string();
+        self.run_job_at(db, order, request, &now, inputs, outputs)
+            .await
+    }
+
+    async fn run_job_at(
+        &self,
+        db: &mut Db,
+        order: i64,
+        request: &str,
+        at: &str,
+        inputs: Value,
+        outputs: Value,
+    ) -> Result<(), Error> {
+        let mut run = json!({
+            "company_id": 1,
+            "order_id": order,
+            "request_id": request,
+            "operation_code": "TURN",
+            "started_at": at,
+            "completed_at": at,
+            "evidence": request,
+            "inputs": inputs,
+            "outputs": outputs,
+        });
+        // A draw and its return in one run leave a measured difference.
+        let empty = |side: &Value| side.as_array().is_none_or(Vec::is_empty);
+        if !empty(&run["inputs"]) && !empty(&run["outputs"]) {
+            run["variance"] =
+                json!({"shared": {"evidence": "Cut and kerf", "reconciliation_basis": "measured"}});
+        }
         plan_commit(
             db,
             &self.plans,
             self.manager,
             "factory.production_execution.operation.complete",
-            json!({
-                "company_id": 1,
-                "order_id": order,
-                "request_id": request,
-                "operation_code": "TURN",
-                "started_at": now,
-                "completed_at": now,
-                "evidence": request,
-                "inputs": inputs,
-                "outputs": outputs,
-            }),
+            run,
         )
         .await?;
         Ok(())
+    }
+
+    async fn revise(
+        &self,
+        db: &mut Db,
+        request: &str,
+        receipt: &MaterialTransaction,
+        unit_cost: &str,
+        reason: Option<&str>,
+    ) -> Result<(), Error> {
+        self.inventory
+            .record_cost_basis(
+                db,
+                &self.manager.scope,
+                1,
+                &CostBasisRequest {
+                    request_id: request.into(),
+                    transaction_entry_id: receipt.entries[0].id,
+                    unit_cost: Some(dec(unit_cost)),
+                    extended_cost: None,
+                    evidence: "Supplier invoice".into(),
+                    reason: reason.map(str::to_owned),
+                },
+            )
+            .await?;
+        Ok(())
+    }
+
+    /// Stock value of `item` and the job's material cost, in MYR.
+    async fn figures(&self, db: &mut Db, item: i64, job: i64) -> Result<Figures, Error> {
+        let value = self
+            .inventory
+            .get_material_valuation(db, &self.manager.scope, 1, item, None)
+            .await?
+            .summary
+            .total_value;
+        let cost = self
+            .pe
+            .order_cost_summary(db, &self.manager.scope, 1, job)
+            .await?
+            .into_iter()
+            .map(|c| c.material_cost)
+            .collect();
+        Ok((dec(&value), cost))
     }
 
     async fn end(&self, db: &mut Db, order: i64) -> Result<(), Error> {
@@ -174,7 +240,9 @@ pub(crate) async fn run(
 
     println!("== 9. Cost revised after a job ended relieves the added WIP");
     let brass = shop.material(db, "BRASS-20MM", stores.length_unit).await?;
-    let receipt = shop.receive(db, brass, stores.rack, "100", "1.00").await?;
+    let receipt = shop
+        .receive(db, brass, stores.rack, "100", "1.00", None)
+        .await?;
     let late = shop.job(db, "MO-LATE-01 ", None).await?;
     shop.run_job(
         db,
@@ -219,7 +287,8 @@ pub(crate) async fn run(
 
     println!("== 10. Offcut returned in a later run is valued as the job drew it");
     let bar = shop.material(db, "BAR-RETURN", stores.length_unit).await?;
-    shop.receive(db, bar, stores.rack, "4000", "0.20").await?;
+    shop.receive(db, bar, stores.rack, "4000", "0.20", None)
+        .await?;
     let ret = shop.job(db, "MO-RET-01", None).await?;
     shop.run_job(
         db,
@@ -306,5 +375,149 @@ pub(crate) async fn run(
             && amounts(&wip_events_for_order(db, repair).await?)
                 == vec![relief("order_ended", "-12.50")],
     )?;
-    Ok(())
+
+    revised_draws(db, &shop, stores).await?;
+    closed_month(db, &shop, stores).await
+}
+
+fn offcut(item: i64, location: i64, quantity: &str) -> Value {
+    json!([{"item_id": item, "location_id": location, "quantity": quantity, "observation": "measured", "output_role": "offcut"}])
+}
+
+/// Stock value and the job's material cost.
+type Figures = (bilibi_factory_inventory::Decimal, String);
+
+fn figures(value: &str, cost: &str) -> Figures {
+    (dec(value), cost.to_owned())
+}
+
+async fn revised_draws(db: &mut Db, shop: &Shop<'_>, stores: &Stores) -> Result<(), Error> {
+    println!("== 12. A revised draw cost reprices the returned offcuts");
+    let bar = shop.material(db, "BAR-REVISE", stores.length_unit).await?;
+    let receipt = shop
+        .receive(db, bar, stores.rack, "4000", "0.20", None)
+        .await?;
+    // The return is recorded in a later run than the draw.
+    let later = shop.job(db, "MO-REV-01", None).await?;
+    let cut = draw(bar, stores.rack, "3000");
+    shop.run_job(db, later, "mo-rev-01-cut", cut, json!([]))
+        .await?;
+    let back = offcut(bar, stores.offcuts, "1800");
+    shop.run_job(db, later, "mo-rev-01-return", json!([]), back)
+        .await?;
+    shop.end(db, later).await?;
+    // The return is recorded with the draw.
+    let same = shop.job(db, "MO-REV-02", None).await?;
+    let cut = draw(bar, stores.rack, "500");
+    let back = offcut(bar, stores.offcuts, "200");
+    shop.run_job(db, same, "mo-rev-02", cut, back).await?;
+    // A return whose cost the person typed keeps it.
+    let other = shop.material(db, "BAR-TYPED", stores.length_unit).await?;
+    let other_receipt = shop
+        .receive(db, other, stores.rack, "1000", "0.20", None)
+        .await?;
+    let typed = shop.job(db, "MO-REV-03", None).await?;
+    let cut = draw(other, stores.rack, "100");
+    let mut back = offcut(other, stores.offcuts, "50");
+    back[0]["unit_cost"] = json!("0.10");
+    shop.run_job(db, typed, "mo-rev-03", cut, back).await?;
+
+    shop.revise(db, "basis-bar-revise", &receipt, "0.25", None)
+        .await?;
+    let later_figures = shop.figures(db, bar, later).await?;
+    verify(
+        "Later-run return follows the revised draw: job cost 300.00",
+        later_figures.1 == "300.00",
+    )?;
+    let same_figures = shop.figures(db, bar, same).await?;
+    verify(
+        "Same-run return follows the revised draw: job cost 75.00",
+        same_figures.1 == "75.00",
+    )?;
+    // 4000 at 0.25, less 3500 drawn, plus 1800 and 200 back at 0.25.
+    verify(
+        "Stock value is 625.00, the 2,500 mm left at 0.25",
+        same_figures.0 == dec("625.00"),
+    )?;
+    shop.revise(db, "basis-bar-typed", &other_receipt, "0.25", None)
+        .await?;
+    // The typed 5.00 pools with the day's receipt, so the draw takes 24.29.
+    let typed_figures = shop.figures(db, other, typed).await?;
+    verify(
+        "A typed return keeps 5.00: job cost 19.29 and stock value 230.71",
+        typed_figures == figures("230.71", "19.29"),
+    )?;
+    let mut events = Vec::new();
+    for _ in 0..80 {
+        events = wip_events_for_order(db, later).await?;
+        if events.len() > 1 {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(150)).await;
+    }
+    verify(
+        "The ended job relieves only the 60.00 it still carries",
+        amounts(&events)
+            == vec![
+                relief("order_ended", "-240.00"),
+                relief("cost_adjustment", "-60.00"),
+            ],
+    )
+}
+
+async fn closed_month(db: &mut Db, shop: &Shop<'_>, stores: &Stores) -> Result<(), Error> {
+    println!("== 13. A closed month's recalculation reprices the returned offcut");
+    let day = jiff::Zoned::now()
+        .date()
+        .first_of_month()
+        .yesterday()?
+        .first_of_month()
+        .saturating_add(jiff::Span::new().days(14));
+    let (year, month) = (i32::from(day.year()), i32::from(day.month()));
+    let at = |hour: i8| format!("{day}T{hour:02}:00:00Z");
+    let bar = shop.material(db, "BAR-CLOSED", stores.length_unit).await?;
+    let received = SystemTime::from(at(1).parse::<jiff::Timestamp>()?);
+    let receipt = shop
+        .receive(db, bar, stores.rack, "1000", "0.20", Some(received))
+        .await?;
+    let job = shop.job(db, "MO-CLOSED-01", None).await?;
+    let cut = draw(bar, stores.rack, "600");
+    shop.run_job_at(db, job, "mo-closed-01-cut", &at(2), cut, json!([]))
+        .await?;
+    let back = offcut(bar, stores.offcuts, "400");
+    shop.run_job_at(db, job, "mo-closed-01-return", &at(3), json!([]), back)
+        .await?;
+
+    for (run, note, expected) in [(1, None, 0), (2, Some("Supplier invoice"), 2)] {
+        if run == 2 {
+            shop.revise(db, "basis-bar-closed", &receipt, "0.30", Some("Invoice"))
+                .await?;
+        }
+        let preview = shop
+            .inventory
+            .preview_period_closing(db, &shop.manager.scope, 1, year, month)
+            .await?;
+        verify(
+            &format!("run {run} plans {expected} adjustment(s)"),
+            preview.adjustments.len() == expected,
+        )?;
+        shop.inventory
+            .close_period(
+                db,
+                &shop.manager.scope,
+                1,
+                &ClosePeriodRequest {
+                    request_id: format!("close-follow-up-{run}"),
+                    period_year: year,
+                    period_month: month,
+                    preview_digest: preview.preview_digest,
+                    note: note.map(str::to_owned),
+                },
+            )
+            .await?;
+    }
+    verify(
+        "Recalculated month: stock value 240.00 and job cost 60.00",
+        shop.figures(db, bar, job).await? == figures("240.00", "60.00"),
+    )
 }

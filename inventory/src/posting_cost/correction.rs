@@ -92,6 +92,7 @@ pub(super) async fn plan_correction_costs(
             unit_cost,
             extended_cost: row.get(0),
             explicit_extended_cost: Some(row.get(3)),
+            follows_draws: false,
         });
     }
     planned.sort_by_key(|c| c.entry_position);
