@@ -338,7 +338,10 @@ async fn accept_return(
            receipt_id,receipt_number,receipt_line_id,order_id,order_line_id,
            description,unit_code,received_quantity,rejected_quantity)
          VALUES($1,$2,$3,$4,'return',$5::text::timestamptz,$6,$7,$8,$9,$10,
-                $11,$12,$13::text::numeric,0)
+                COALESCE((SELECT description FROM factory_inventory_purchase_receipts
+                   WHERE tenant_id=$1 AND company_id=$2 AND order_id=$9 AND order_line_id=$10
+                     AND kind='receipt' ORDER BY id DESC LIMIT 1),'Returned goods'),
+                $11,$12::text::numeric,0)
          ON CONFLICT DO NOTHING RETURNING id",
             &[
                 &tenant,
@@ -351,7 +354,6 @@ async fn accept_return(
                 &line,
                 &order,
                 &order_line,
-                &format!("Purchase order line {order_line}"),
                 &unit,
                 &quantity.to_string(),
             ],

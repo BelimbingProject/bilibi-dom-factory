@@ -263,12 +263,7 @@ impl Write {
                     .await
                     .map_err(refuse)?;
                 json!({
-                    "summary": format!(
-                        "Retry purchase receipt #{} line {} (status: {})",
-                        saved.receipt_number,
-                        saved.line_number,
-                        saved.status.as_str()
-                    ),
+                    "summary": format!("Retry {} ({})",saved.document(),saved.status.as_str()),
                     "record": receipt_json(&saved, review),
                 })
             }
@@ -279,10 +274,7 @@ impl Write {
                     .await
                     .map_err(refuse)?;
                 json!({
-                    "summary": format!(
-                        "Dismiss receiving exception for receipt #{} line {}",
-                        saved.receipt_number, saved.line_number
-                    ),
+                    "summary": format!("Dismiss exception for {}",saved.document()),
                     "record": receipt_json(&saved, review),
                 })
             }
@@ -558,6 +550,6 @@ inventory::submit! { Contribution::new(DEFINITIONS, "factory/inventory.receiving
         summary: "Automatic stock intake from Supply Chain goods receipts, lot tracking, reversals and exception resolution.",
         keywords: &["receiving", "purchase receipt", "exception", "lot_tracked", "reversal", "inventory"],
         capability: VALUATION_VIEW,
-        body: "Inventory subscribes to Supply Chain receiving events (goods_received and receipt_reversed) and stocks accepted quantities automatically. Materials flagged lot_tracked always create a lot identity (from the receipt's lot code when present, otherwise numbered automatically); non-lot-tracked materials receive unidentified stock. Reversals post a Correction against the original stocked receipt.\n\nLines that cannot be resolved automatically (unknown item/SKU, missing receiving location, unit without conversion, currency mismatch, or reversal with insufficient stock) land in exception status and appear on Stock -> Receiving exceptions and via factory.inventory.purchase_receipt.list(status: \"exception\"). Fix the underlying catalog or location setting (such as factory.inventory.receiving_location.configure) and call factory.inventory.purchase_receipt.retry (optionally overriding item_id, location_id, unit_id, lot_code or unit_cost), or dismiss an unrecoverable exception with factory.inventory.purchase_receipt.acknowledge.",
+        body: "Inventory subscribes to Supply Chain receiving events (goods_received and receipt_reversed) and stocks accepted quantities automatically. Materials flagged lot_tracked always create a lot identity (from the receipt's lot code when present, otherwise numbered automatically); non-lot-tracked materials receive unidentified stock. Reversals and purchase returns (goods_returned) correct the original stocked receipt. Check the receipts and remaining stock before retrying a purchase return without overrides.\n\nLines that cannot be resolved automatically (unknown item/SKU, missing receiving location, unit without conversion, currency mismatch, or reversal with insufficient stock) land in exception status and appear on Stock -> Receiving exceptions and via factory.inventory.purchase_receipt.list(status: \"exception\"). Fix the underlying catalog or location setting (such as factory.inventory.receiving_location.configure) and call factory.inventory.purchase_receipt.retry (optionally overriding item_id, location_id, unit_id, lot_code or unit_cost), or dismiss an unrecoverable exception with factory.inventory.purchase_receipt.acknowledge.",
     }],
 }) }

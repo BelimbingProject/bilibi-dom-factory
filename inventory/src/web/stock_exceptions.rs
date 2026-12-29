@@ -672,7 +672,7 @@ impl ReceivingExceptions {
                 };
                 self.acknowledge_modal = Some(AcknowledgeForm {
                     id: row.id,
-                    document: super::stock_exceptions_view::document(&row)?,
+                    document: row.document(),
                     reason: field(value, "reason").unwrap_or_default().to_owned(),
                     errors: ModalErrors::default(),
                 });

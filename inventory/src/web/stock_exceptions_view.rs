@@ -185,21 +185,6 @@ pub(super) async fn render_tab(
     Ok(out)
 }
 
-pub(super) fn document(row: &PurchaseReceipt) -> Result<String> {
-    let kind = match row.kind {
-        PurchaseReceiptKind::Receipt => "Receipt",
-        PurchaseReceiptKind::Reversal => "Reversal",
-        PurchaseReceiptKind::Return => {
-            return Ok(format!("Purchase return #{}", row.receipt_number))
-        }
-    };
-    Ok(format!(
-        "{kind} #{} · Line {}",
-        row.receipt_number,
-        row.line_number.ok_or(Error::Invalid)?
-    ))
-}
-
 fn render_row(
     row: &PurchaseReceipt,
     display: &bilibi_datetime::DisplayContext,
@@ -211,7 +196,7 @@ fn render_row(
     let can_dismiss = rights.can_dismiss_priced();
     let can_post_retry = rights.can_post_priced();
     let id_str = row.id.to_string();
-    let title = document(row)?;
+    let title = row.document();
     let receipt_cell = if compact || row.kind == PurchaseReceiptKind::Return {
         Cell::text(title)
     } else {

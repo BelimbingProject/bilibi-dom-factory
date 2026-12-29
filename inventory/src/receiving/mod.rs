@@ -167,6 +167,19 @@ pub struct PurchaseReceipt {
 }
 
 impl PurchaseReceipt {
+    pub(crate) fn document(&self) -> String {
+        let kind = match self.kind {
+            PurchaseReceiptKind::Receipt => "Receipt",
+            PurchaseReceiptKind::Reversal => "Reversal",
+            PurchaseReceiptKind::Return => "Purchase return",
+        };
+        let number = self.receipt_number;
+        match self.line_number {
+            Some(line) => format!("{kind} #{number} · Line {line}"),
+            None => format!("{kind} #{number}"),
+        }
+    }
+
     pub(crate) fn moves_stock(&self) -> bool {
         self.kind == PurchaseReceiptKind::Receipt
             && self
