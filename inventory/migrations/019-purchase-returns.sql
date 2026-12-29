@@ -24,8 +24,6 @@ ALTER TABLE factory_inventory_purchase_receipts
 CREATE UNIQUE INDEX factory_inventory_purchase_returns_line
  ON factory_inventory_purchase_receipts(tenant_id,company_id,receipt_id,receipt_line_id)
  WHERE kind='return';
-CREATE INDEX factory_inventory_purchase_receipts_order_line
- ON factory_inventory_purchase_receipts(tenant_id,company_id,order_id,order_line_id);
-CREATE INDEX factory_inventory_purchase_receipts_source_receipt
- ON factory_inventory_purchase_receipts(tenant_id,company_id,reverses_purchase_receipt_id)
- WHERE status='posted' AND reverses_purchase_receipt_id IS NOT NULL;
+CREATE INDEX factory_inventory_waiting_purchase_returns
+ ON factory_inventory_purchase_receipts(tenant_id,company_id,order_id,order_line_id)
+ WHERE kind='return' AND status='exception' AND exception_code='return_unmatched';
