@@ -283,6 +283,57 @@ Measurement type limits use normalized decimal text in the list and editor, matc
 
 Run `labour-pages` after `floor-pages` on the same disposable database for XP4. It exercises the registered page adapter with real sessions: all three configuration create/edit/activation flows, immutable-field forgery, restricted/stale grants, own and supervisor clocks, retry, finished intervals in company time, corrections and recomputed totals, malformed time and archived company refusals. Set `BILIBI_FLOOR_SERVE=yes APP_ORIGIN=http://localhost:35594 BIND_ADDR=127.0.0.1:35594` to keep that app running for browser proof.
 
+## Line faults
+
+A line fault is one record of a resource that stopped. A person reports it at
+`/factory/faults` (or **Report fault** on the Shop floor); a connected sensor
+reports it over a webhook. Both make the same record, and the resource's
+technician is alerted in Bilibi: a notification and a to-do until it is marked
+fixed. With no technician set, or one who has left or lost the role, the people
+who hold `factory.production-execution.configuration.manage` across the tenant
+and work in that company are alerted instead.
+
+Reading needs `floor.view`. Reporting, fixing, reopening and assigning need
+`factory.production-execution.fault.record`, which the Production job has.
+Connecting or switching a sensor and setting a resource's technician need
+`configuration.manage`. A technician must be an active staff account that can
+open the shop floor and record faults in that company. Assigning a fault for a resource that has
+no technician also keeps that person for the resource's next fault, when the
+person assigning holds `configuration.manage`.
+
+The Home panel **Open faults** lists what is stopped now.
+
+### Sensors
+
+**Faults → Sensors → Connect sensor** gives an address and a key, shown once.
+Sensors send to the tenant's public site (**Administration → Public site**), which
+has to be on.
+
+```sh
+curl -X POST https://<public site>/webhooks/factory-line-fault \
+  -H 'Authorization: Bearer <key>' \
+  -H 'Content-Type: application/json' \
+  -d '{"resource":"L6","state":"fault","message":"Jammed","id":"e-1"}'
+```
+
+Only `resource` (a resource code) is required. `state` is `fault` (default) or
+`clear`; `message` is what is wrong; `id` makes a repeat of the same event do
+nothing. A signal for a resource that already has an open fault adds nothing and
+alerts nobody again. `clear` closes only faults a sensor opened, never one a
+person reported. A code no resource has still opens a fault, so nothing is lost.
+
+Every delivery with a live key is kept and listed under **Signals received**,
+including one that could not be read. `202` means recorded; `403` means the key
+is off or unknown, or the body was not understood; `503` means send it again.
+Signals are not pruned.
+
+### Operations
+
+`factory.production_execution.fault.list|get|report|fix|reopen|assign`,
+`fault_technician.list|set`, `fault_sensor.list|create|update` and
+`fault_signal.list` run the same facade methods as the pages. The guide is
+`factory.production_execution.faults`.
+
 ## Reviewed production operations (H6)
 
 H6 adds headless order creation, lifecycle transitions, live completion and hold-override reads through the Platform agent registry and reviewed safe-write plans (shared with the Production Orders UI via `PageContracts`). It retains the facade's existing capability checks and private Inventory posting authority. Prerequisites that need generated IDs (a new order or output identity) must be committed in a separate plan before referring to them. Plans commit atomically but preview each operation against committed data, not earlier speculative operations.
@@ -322,6 +373,13 @@ Run `lifecycle-and-editor` from `fixtures/walkthrough` on a freshly migrated dis
 
 
 ## Upgrade notes for agents
+
+Line faults add migration `factory-production-execution-012-faults` (new tables
+only) and the capability `factory.production-execution.fault.record`, which the
+Production job and Tenant Owner now hold. Production Execution now depends on
+`base/dashboard`, `base/integration`, `base/notifications` and `base/public`;
+a composition that selects modules must include them. To let a sensor report,
+turn on the public site, then connect the sensor under Faults → Sensors.
 
 `factory.production_execution.operation.complete` takes what the Record operation execution screen takes, and refuses any other key by name. Remove these from requests: `source`, `operator_type`, `operator_id`; `hold_override.evidence`, `occurred_at` and `approver`; line `unit_id`, `conversion_version` and `evidence`; output `identity_id` and `identity.dimensions`; and `variance.units`. Give quantities in each item's native unit and use `variance.shared`. Loaders and the Rust facade are unchanged.
 

@@ -215,6 +215,7 @@ impl Floor {
             caps::MEASUREMENT_CORRECT,
             caps::LABOUR_RECORD,
             caps::LABOUR_MANAGE,
+            caps::FAULT_RECORD,
         ] {
             if s::can(db, scope, cap).await? {
                 self.allowed.insert(cap);

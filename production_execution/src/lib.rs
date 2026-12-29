@@ -18,6 +18,11 @@ mod completion;
 mod completion_holds;
 mod contributions;
 mod error;
+mod fault_agent;
+mod fault_alerts;
+mod fault_signals;
+mod fault_technicians;
+mod faults;
 mod formula_variance;
 mod import;
 mod labour;
@@ -38,6 +43,9 @@ pub mod wip_relief;
 mod wip_relief_worker;
 
 pub use error::Error;
+pub use fault_signals::{Outcome, Sensor, Signal, SignalPage};
+pub use fault_technicians::ResourceTechnician;
+pub use faults::{Assignment, Fault, FaultFilter, FaultPage, FaultStatus, NewFault};
 pub use import::Importer;
 pub use model::{
     AcceptanceWithdrawal, Approver, Completion, Execution, ExecutionPage, HoldOverride,
@@ -51,6 +59,7 @@ pub use wip_relief::WIP_COST_POSTED_EVENT;
 
 const PAGES: &str = "factory/production_execution.pages";
 pub const SERVICE: &str = "factory/production_execution.production_execution";
+const FAULT_WIDGET: &str = "factory/production_execution.fault-widget";
 type Result<T> = std::result::Result<T, Error>;
 
 const DEFAULT_ORDER_LIMIT: i64 = 50;
@@ -74,6 +83,9 @@ pub struct ProductionExecution {
     workflow: Arc<bilibi_workflow::Engine>,
     completer: completion::Completer,
     traveller_layouts: traveller_pdf::TravellerLayouts,
+    notices: Arc<bilibi_notifications::NotificationBoundary>,
+    users: Arc<bilibi_user::UserService>,
+    public: Arc<bilibi_public::Public>,
 }
 
 impl ProductionExecution {
@@ -418,7 +430,7 @@ impl ProductionExecution {
 
 inventory::submit! { Module {
     id: "factory/production_execution", layer: Layer::Domains,
-    dependencies: &["base/agent_api","base/artifacts","base/branding","base/events","base/grid","base/party_ids","base/principal_directory","base/queue","base/records","base/settings","base/templates","base/authz","base/database","base/datetime","base/locale","base/menu","base/module_registry","base/tenancy","base/ui","base/workflow","core/company","core/currency","core/product","core/user","factory/inventory","factory/product_definition"],
+    dependencies: &["base/agent_api","base/artifacts","base/branding","base/dashboard","base/events","base/grid","base/integration","base/notifications","base/party_ids","base/public","base/principal_directory","base/queue","base/records","base/settings","base/templates","base/authz","base/database","base/datetime","base/locale","base/menu","base/module_registry","base/tenancy","base/ui","base/workflow","core/company","core/currency","core/product","core/user","factory/inventory","factory/product_definition"],
     migrations: &[("factory-production-execution-001-orders-executions",include_str!("../migrations/001-orders-executions.sql")),
         ("factory-production-execution-002-shop-floor-capture",include_str!("../migrations/002-shop-floor-capture.sql")),
         ("factory-production-execution-003-execution-range-index",include_str!("../migrations/003-execution-range-index.sql")),
@@ -431,7 +443,8 @@ inventory::submit! { Module {
         ("factory-production-execution-008-sales-line-replays",include_str!("../migrations/008-sales-line-replays.sql")),
         ("factory-production-execution-009-sales-event-date",include_str!("../migrations/009-sales-event-date.sql")),
         ("factory-production-execution-010-wastage-source",include_str!("../migrations/010-wastage-source.sql")),
-        ("factory-production-execution-011-order-acceptance",include_str!("../migrations/011-order-acceptance.sql"))],
+        ("factory-production-execution-011-order-acceptance",include_str!("../migrations/011-order-acceptance.sql")),
+        ("factory-production-execution-012-faults",include_str!("../migrations/012-faults.sql"))],
     services: &[Service { id:SERVICE, factory: |services| {
         let mutations: Arc<MutationBoundary> = services.get("base/database.mutations")?;
         let inventory: Arc<Inventory> = services.get(bilibi_factory_inventory::SERVICE)?;
@@ -451,7 +464,13 @@ inventory::submit! { Module {
                 settings: services.get("base/settings.store")?,
                 products,
             },
+            notices: services.get("base/notifications.sink")?,
+            users: services.get("core/user.accounts")?,
+            public: services.get(bilibi_public::SERVICE)?,
         });
+        services
+            .get::<bilibi_notifications::NotificationBoundary>("base/notifications.sink")?
+            .register_todos(Arc::new(fault_alerts::Todos))?;
         agent_operations::bind(owner.clone())?;
         Ok(owner)
     } }, Service { id: wip_relief::WORKER_SERVICE, factory: |services| {
@@ -463,13 +482,24 @@ inventory::submit! { Module {
                 artifacts: services.get("base/artifacts.store")?,
             })
         )))
-    } }, Service { id:PAGES, factory: |services| Ok(Arc::new(bilibi_ui::page::PageService::<Scope, bilibi_database::Error>(Arc::new(web::Pages {
+    } }, Service { id:fault_signals::WEBHOOK_SERVICE, factory: |services| {
+        Ok(Arc::new(bilibi_integration::webhooks::WebhookService(Arc::new(fault_signals::SignalWebhook {
+            owner: services.get(SERVICE)?,
+        }))))
+    } }, Service { id:FAULT_WIDGET, factory: |services| Ok(Arc::new(bilibi_ui::page::PageService::<Scope, bilibi_database::Error>(Arc::new(web::FaultWidget {
+        execution: services.get(SERVICE)?,
+        product_definition: services.get(bilibi_factory_product_definition::SERVICE)?,
+        directory: services.get("base/principal_directory.directory")?,
+        display: services.get("base/datetime.display")?,
+        locales: services.get("base/locale.locales")?,
+    })))) }, Service { id:PAGES, factory: |services| Ok(Arc::new(bilibi_ui::page::PageService::<Scope, bilibi_database::Error>(Arc::new(web::Pages {
         execution: services.get(SERVICE)?,
         inventory: services.get(bilibi_factory_inventory::SERVICE)?,
         product_definition: services.get(bilibi_factory_product_definition::SERVICE)?,
         products: services.get(bilibi_product::SERVICE)?,
         contracts: services.get(bilibi_agent_api::page::SERVICE)?,
         panels: web::record_panels()?,
+        fault_panels: web::fault_panels()?,
         directory: services.get("base/principal_directory.directory")?,
         display: services.get("base/datetime.display")?,
         locales: services.get("base/locale.locales")?,

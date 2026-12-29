@@ -6,6 +6,9 @@ use bilibi_database::Error as DatabaseError;
 pub enum Error {
     #[error("{0}")]
     Capture(&'static str),
+    /// A line-fault refusal, worded for the person.
+    #[error("{0}")]
+    Fault(&'static str),
     #[error("Order not found")]
     OrderNotFound,
     #[error("Invalid order status transition")]

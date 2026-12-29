@@ -28,6 +28,12 @@ pub(crate) const LABOUR_RECORD: &str = "factory.production-execution.labour.reco
 pub(crate) const LABOUR_MANAGE: &str = "factory.production-execution.labour.manage";
 pub(crate) const MEASUREMENT_RECORD: &str = "factory.production-execution.measurement.record";
 pub(crate) const MEASUREMENT_CORRECT: &str = "factory.production-execution.measurement.correct";
+/// Reporting, assigning and fixing line faults.
+pub(crate) const FAULT_RECORD: &str = "factory.production-execution.fault.record";
+/// A sensor's delivery; held by the webhook's principal alone.
+pub(crate) const FAULT_SIGNAL: &str = "factory.production-execution.fault.signal";
+/// The sensors' webhook identifier and its system principal.
+pub(crate) const SIGNAL_PRINCIPAL: &str = "factory-line-fault";
 /// System principal settling custom-job delivery WIP relief jobs.
 pub(crate) const WIP_PRINCIPAL: &str = "factory-production-execution";
 
@@ -45,19 +51,22 @@ const CAPABILITIES: &[&str] = &[
     LABOUR_MANAGE,
     MEASUREMENT_RECORD,
     MEASUREMENT_CORRECT,
+    FAULT_RECORD,
 ];
 inventory::submit! { Contribution::new(VOCABULARY,"factory/production_execution",Provenance {
     module:"factory/production_execution",source:file!(),line:line!(),
 }, &VocabularyContribution {
-    domains:&["factory"],verbs:&["import","accept","override","record","correct","complete"],
+    domains:&["factory"],verbs:&["import","accept","override","record","correct","complete","signal"],
     capabilities:&[C::tenant(COMPLETE),C::tenant(IMPORT),C::tenant(ACCEPT),C::tenant(HOLD_OVERRIDE),C::tenant(FLOOR_VIEW),C::tenant(VIEW),C::tenant(MANAGE),
-        C::tenant(WASTAGE_RECORD),C::tenant(WASTAGE_CORRECT),C::tenant(LABOUR_RECORD),C::tenant(LABOUR_MANAGE),C::tenant(MEASUREMENT_RECORD),C::tenant(MEASUREMENT_CORRECT)],
+        C::tenant(WASTAGE_RECORD),C::tenant(WASTAGE_CORRECT),C::tenant(LABOUR_RECORD),C::tenant(LABOUR_MANAGE),C::tenant(MEASUREMENT_RECORD),C::tenant(MEASUREMENT_CORRECT),
+        C::tenant(FAULT_RECORD),C::tenant(FAULT_SIGNAL)],
     roles:&[
         RoleDefinition::extension("tenant_owner", CAPABILITIES),
-        RoleDefinition {code:"production", name:"Production", description:"Complete operations and record labour, wastage and measurements.", grant_all:false,
-            capabilities:&[FLOOR_VIEW, VIEW, COMPLETE, LABOUR_RECORD, WASTAGE_RECORD, MEASUREMENT_RECORD]},
+        RoleDefinition {code:"production", name:"Production", description:"Complete operations, record labour, wastage and measurements, and report and fix faults.", grant_all:false,
+            capabilities:&[FLOOR_VIEW, VIEW, COMPLETE, LABOUR_RECORD, WASTAGE_RECORD, MEASUREMENT_RECORD, FAULT_RECORD]},
     ],
-    system_principals:&[SystemPrincipalDefinition {name:WIP_PRINCIPAL,capabilities:&[MANAGE]}],
+    system_principals:&[SystemPrincipalDefinition {name:WIP_PRINCIPAL,capabilities:&[MANAGE]},
+        SystemPrincipalDefinition {name:SIGNAL_PRINCIPAL,capabilities:&[FAULT_SIGNAL, FLOOR_VIEW]}],
 }) }
 // Ordinary business jobs: an administrator may maintain these accounts.
 inventory::submit! { Contribution::new(ORDINARY_JOBS,"factory/production_execution",Provenance {
@@ -179,6 +188,68 @@ inventory::submit! { Contribution::new(
     }
 ) }
 
+bilibi_menu::contribute!(
+    "factory/production_execution",
+    bilibi_menu::MenuItem::page("production.factory.faults", "Faults", "/factory/faults")
+        .company_scoped()
+        .under("production")
+        .requires(bilibi_menu::Requirement::Capability(FLOOR_VIEW))
+        .order(15)
+);
+inventory::submit! { Contribution::new(
+    bilibi_module_registry::contributions::ROUTES,"factory/production_execution.faults",
+    Provenance {module:"factory/production_execution",source:file!(),line:line!()},
+    &bilibi_module_registry::contributions::Route { company_scope: bilibi_module_registry::contributions::CompanyScope::Company,
+        method:bilibi_module_registry::contributions::Method::Get,path:"/factory/faults",
+        service:crate::PAGES,operation:"faults",
+        access:bilibi_module_registry::contributions::Access::Capability(FLOOR_VIEW),framed:true,
+    }
+) }
+inventory::submit! { Contribution::new(
+    bilibi_module_registry::contributions::ROUTES,"factory/production_execution.fault",
+    Provenance {module:"factory/production_execution",source:file!(),line:line!()},
+    &bilibi_module_registry::contributions::Route { company_scope: bilibi_module_registry::contributions::CompanyScope::Company,
+        method:bilibi_module_registry::contributions::Method::Get,path:"/factory/faults/{id}",
+        service:crate::PAGES,operation:"fault",
+        access:bilibi_module_registry::contributions::Access::Capability(FLOOR_VIEW),framed:true,
+    }
+) }
+
+// The technician pickers: on a fault, and on a resource's standing choice.
+bilibi_user::declare_staff_assignment!(
+    "factory/production_execution",
+    bilibi_user::StaffAssignment::new(FAULT_RECORD)
+);
+bilibi_user::declare_staff_assignment!(
+    "factory/production_execution",
+    bilibi_user::StaffAssignment::new(MANAGE)
+);
+
+// Open faults on Home.
+bilibi_dashboard::contribute!(
+    "factory/production_execution",
+    bilibi_dashboard::Widget::new(
+        "open-faults",
+        "Open faults",
+        "factory/production_execution.open_faults"
+    )
+    .order(20)
+    .requires(FLOOR_VIEW)
+    .refresh(60_000)
+    .on_default_home()
+);
+inventory::submit! { Contribution::new(
+    EMBEDS, "factory/production_execution.open_faults",
+    Provenance {module:"factory/production_execution",source:file!(),line:line!()},
+    &Embed {
+        slot:"dashboard.open-faults",
+        context:EmbedContext::Dashboard,
+        service:crate::FAULT_WIDGET,
+        operation:"open",
+        access:Access::Capability(FLOOR_VIEW),
+    }
+) }
+
 // Factory's panel on a Commerce Sales Order page: shows linked production
 // orders per line and opens a custom job in one click.
 inventory::submit! { Contribution::new(
@@ -227,6 +298,13 @@ inventory::submit! { Contribution::new(
             ("toggle_active", "factory.production_execution.wastage_reason.update"),
             ("toggle_active", "factory.production_execution.labour_role.update"),
             ("toggle_active", "factory.production_execution.measurement_type.update"),
+            ("report_fault", "factory.production_execution.fault.report"),
+            ("fix_fault", "factory.production_execution.fault.fix"),
+            ("reopen_fault", "factory.production_execution.fault.reopen"),
+            ("assign_technician", "factory.production_execution.fault.assign"),
+            ("set_technician", "factory.production_execution.fault_technician.set"),
+            ("create_sensor", "factory.production_execution.fault_sensor.create"),
+            ("switch_sensor", "factory.production_execution.fault_sensor.update"),
         ],
         pending:bilibi_module_registry::contributions::Pending::None,
     }

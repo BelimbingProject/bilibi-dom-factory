@@ -23,6 +23,10 @@ bilibi-templates.workspace = true
 bilibi-authz.workspace = true
 bilibi-company.workspace = true
 bilibi-currency.workspace = true
+bilibi-dashboard.workspace = true
+bilibi-integration.workspace = true
+bilibi-notifications.workspace = true
+bilibi-public.workspace = true
 bilibi-database.workspace = true
 bilibi-events.workspace = true
 bilibi-grid.workspace = true
@@ -35,7 +39,10 @@ bilibi-user.workspace = true
 bilibi-workflow.workspace = true
 bilibi-factory-inventory = { path = "../inventory" }
 bilibi-factory-product-definition = { path = "../product_definition" }
+data-encoding.workspace = true
+getrandom.workspace = true
 inventory.workspace = true
+sha2.workspace = true
 rust_decimal.workspace = true
 serde.workspace = true
 serde_json.workspace = true

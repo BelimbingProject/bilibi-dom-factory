@@ -7,7 +7,7 @@ use crate::contributions as caps;
 use bilibi_database::{Error, Result};
 use bilibi_datetime::{Format, Precision};
 use bilibi_ui::{
-    Alert, Badge, BadgeKind, Card, Cell, Choice, EmptyState, Field, FilterToolbar, FlexRow,
+    Alert, Badge, BadgeKind, Button, Card, Cell, Choice, EmptyState, Field, FilterToolbar, FlexRow,
     FlexTable, Html, InputKind, ListColumns, PageCounts, Pagination, StatItem, StatStrip,
     StatusKind, TableEmpty, ToolbarControl, NO_FLASH,
 };
@@ -187,9 +187,24 @@ impl Floor {
         if let Some(success) = &self.success {
             flash.success = success;
         }
-        Ok(s::render(s::PageView { body, error, flash })?
-            .as_str()
-            .to_string())
+        let actions = if self.allowed.contains(caps::FAULT_RECORD) {
+            s::render(Button {
+                id: "floor-report-fault",
+                href: "/factory/faults?report=1",
+                body: Html::text("Report fault"),
+                ..Button::default()
+            })?
+        } else {
+            Html::EMPTY
+        };
+        Ok(s::render(s::PageView {
+            actions,
+            body,
+            error,
+            flash,
+        })?
+        .as_str()
+        .to_string())
     }
     pub(super) fn instant(&self, id: &str, at: jiff::Timestamp) -> Result<Html> {
         s::render(s::InstantView {

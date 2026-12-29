@@ -106,19 +106,67 @@ impl ProductDefinition {
         ids: &[i64],
     ) -> Result<Vec<Resource>> {
         let client = db.get().await.map_err(bilibi_database::Error::from)?;
-        match bilibi_company::authorize_work_target(&**client, scope, company, contributions::VIEW)
-            .await
-        {
-            Ok(_) => {}
-            Err(bilibi_database::Error::Forbidden) => {
-                bilibi_company::authorize_work_target(&**client, scope, company, FLOOR_VIEW)
-                    .await?;
-            }
-            Err(error) => return Err(error.into()),
-        }
+        definition_or_floor(&**client, scope, company).await?;
         let mut unique: Vec<i64> = ids.iter().copied().filter(|id| *id > 0).collect();
         unique.sort_unstable();
         unique.dedup();
         store::list_by_ids(&**client, scope, company, Kind::Resource, &unique).await
     }
+    /// [`search_resources`](Self::search_resources) for shop-floor work such
+    /// as a line fault, which the floor view also allows.
+    pub async fn search_floor_resources(
+        &self,
+        db: &bilibi_database::Db,
+        scope: &Scope,
+        company: i64,
+        search: &str,
+        selected: &[i64],
+        limit: i64,
+    ) -> Result<Vec<Resource>> {
+        let limit = match limit {
+            n @ 1..=500 => n,
+            _ => return Err(bilibi_database::Error::Invalid.into()),
+        };
+        let client = db.get().await.map_err(bilibi_database::Error::from)?;
+        definition_or_floor(&**client, scope, company).await?;
+        store::search_resources(&**client, scope, company, search, selected, limit).await
+    }
+    /// One resource on a sibling's connection, for shop-floor work.
+    pub async fn floor_resource_on(
+        &self,
+        client: &(impl tokio_postgres::GenericClient + Sync),
+        scope: &Scope,
+        company: i64,
+        id: i64,
+    ) -> Result<Resource> {
+        definition_or_floor(client, scope, company).await?;
+        store::fetch(client, scope, company, Kind::Resource, id).await
+    }
+    /// The active resource a machine or a person named by its code. Letter case
+    /// is ignored when only one code matches that way.
+    pub async fn floor_resource_by_code_on(
+        &self,
+        client: &(impl tokio_postgres::GenericClient + Sync),
+        scope: &Scope,
+        company: i64,
+        code: &str,
+    ) -> Result<Option<Resource>> {
+        definition_or_floor(client, scope, company).await?;
+        store::resource_by_code(client, scope, company, code).await
+    }
+}
+
+async fn definition_or_floor(
+    client: &(impl tokio_postgres::GenericClient + Sync),
+    scope: &Scope,
+    company: i64,
+) -> Result<()> {
+    match bilibi_company::authorize_work_target(client, scope, company, contributions::VIEW).await {
+        Ok(_) => {}
+        Err(bilibi_database::Error::Forbidden) => {
+            bilibi_company::authorize_work_target(client, scope, company, FLOOR_VIEW).await?;
+        }
+        Err(error) => return Err(error.into()),
+    }
+    Ok(())
 }

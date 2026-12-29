@@ -117,6 +117,7 @@ pub(super) fn draft(keys: &[(&str, &str)]) -> HashMap<String, String> {
 #[derive(Template)]
 #[template(path = "floor.html")]
 pub(super) struct PageView<'a> {
+    pub(super) actions: Html,
     pub(super) body: Html,
     pub(super) error: Html,
     pub(super) flash: bilibi_ui::FlashMap<'a>,
