@@ -93,7 +93,7 @@ pub(super) async fn render_tab(
                     "search",
                     "Search receipts and returns",
                     &form["search"],
-                    "Search by receipt, return, PO, SKU or exception",
+                    "Search receipts and returns",
                 ),
                 ToolbarControl::select(
                     "exceptions-status",
