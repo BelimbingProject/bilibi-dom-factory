@@ -128,15 +128,23 @@ impl Floor {
                                 ("Product", &balance.product),
                                 ("Trim", &balance.trim),
                                 ("Waste", &balance.waste),
-                                ("Included wastage", &balance.wastage),
                                 ("Variance", &balance.variance),
                             ]
                             .into_iter()
                             .map(|(label, value)| {
-                                StatItem::number(
+                                let stat = StatItem::number(
                                     label,
                                     format!("{} {}", s::quantity(value), balance.unit.code),
-                                )
+                                );
+                                if label == "Waste" {
+                                    stat.detail(format!(
+                                        "Includes {} {} of recorded wastage",
+                                        s::quantity(&balance.wastage),
+                                        balance.unit.code
+                                    ))
+                                } else {
+                                    stat
+                                }
                             })
                             .collect(),
                         })?);
@@ -297,9 +305,15 @@ impl Floor {
             s::get(d, "reason_id"),
             "Add a reason under Wastage reasons.",
         )?);
+        let quantity_label = self
+            .lines
+            .iter()
+            .find(|l| l.key == s::get(d, "line"))
+            .map(|line| format!("Quantity ({})", line.unit))
+            .unwrap_or_else(|| "Quantity".into());
         let after = vec![
             numeric(
-                s::field("wastage", "quantity", "Quantity (native unit)", d).required(),
+                s::field("wastage", "quantity", &quantity_label, d).required(),
                 "decimal",
             ),
             s::select(
