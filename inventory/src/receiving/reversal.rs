@@ -121,7 +121,7 @@ async fn execute_reversal(
                     code: "already_reversed",
                     field: "purchase_receipt",
                     message: format!(
-                        "Original goods receipt #{} line {} has already been reversed.",
+                        "Check the posted return or reversal for receipt #{} line {}.",
                         orig.receipt_number,
                         orig.line_number.expect("Receiving document")
                     ),
@@ -146,8 +146,16 @@ async fn execute_reversal(
                 .recorded_quantity
                 .ok_or_else(|| Blocker::Fatal(invalid("quantity", "missing recorded quantity")))?;
             let (quantity, unit_cost, extended_cost) = if returning {
-                let cost =
-                    returns::cost(tx, inventory, scope, stock_entry, prior, received_qty).await?;
+                let cost = returns::cost(
+                    tx,
+                    inventory,
+                    scope,
+                    &orig,
+                    stock_entry,
+                    prior,
+                    received_qty,
+                )
+                .await?;
                 (received_qty, None, Some(cost))
             } else {
                 let (rate, total) = reversal_cost(stock_entry);
