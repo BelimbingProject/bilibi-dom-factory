@@ -353,7 +353,7 @@ fn wastage_record_input() -> Value {
             "quantity",
             "observation",
         ],
-        json!({"company_id":ident(),"execution_id":ident(),"request_id":text(),"reason_id":ident(),"item_id":ident(),"location_id":nullable_id(),"identity_id":nullable_id(),"quantity":text(),"observation":{"type":"string"},"note":text(),"occurred_at":{"type":"string","nullable":true,"description":"When the wastage happened, as a date-time with offset, not before the run started. Omit it for now."}}),
+        json!({"company_id":ident(),"execution_id":ident(),"request_id":text(),"reason_id":ident(),"item_id":ident(),"location_id":nullable_id(),"identity_id":nullable_id(),"source_entry_id":nullable_id(),"quantity":text(),"observation":{"type":"string"},"note":text(),"occurred_at":{"type":"string","nullable":true,"description":"When the wastage happened, as a date-time with offset, not before the run started. Omit it for now."}}),
     )
 }
 fn wastage_correct_input() -> Value {

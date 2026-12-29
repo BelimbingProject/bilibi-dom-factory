@@ -344,14 +344,7 @@ async fn main() -> Result<(), Error> {
         "wastage",
         &[
             ("request_id", json!("xp3-page-waste")),
-            (
-                "line",
-                json!(format!(
-                    "{}:{}",
-                    output.item_id.unwrap(),
-                    output.identity_id.unwrap()
-                )),
-            ),
+            ("line", json!(output.id.to_string())),
             ("quantity", json!("1")),
             ("reason_id", json!(id(&reason).to_string())),
             ("observation", json!("counted")),

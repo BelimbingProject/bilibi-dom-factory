@@ -47,7 +47,7 @@ impl Table {
                 "tenant_id,company_id,code,label,active,value_type,unit,minimum,maximum,target"
             }
             Self::Wastage => {
-                "tenant_id,company_id,order_id,execution_id,request_id,request_fingerprint,reason_id,item_id,location_id,identity_id,quantity,unit_id,observation,note,occurred_at,inventory_transaction_id,corrects_id,correction_reason,recorded_by_type,recorded_by_id,recorded_by_acting_for_user_id"
+                "tenant_id,company_id,order_id,execution_id,request_id,request_fingerprint,reason_id,item_id,location_id,identity_id,source_entry_id,quantity,unit_id,observation,note,occurred_at,inventory_transaction_id,corrects_id,correction_reason,recorded_by_type,recorded_by_id,recorded_by_acting_for_user_id"
             }
             Self::Labour => {
                 "tenant_id,company_id,order_id,execution_id,request_id,request_fingerprint,worker_user_id,role_id,started_at,stopped_at,note,corrects_id,correction_reason,recorded_by_type,recorded_by_id,recorded_by_acting_for_user_id,stopped_by_type,stopped_by_id,stopped_by_acting_for_user_id"
