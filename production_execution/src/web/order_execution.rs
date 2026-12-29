@@ -675,6 +675,15 @@ impl ExecutionDraft {
             }
             return human;
         }
+        if message.starts_with("Start time") {
+            push_error(
+                &mut self.summary,
+                &mut self.errors,
+                "exec-started-at",
+                message,
+            );
+            return message.to_owned();
+        }
         self.summary.push("exec-evidence", message);
         message.to_owned()
     }

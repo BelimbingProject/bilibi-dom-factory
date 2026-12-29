@@ -471,10 +471,7 @@ impl ProductionExecution {
         if current.status != from {
             return Err(Error::InvalidOrderTransition);
         }
-        if current.origin == Source::Import
-            && from == OrderStatus::Created
-            && to == OrderStatus::Released
-        {
+        if current.awaits_acceptance() {
             return Err(Error::Invalid {
                 field: "Order",
                 message: "was imported and cannot be released here.",

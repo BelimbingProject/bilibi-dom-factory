@@ -155,3 +155,8 @@ path = "src/sales_line_cost.rs"
 [[bin]]
 name = "job-roles"
 path = "src/job_roles.rs"
+
+# Imported order acceptance, withdrawal and guarded local work. Serves the app when BILIBI_ACCEPTANCE_SERVE=yes.
+[[bin]]
+name = "order-acceptance"
+path = "src/order_acceptance.rs"

@@ -24,7 +24,7 @@ On upgrade, assign Production to operators. Give order controllers `factory.prod
   `sales_order_line_number`), or both, plus optional ad-hoc `work_plan.steps`
   and `work_plan.target_unit_code`; no Core product, Inventory item, Formula or
   Routing setup is needed. Orders start in `Created` (`version = 1`).
-- `release_order`, `start_order`, `end_order`: audited lifecycle transitions (`Created -> Released -> Started -> Ended`) routed through `base/workflow` (`factory.production_order` `SubjectAdapter` and `Flow`, seeded by `factory-production-order-flow-v1` via `bilibi_workflow::FLOW_SEEDS`), recording `released_at`, `started_at`, and `ended_at` with optional `expected_version` optimistic concurrency fencing (`Conflict` on mismatch), append-only status history (`Engine::history` / `order_history`), stage turnaround times (`tat`), and transition outbox records. Ending an order closes it against further live operation completions (`Order is ended`) and, for a custom job, relieves 100% of any remaining unabsorbed Work in Progress to `cost_of_goods_sold` (`factory/production_execution.wip_cost_posted` version 1). An imported order is not released here (`Order was imported and cannot be released here.`); its Created stage shows as Imported.
+- `release_order`, `start_order`, `end_order`: audited lifecycle transitions (`Created -> Released -> Started -> Ended`) routed through `base/workflow` (`factory.production_order` `SubjectAdapter` and `Flow`, seeded by `factory-production-order-flow-v1` via `bilibi_workflow::FLOW_SEEDS`), recording `released_at`, `started_at`, and `ended_at` with optional `expected_version` optimistic concurrency fencing (`Conflict` on mismatch), append-only status history (`Engine::history` / `order_history`), stage turnaround times (`tat`), and transition outbox records. Ending an order closes it against further live operation completions (`Order is ended`) and, for a custom job, relieves 100% of any remaining unabsorbed Work in Progress to `cost_of_goods_sold` (`factory/production_execution.wip_cost_posted` version 1). An imported order is not released here (`Order was imported and cannot be released here.`) and its Created stage shows as Imported, until someone [accepts it as local work](#accepting-an-imported-order).
 - `get_order`, `get_order_traveller` (returns `(Order, Traveller)` with frozen issuer, target quantity/unit, due date, and ordered `TravellerStep` routing or custom step instructions), `list_orders`, `list_orders_filtered` (newest first, optional status/kind/search filters across code, description, demand reference and sales order number, plus pagination), `list_staged_sales_order_lines`, `list_orders_for_sales_order`, `order_cost_summary` and `list_order_wip_reliefs` (both require `factory.inventory.valuation.view` in addition to `floor.view`), `order_history`, `list_executions` (most recently completed first; 100 by default, at most 500), `get_execution`.
 - `complete_operation(order, Source, Completion)`: one routed or custom operation, live
   or imported. Both validate and post identically; an import needs
@@ -84,6 +84,43 @@ After updating and proving the complete import, read and retry flow, remove the 
 
 The Platform pin includes SP1's named system-principal `Scope`. Run the `production-execution` walkthrough on a fresh database to exercise an import-only principal, all four import reads, exact old conversion versions, revocation, deleted/foreign company refusals and archived-company evidence reads, ordinary-path refusals, output lots and units, transforms, consumption, holds and rollback.
 
+## Accepting an imported order
+
+An order that is still open when a company moves to Bilibi can continue here. A supervisor reviews what is left to make and accepts the order. It keeps its number, plan, imported runs and imported origin, and then follows the ordinary Release, Start, Record and End flow. Accepting moves no stock.
+
+The extension that manages the import owns the screen or command for this. It calls Factory in its own transaction, so its evidence and Factory's acceptance save together or not at all:
+
+```rust
+let new = NewAcceptance {
+    acceptance_id: "handover:1042".into(), // company-unique retry key, at most 240 bytes
+    expected_revision: order.acceptance_revision,
+    remaining_quantity: "60".into(),
+    unit_id,
+    live_from,                             // the handover time
+    reason: "60 kg still to make".into(),
+    evidence: "Shift list 7, line 1".into(),
+};
+let (acceptance, created) = production_execution
+    .accept_imported_order_in(&mut tx, scope, company_id, order.id, &new)
+    .await?;
+```
+
+- **Who.** The caller needs both `factory.production-execution.imported-order.accept` and `factory.production-execution.configuration.manage`, plus `factory.inventory.configuration.view` to read the unit, and must be a signed-in person. System accounts and impersonated sessions are refused, whatever they hold. An AI connection is recorded as acting for its user.
+- **What is saved.** The person, reason, evidence reference, time, approved remaining quantity and unit, `live_from` and a revision number. `factory_production_order_acceptances` is append-only and audited. `Order::accepted` and `Order::acceptance_revision` show the current state; `get_order_acceptance` (`floor.view`) and the `order.get` agent read return the details.
+- **Retries.** The same `acceptance_id` with the same details returns the original decision with `created = false`, even after a withdrawal, which it does not undo. Different details, or another order, are refused.
+- **Withdrawal.** `withdraw_order_acceptance_in` takes the `acceptance_id`, the current `expected_revision` and a reason, under the same rights. It works only before release. The order then waits for acceptance again, and a new acceptance needs a new `acceptance_id`.
+- **Stale requests.** Accepting and withdrawing each add one to `acceptance_revision` and to the order's `version`. A screen or request that read the order earlier gets `Conflict`.
+
+While an order is accepted, `admit_run` ([`src/order_acceptance.rs`](src/order_acceptance.rs)) checks every new run before posting and again under the order lock. New imported runs are refused, including after the order ends; an identical retry of an earlier import still returns its receipt. A live run must start at or after `live_from`, because earlier work belongs to the other system and may already be in opening stock. The approved remainder is guidance for the floor and for closing the order. It does not limit a run.
+
+An order that was never accepted behaves as before.
+
+Run `order-acceptance` from `fixtures/walkthrough` on a freshly migrated disposable database to check all of this. Set `BILIBI_ACCEPTANCE_SERVE=yes APP_ORIGIN=http://localhost:35599 BIND_ADDR=127.0.0.1:35599` to keep the app running for a browser.
+
+### Upgrade notes for agents
+
+Migration `011-order-acceptance` adds the columns and table; existing orders stay unaccepted. Tenant Owner receives `factory.production-execution.imported-order.accept`. Grant it to the supervisors who may accept, together with the two rights listed above, and never to the account that imports. Code that builds an `Order` value must set `accepted` and `acceptance_revision`.
+
 ## Atomic posting
 
 The execution row, Inventory's material effects and any override evidence
@@ -131,10 +168,10 @@ already recorded request is not checked again.
 
 ## Data
 
-Thirteen tables with tenant and company ownership; product, sales order, resource and Inventory
+Fourteen tables with tenant and company ownership; product, sales order, resource and Inventory
 references are opaque IDs validated through facades or staged domain events (no SQL dependence on
 sibling tables, no cross-container reference). PostgreSQL refuses UPDATE, DELETE
-and TRUNCATE on executions, overrides and Work in Progress relief entries. Every saved row is audited with
+and TRUNCATE on executions, overrides, order acceptances and Work in Progress relief entries. Every saved row is audited with
 complete old/new data. `factory_production_orders` is declared in `base/grid` and `base/records` (`/factory/orders/{id}`), so shared record panels such as documents and activity attach to any production order without extra tables. `factory.production_order` contributes a `SeedMode::Production`
 Workflow flow seed (`factory-production-order-flow-v1`); there is no sample data
 seed, domain CSS or JavaScript.
@@ -277,7 +314,7 @@ To exercise HTTP/MCP too, start `bilibi-web run` against that same database and 
 
 ## Production Orders UI
 
-`/factory/orders` (Production → Production orders) and `/factory/orders/{id}` deliver the full Production Order lifecycle UI (`Create`, `Release`, `Start`, `Record execution`, `End/Close`), a `Confirmed sales orders` tab (`?tab=sales_orders`) with one-click order creation, a `Production orders` embed on `commerce/sales.order`, live `Material cost` and custom-job Work in Progress relief figures (visible with `factory.inventory.valuation.view`), inline worker `Time` capture (`Clock in`, `Clock out`, `Record time`), and `Status history` (`History` timeline via `order_history`) using Platform `base/ui` components only (`PageVariant::List`/`Detail`, `Tabs`, `FilterToolbar`, `FlexTable`, `History`, `Pagination`, `RecordPicker`, `RecordLink`, `Combobox`, `Modal`, `ConfirmDialog`, `Facts`, `StatStrip`, `Fold`, `ErrorSummary`, `BackLink`). Create order supports both `Custom job` and `From product definition` modes, searches defined products and units, and keeps the selected value when it is outside the current page. The `Confirmed sales orders` tab and recorded executions page in SQL and show the full count. When more than one company is reachable and none is current, the sales tab asks you to switch to one company. In Create order, the sales-order-line picker and the selected product's formula and routing revisions stay on the latest 500. An imported order still at Created shows Imported and does not offer Release. Every lifecycle, execution and time write calls the shared operation contract through `PageContracts`, declared in `PAGE_WRITES`.
+`/factory/orders` (Production → Production orders) and `/factory/orders/{id}` deliver the full Production Order lifecycle UI (`Create`, `Release`, `Start`, `Record execution`, `End/Close`), a `Confirmed sales orders` tab (`?tab=sales_orders`) with one-click order creation, a `Production orders` embed on `commerce/sales.order`, live `Material cost` and custom-job Work in Progress relief figures (visible with `factory.inventory.valuation.view`), inline worker `Time` capture (`Clock in`, `Clock out`, `Record time`), and `Status history` (`History` timeline via `order_history`) using Platform `base/ui` components only (`PageVariant::List`/`Detail`, `Tabs`, `FilterToolbar`, `FlexTable`, `History`, `Pagination`, `RecordPicker`, `RecordLink`, `Combobox`, `Modal`, `ConfirmDialog`, `Facts`, `StatStrip`, `Fold`, `ErrorSummary`, `BackLink`). Create order supports both `Custom job` and `From product definition` modes, searches defined products and units, and keeps the selected value when it is outside the current page. The `Confirmed sales orders` tab and recorded executions page in SQL and show the full count. When more than one company is reachable and none is current, the sales tab asks you to switch to one company. In Create order, the sales-order-line picker and the selected product's formula and routing revisions stay on the latest 500. An imported order still at Created shows Imported and does not offer Release. Once accepted it shows Created, offers Release, and the summary lists the approved remaining quantity, the time new work counts from, and who accepted it and why. Every lifecycle, execution and time write calls the shared operation contract through `PageContracts`, declared in `PAGE_WRITES`.
 
 `/factory/orders/{id}` also mounts any registered `EMBEDS` contribution with `EmbedContext::Record { kind: "factory/production_order" | "factory_production_orders" }` (or wildcard `kind: "*"` on generic record slots `record.documents` and `record.activities`) admitted for the viewer (`Access`: capabilities, operator, or owner), including Platform record panels such as documents and activity. Contributions with `slot: "record.production_order.actions"` mount inside the page header actions via `LivePanelAnchor`, and all other slots mount in `LivePanelStack` at the bottom of the page. Each embed receives `id`, `order_id`, `company_id`, `panel` (the root DOM element ID), `kind` and `kinds` (`"factory_production_orders"`) in `request.path`.
 

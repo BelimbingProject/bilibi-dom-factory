@@ -153,6 +153,11 @@ APP_ORIGIN=http://localhost:3012 bilibi-web run`), it ends by approving a real
 OAuth device grant and driving search, a refused direct write, a plan review,
 its commit and a refused replay through `/api/v1`.
 
+`BILIBI_FACTORY_FIXTURE=disposable cargo run --bin order-acceptance` checks
+[accepting an imported order as local work](production_execution/README.md#accepting-an-imported-order):
+who may accept, retries, withdrawal, stale screens, concurrent decisions, and
+the finished job's stock. It exits nonzero when a check fails.
+
 See the [page parity walkthrough](fixtures/walkthrough/README.md#page-parity) for the shared Inventory page and AI Connect writes.
 
 For XP1, use a separate freshly migrated disposable database and run

@@ -17,7 +17,7 @@ use tokio_postgres::{GenericClient, Row, Transaction};
 pub(crate) const ORDER_SUBJECT: &str = "factory.production_order";
 pub(crate) const ORDER_FLOW: &str = "factory.production_order";
 
-pub(crate) const ORDER_COLUMNS: &str = "id,company_id,code,kind,status,version,product_id,formula_version,routing_version,description,sales_order_id,sales_order_line_number,sales_order_number,demand_ref,origin,released_at,started_at,ended_at";
+pub(crate) const ORDER_COLUMNS: &str = "id,company_id,code,kind,status,version,product_id,formula_version,routing_version,description,sales_order_id,sales_order_line_number,sales_order_number,demand_ref,origin,accepted,acceptance_revision,released_at,started_at,ended_at";
 const ORDER_AUDIT_PROJECTION: &str = "(to_jsonb(factory_production_orders) - 'traveller') || jsonb_build_object('traveller', jsonb_build_object('line_count', jsonb_array_length(traveller->'operations'), 'fingerprint', encode(sha256(convert_to(traveller::text,'UTF8')),'hex')))";
 pub(crate) const EXECUTION_COLUMNS: &str = "id,company_id,order_id,request_id,request_fingerprint,source,operation_code,resource_id,operator_type,operator_id,started_at,completed_at,inputs,outputs,variance,evidence,inventory_transaction_id,formula_version,routing_version";
 
@@ -46,6 +46,8 @@ pub(crate) fn order(row: &Row) -> Result<Order> {
         sales_order_number: row.get("sales_order_number"),
         demand_ref: row.get("demand_ref"),
         origin: source(row.get("origin"))?,
+        accepted: row.get("accepted"),
+        acceptance_revision: row.get("acceptance_revision"),
         released_at: row.get("released_at"),
         started_at: row.get("started_at"),
         ended_at: row.get("ended_at"),
@@ -135,6 +137,59 @@ pub(crate) async fn get_order(
         .await?
         .ok_or(Error::OrderNotFound)?;
     order(&row)
+}
+
+/// Reads the order as it stands and locks it until the transaction ends.
+pub(crate) async fn lock_order(
+    client: &Transaction<'_>,
+    scope: &Scope,
+    company: i64,
+    id: i64,
+) -> Result<Order> {
+    let sql = format!(
+        "SELECT {ORDER_COLUMNS} FROM factory_production_orders WHERE tenant_id=$1 AND company_id=$2 AND id=$3 FOR UPDATE"
+    );
+    let row = client
+        .query_opt(&sql, &[&scope.tenant(), &company, &id])
+        .await?
+        .ok_or(Error::OrderNotFound)?;
+    order(&row)
+}
+
+/// Sets the acceptance state of an order the caller locked. It moves the
+/// order's version too, so a screen or request read before it is stale.
+pub(crate) async fn set_acceptance(
+    client: &Transaction<'_>,
+    tenant: i64,
+    id: i64,
+    accepted: bool,
+    revision: i32,
+) -> bilibi_database::Result<Change> {
+    let old = client
+        .query_one(
+            &format!(
+                "SELECT {ORDER_AUDIT_PROJECTION} AS old_row FROM factory_production_orders WHERE tenant_id=$1 AND id=$2"
+            ),
+            &[&tenant, &id],
+        )
+        .await?;
+    let saved = client
+        .query_one(
+            &format!(
+                "UPDATE factory_production_orders
+                 SET accepted=$3, acceptance_revision=$4, version=version+1, updated_at=clock_timestamp()
+                 WHERE tenant_id=$1 AND id=$2
+                 RETURNING {ORDER_AUDIT_PROJECTION} AS saved"
+            ),
+            &[&tenant, &id, &accepted, &revision],
+        )
+        .await?;
+    Ok(Change {
+        kind: "factory_production_orders".into(),
+        id,
+        old: old.get("old_row"),
+        new: saved.get("saved"),
+    })
 }
 
 pub(crate) async fn get_traveller(
@@ -372,7 +427,7 @@ impl SubjectAdapter for OrderSubject {
     ) -> OwnerFuture<'a, Vec<Change>> {
         Box::pin(async move {
             let lock_sql = format!(
-                "SELECT status, version, origin, {ORDER_AUDIT_PROJECTION} AS old_row
+                "SELECT status, version, origin, accepted, {ORDER_AUDIT_PROJECTION} AS old_row
                  FROM factory_production_orders
                  WHERE tenant_id=$1 AND id=$2
                  FOR UPDATE"
@@ -384,10 +439,11 @@ impl SubjectAdapter for OrderSubject {
             let current: String = row.get("status");
             let version: i32 = row.get("version");
             let origin: String = row.get("origin");
+            let accepted: bool = row.get("accepted");
             if current != subject.status || i64::from(version) != subject.version {
                 return Err(bilibi_database::Error::Conflict);
             }
-            if to == "released" && origin == "import" {
+            if to == "released" && origin == "import" && !accepted {
                 return Err(bilibi_database::Error::Invalid);
             }
             let timestamp_col = match to {

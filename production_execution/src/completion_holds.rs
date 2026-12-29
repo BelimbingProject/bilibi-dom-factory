@@ -25,7 +25,7 @@ pub(crate) struct Recorder {
     pub(crate) acting_for_user_id: Option<i64>,
 }
 
-fn recorder(scope: &Scope) -> Recorder {
+pub(crate) fn recorder(scope: &Scope) -> Recorder {
     match scope.agent() {
         Some(agent) => Recorder {
             kind: "agent",

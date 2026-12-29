@@ -38,6 +38,7 @@ pub(super) struct OrderDetail {
     pub(super) framed: bool,
     pub(super) order_id: i64,
     pub(super) order: Option<Order>,
+    pub(super) acceptance: Option<super::order_acceptance::Accepted>,
     pub(super) traveller: Option<Traveller>,
     pub(super) selected: Option<SelectedRevisions>,
     pub(super) executions: Vec<Execution>,
@@ -94,6 +95,7 @@ impl OrderDetail {
             framed,
             order_id,
             order: None,
+            acceptance: None,
             traveller: None,
             selected: None,
             executions: Vec::new(),
@@ -451,6 +453,7 @@ impl OrderDetail {
         )?
         .unwrap_or_default();
 
+        self.load_acceptance(db, scope, &order).await?;
         self.load_time(db, scope, company).await?;
 
         let viewer = Viewer {
