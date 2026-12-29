@@ -388,23 +388,26 @@ pub(super) async fn resolve_cost(
     let prior = tx
         .sql()
         .query_one(
-            "SELECT COALESCE(sum(r.received_quantity),0)::text,
-                COALESCE(sum(c.extended_cost),0)::text
+            "SELECT COALESCE(sum(r.received_quantity-used.qty),0)::text,
+                COALESCE(sum(c.extended_cost -
+                    round(c.extended_cost * used.qty / r.received_quantity,$9::int)),0)::text
          FROM factory_inventory_purchase_receipts r
          JOIN factory_inventory_transaction_entries e
            ON e.company_id=r.company_id AND e.transaction_id=r.transaction_id AND e.role='stock'
          JOIN factory_inventory_cost_entries c
            ON c.company_id=e.company_id AND c.transaction_entry_id=e.id AND c.entry_kind='posting'
+         CROSS JOIN LATERAL (
+             SELECT COALESCE(sum(v.received_quantity),0) AS qty, bool_or(v.kind='reversal') AS reversed
+             FROM factory_inventory_purchase_receipts v
+             WHERE v.tenant_id=r.tenant_id AND v.company_id=r.company_id
+               AND v.reverses_purchase_receipt_id=r.id AND v.status='posted'
+               AND v.kind IN ('return','reversal')
+         ) used
          WHERE r.tenant_id=$1 AND r.company_id=$2 AND r.order_line_id=$3
            AND r.kind='receipt' AND r.status='posted' AND r.resolved_item_id=$4
            AND lower(btrim(r.unit_code))=lower(btrim($5)) AND r.resolved_unit_cost IS NULL
            AND r.event_unit_cost=$6::text::numeric AND c.currency_code::text=$7
-           AND e.recorded_unit_id=$8
-           AND NOT EXISTS (
-             SELECT 1 FROM factory_inventory_purchase_receipts v
-             WHERE v.tenant_id=r.tenant_id AND v.company_id=r.company_id
-               AND v.kind='reversal' AND v.reverses_purchase_receipt_id=r.id AND v.status='posted'
-           )",
+           AND e.recorded_unit_id=$8 AND used.reversed IS NOT TRUE AND used.qty<r.received_quantity",
             &[
                 &tenant,
                 &row.company_id,
@@ -414,6 +417,7 @@ pub(super) async fn resolve_cost(
                 &po_unit_price.to_string(),
                 &item_currency,
                 &posted_unit_id,
+                &money.scale(item_currency),
             ],
         )
         .await?;
