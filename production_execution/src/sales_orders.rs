@@ -555,7 +555,6 @@ impl ProductionExecution {
 
     /// One page of confirmed sales lines, newest sales orders first, with the
     /// count of every line the same filters match.
-    #[allow(clippy::too_many_arguments)]
     pub(crate) async fn page_staged_sales_order_lines(
         &self,
         db: &Db,
@@ -601,7 +600,6 @@ impl ProductionExecution {
             .lines)
     }
 
-    #[allow(clippy::too_many_arguments)]
     async fn page_staged_sales_order_lines_on(
         &self,
         client: &(impl GenericClient + Sync),
