@@ -427,6 +427,7 @@ inventory::submit! { Module {
         ("factory-production-execution-006-order-origin",include_str!("../migrations/006-order-origin.sql")),
         ("factory-production-execution-007-custom-orders",include_str!("../migrations/007-custom-orders.sql")),
         ("factory-production-execution-008-sales-line-replays",include_str!("../migrations/008-sales-line-replays.sql")),
+        ("factory-production-execution-009-sales-event-date",include_str!("../migrations/009-sales-event-date.sql")),
         ("factory-production-execution-010-wastage-source",include_str!("../migrations/010-wastage-source.sql"))],
     services: &[Service { id:SERVICE, factory: |services| {
         let mutations: Arc<MutationBoundary> = services.get("base/database.mutations")?;

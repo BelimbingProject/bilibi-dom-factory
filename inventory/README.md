@@ -580,10 +580,10 @@ reads.
 `get_production_transaction_on` reads a transaction inside a sibling's already
 authorized write without `configuration.view`: it takes the module's registered
 `PostingAuthority`, checks the live company and returns only a transaction that
-authority posted. `order_cost_summary_on`, `order_cost_summary_for_authority_on`,
+authority posted. `order_cost_summary_on`, `wip_relief_basis_on`,
 and `has_finished_yield_for_authority_on`
 give a sibling production module holding a connection or registered
-`PostingAuthority` exact PostgreSQL order cost totals and finished-yield checks without opening a second pool connection.
+`PostingAuthority` exact PostgreSQL order cost totals, the open date for WIP relief and finished-yield checks without opening a second pool connection.
 
 For a live custom job, pass `custom_job = true` to `record_output_on` or `record_transform_on`. Inventory prices unpriced returns against that order’s remaining draws of the same material, including the current run, under the posting lock. Explicit outputs consume their quantity and value first. Automatic returns cannot exceed what is left. An undrawn material follows ordinary output costing.
 

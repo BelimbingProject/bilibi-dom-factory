@@ -400,8 +400,8 @@ async fn accept_delivery(
             "INSERT INTO factory_production_sales_deliveries
              (tenant_id, company_id, kind, document_id, document_number, line_number,
               sales_order_id, sales_order_number, sales_order_line_number, product_id,
-              ordered_quantity, signed_quantity, event_id, event_key)
-             VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14)
+              ordered_quantity, signed_quantity, event_id, event_key, occurred_at)
+             VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15::text::timestamptz)
              ON CONFLICT DO NOTHING
              RETURNING id",
             &[
@@ -419,6 +419,7 @@ async fn accept_delivery(
                 &signed,
                 &event.id,
                 &event.key,
+                &event.recorded_at,
             ],
         )
         .await?;
