@@ -140,9 +140,10 @@ confirmations verbatim.
   fixture") for the facade. A proof creates its own data in a disposable
   database; the production seeds carry none.
 - CI is `.github/workflows/ci.yml`, the Platform's `docs/domain-ci/ci.yml`
-  unchanged but for `CONTAINER_ID`; the Platform revision it builds against is
-  the single line in `.github/bilibi-revision`. Do not hand-roll another gate
-  list.
+  with `container_id` set; it calls the Platform's shared `domain.yml`. The
+  Platform revision it builds against is the single line in
+  `.github/bilibi-revision`. Do not hand-roll another gate list or copy the
+  shared steps back here.
 
 ## Maintaining this file
 
