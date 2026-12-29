@@ -504,16 +504,18 @@ impl Screen {
                 .ok_or(Error::NotFound)
         };
         Ok(match operation {
-            "order-stock" | "delivery-stock" | "receipt-stock" => {
+            "order-stock" | "delivery-stock" | "receipt-stock" | "return-stock" => {
                 use crate::stock_status::StockRecord;
                 Self::Status(stock_status::Panel {
                     record: match operation {
                         "receipt-stock" => StockRecord::Receipt,
+                        "return-stock" => StockRecord::Return,
                         "delivery-stock" => StockRecord::Delivery,
                         _ => StockRecord::Order,
                     },
                     company: record("company_id")?,
                     id: record("id")?,
+                    anchor: path.get("panel").cloned().ok_or(Error::NotFound)?,
                 })
             }
             "units" => Self::Units(units::Units::open(db, ctx).await?),
@@ -680,7 +682,9 @@ impl Page<Scope, Error> for Pages {
             "conversions" => "Conversions",
             "valuation" => "Inventory valuation",
             "closings" => "Period closings",
-            "stock" | "order-stock" | "delivery-stock" | "receipt-stock" => "Stock",
+            "stock" | "order-stock" | "delivery-stock" | "receipt-stock" | "return-stock" => {
+                "Stock"
+            }
             "movement" => "Stock movement",
             "lots" => "Lots",
             "lot" => "Lot or unit",
@@ -761,7 +765,13 @@ impl Page<Scope, Error> for Pages {
 fn operation_without_desk(operation: &str) -> bool {
     matches!(
         operation,
-        "stock" | "lots" | "materials" | "order-stock" | "delivery-stock" | "receipt-stock"
+        "stock"
+            | "lots"
+            | "materials"
+            | "order-stock"
+            | "delivery-stock"
+            | "receipt-stock"
+            | "return-stock"
     )
 }
 

@@ -443,16 +443,16 @@ async fn open_page(
     page: &PageService<Scope, bilibi_database::Error>,
     scope: &Scope,
     operation: &'static str,
+    path: &HashMap<String, String>,
     query: &HashMap<String, String>,
 ) -> Result<String, Error> {
-    let path = HashMap::new();
     let mut state = page
         .0
         .mount(PageRequest {
             db,
             operation,
             scope: Some(scope),
-            path: &path,
+            path,
             query,
             body: &[],
             framed: false,
@@ -1546,14 +1546,38 @@ async fn main() -> Result<(), Error> {
         .get::<PageService<Scope, bilibi_database::Error>>("factory/inventory.pages")?;
     let mut query = HashMap::new();
     query.insert("tab".into(), "exceptions".into());
-    let stock_html = open_page(db, &pages, &manager, "stock", &query).await?;
+    let none = HashMap::new();
+    let stock_html = open_page(db, &pages, &manager, "stock", &none, &query).await?;
     check(
         "stock exceptions tab renders open exceptions",
         stock_html.contains("receiving-exceptions-table")
             && stock_html.contains("PENDING-MAP-SKU")
             && stock_html.contains("Purchase return #2"),
     )?;
-    let materials_html = open_page(db, &pages, &manager, "materials", &HashMap::new()).await?;
+    // The panel on Purchasing's return page: posted, held, and a return that
+    // Inventory never heard of.
+    for (return_id, expected) in [
+        (1, "Taken out of stock at "),
+        (
+            2,
+            "1 line not taken out of stock · Check the stock left from this receipt.",
+        ),
+        (999, ""),
+    ] {
+        let path = HashMap::from([
+            ("company_id".into(), "1".into()),
+            ("id".into(), return_id.to_string()),
+            ("panel".into(), "return-panel".into()),
+        ]);
+        let html = open_page(db, &pages, &manager, "return-stock", &path, &none).await?;
+        check(
+            "the return panel says what happened to the stock, under the host's ID",
+            html.contains("id=\"return-panel\"")
+                && html.contains(expected)
+                && html.contains("data-card") != expected.is_empty(),
+        )?;
+    }
+    let materials_html = open_page(db, &pages, &manager, "materials", &none, &none).await?;
     check(
         "materials page renders Lot tracked column",
         materials_html.contains("Lot tracked"),

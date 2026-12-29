@@ -254,6 +254,12 @@ stock_panel!(
     "receipt-stock",
     Access::Capability(CONFIGURATION_VIEW)
 );
+stock_panel!(
+    "factory/inventory.return_stock",
+    "supply_chain/purchasing.return",
+    "return-stock",
+    Access::Capability(CONFIGURATION_VIEW)
+);
 
 // Keep the route and live checks aligned.
 macro_rules! page {
