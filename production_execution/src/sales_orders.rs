@@ -402,7 +402,7 @@ async fn accept_delivery(
               sales_order_id, sales_order_number, sales_order_line_number, product_id,
               ordered_quantity, signed_quantity, event_id, event_key)
              VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14)
-             ON CONFLICT (tenant_id, event_key) DO NOTHING
+             ON CONFLICT DO NOTHING
              RETURNING id",
             &[
                 &tenant,
@@ -562,6 +562,7 @@ impl ProductionExecution {
                        AND d.company_id = l.company_id
                        AND d.sales_order_id = l.sales_order_id
                        AND d.sales_order_line_number = l.line_number
+                       AND NOT d.is_replay
                    ), 0::numeric)))::text AS delivered_quantity
                  FROM factory_production_sales_order_lines l
                  JOIN factory_production_sales_orders o

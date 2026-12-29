@@ -391,7 +391,8 @@ inventory::submit! { Module {
         ("factory-production-execution-004-traveller-after",include_str!("../migrations/003-traveller-after.sql")),
         ("factory-production-execution-005-order-lifecycle",include_str!("../migrations/005-order-lifecycle.sql")),
         ("factory-production-execution-006-order-origin",include_str!("../migrations/006-order-origin.sql")),
-        ("factory-production-execution-007-custom-orders",include_str!("../migrations/007-custom-orders.sql"))],
+        ("factory-production-execution-007-custom-orders",include_str!("../migrations/007-custom-orders.sql")),
+        ("factory-production-execution-008-sales-line-replays",include_str!("../migrations/008-sales-line-replays.sql"))],
     services: &[Service { id:SERVICE, factory: |services| {
         let mutations: Arc<MutationBoundary> = services.get("base/database.mutations")?;
         let inventory: Arc<Inventory> = services.get(bilibi_factory_inventory::SERVICE)?;

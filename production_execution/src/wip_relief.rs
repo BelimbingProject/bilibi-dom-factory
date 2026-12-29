@@ -414,12 +414,14 @@ pub(crate) async fn reconcile_sales_line_on(
                  FROM factory_production_sales_deliveries d
                  WHERE d.tenant_id = $1 AND d.company_id = $2
                    AND d.sales_order_id = $3 AND d.sales_order_line_number = $4
+                   AND NOT d.is_replay
                ), 0::numeric)::text AS ordered_qty,
                GREATEST(0::numeric, COALESCE((
                  SELECT sum(d.signed_quantity)
                  FROM factory_production_sales_deliveries d
                  WHERE d.tenant_id = $1 AND d.company_id = $2
                    AND d.sales_order_id = $3 AND d.sales_order_line_number = $4
+                   AND NOT d.is_replay
                ), 0::numeric))::text AS delivered_qty",
             &[&tenant, &company_id, &sales_order_id, &line_number],
         )
