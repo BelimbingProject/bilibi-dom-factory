@@ -75,6 +75,49 @@ pub struct UnitYield {
 }
 
 impl ProductionExecution {
+    // A run can draw the same stock repeatedly. Use one real entry as the
+    // selection key, retaining its side and bin through wastage corrections.
+    pub(crate) async fn run_sources(
+        &self,
+        db: &Db,
+        scope: &Scope,
+        company: i64,
+        transaction: i64,
+    ) -> Result<Vec<(bilibi_factory_inventory::Entry, String)>> {
+        let client = self.read_client(db, scope, company).await?;
+        let tx = self
+            .completer
+            .inventory
+            .get_transaction_on(&**client, scope, company, transaction)
+            .await?;
+        let mut entries = BTreeMap::new();
+        let mut facts = Vec::new();
+        for entry in tx.entries.into_iter().filter(|entry| entry.role == "stock") {
+            facts.push(
+                json!({"id":entry.id,"item":entry.item_id,"identity":entry.identity_id,
+                "location":entry.location_id,"qty":entry.native_quantity}),
+            );
+            entries.insert(entry.id, entry);
+        }
+        let rows = client.query(
+            "SELECT min(id), sum(abs(qty))::text
+             FROM jsonb_to_recordset($1) e(id bigint,item bigint,identity bigint,location bigint,qty numeric)
+             GROUP BY item,identity,location,qty<0 ORDER BY min(id)",
+            &[&Value::Array(facts)],
+        ).await?;
+        Ok(rows
+            .into_iter()
+            .map(|row| {
+                (
+                    entries
+                        .remove(&row.get::<_, i64>(0))
+                        .expect("grouped stock entry"),
+                    row.get(1),
+                )
+            })
+            .collect())
+    }
+
     pub async fn trace_backward(
         &self,
         db: &Db,
@@ -437,10 +480,10 @@ impl ProductionExecution {
                 .await?
         };
         let client = self.outcome_client(db, scope, company, import).await?;
-        let wastage_ids: Vec<i64> = client.query("SELECT DISTINCT inventory_transaction_id FROM factory_wastage_records WHERE tenant_id=$1 AND company_id=$2 AND execution_id=$3 AND corrects_id IS NULL AND inventory_transaction_id IS NOT NULL ORDER BY inventory_transaction_id", &[&scope.tenant(), &company, &execution.id]).await?.iter().map(|r| r.get(0)).collect();
+        let wastage_ids: Vec<(i64,Option<i64>)> = client.query("SELECT inventory_transaction_id,source_entry_id FROM factory_wastage_records WHERE tenant_id=$1 AND company_id=$2 AND execution_id=$3 AND corrects_id IS NULL AND inventory_transaction_id IS NOT NULL ORDER BY inventory_transaction_id", &[&scope.tenant(), &company, &execution.id]).await?.iter().map(|r| (r.get(0),r.get(1))).collect();
         let mut wastage = Vec::new();
         let mut seen = BTreeSet::new();
-        for id in wastage_ids {
+        for (id, source) in wastage_ids {
             let root = if let Some(import) = import {
                 let client = self
                     .outcome_client(db, scope, company, Some(import))
@@ -456,7 +499,7 @@ impl ProductionExecution {
                 .await?;
             for posting in std::iter::once(root).chain(changes) {
                 if seen.insert(posting.id) {
-                    wastage.push(posting);
+                    wastage.push((posting, source));
                 }
             }
         }
@@ -473,10 +516,10 @@ impl ProductionExecution {
                 }
             }
         }
-        for posting in &wastage {
+        for (posting, source) in &wastage {
             for entry in &posting.entries {
                 if entry.role == "stock" {
-                    payload.push(json!({"origin":"wastage", "entry":entry}));
+                    payload.push(json!({"origin":"wastage", "entry":entry, "source":source}));
                 }
             }
         }
@@ -522,7 +565,7 @@ impl ProductionExecution {
             resource_id: execution.resource_id,
             corrected: !corrections.is_empty(),
             correction_transaction_ids: corrections.iter().map(|t| t.id).collect(),
-            wastage_transaction_ids: wastage.iter().map(|t| t.id).collect(),
+            wastage_transaction_ids: wastage.iter().map(|(t, _)| t.id).collect(),
             balances,
             cross_unit: balance.cross_unit,
         })
@@ -532,7 +575,7 @@ impl ProductionExecution {
 // No Inventory SQL: classify and sum the exact entries returned by its facade.
 const YIELD_SQL: &str = r#"
 WITH entries AS (
- SELECT ord, v->>'origin' AS origin, v->'entry' AS e
+ SELECT ord, v->>'origin' AS origin, v->'entry' AS e, v->>'source' AS source
  FROM jsonb_array_elements($1::jsonb) WITH ORDINALITY AS x(v,ord)
 ), classified AS (
  SELECT *, CASE WHEN e->>'role'='variance' THEN 'variance'
@@ -546,7 +589,9 @@ WITH entries AS (
  (c.e->>'native_quantity')::numeric AS quantity,
  CASE WHEN c.origin='original' THEN c.own_side ELSE COALESCE(
  (SELECT o.own_side FROM classified o WHERE o.origin='original' AND o.e->>'role'='stock'
- AND o.e->'item_id'=c.e->'item_id' AND o.e->'identity_id'=c.e->'identity_id' ORDER BY o.ord LIMIT 1),c.own_side) END AS side
+ AND o.e->'item_id'=c.e->'item_id' AND o.e->'identity_id'=c.e->'identity_id'
+ AND (c.source IS NULL OR o.e->>'id'=c.source)
+ ORDER BY (o.e->'location_id'=c.e->'location_id') DESC, o.ord LIMIT 1),c.own_side) END AS side
  FROM classified c
  UNION ALL
  SELECT (e->>'native_unit_id')::bigint,(e->>'identity_id')::bigint,
@@ -560,6 +605,6 @@ SELECT unit_id,
  COALESCE(sum(quantity) FILTER(WHERE side='wastage'),0)::text AS wastage,
  COALESCE(sum(quantity) FILTER(WHERE side='variance'),0)::text AS variance,
  (-COALESCE(sum(quantity) FILTER(WHERE side='input' AND identity_id=$2::bigint),0))::text AS unit_input,
- COALESCE(sum(quantity) FILTER(WHERE side IN ('product','trim','waste','wastage') AND identity_id=$2::bigint),0)::text AS unit_output
+ COALESCE(sum(quantity) FILTER(WHERE side IN ('product','trim','waste') AND identity_id=$2::bigint),0)::text AS unit_output
 FROM sided GROUP BY unit_id ORDER BY unit_id
 "#;
