@@ -248,13 +248,16 @@ impl Inventory {
 
     /// Reads per-currency order cost summaries for a registered production
     /// [`PostingAuthority`] inside its own WIP relief settlement or order-close
-    /// transaction, together with the company's valuation timezone.
-    pub async fn order_cost_summary_for_authority_on(
+    /// transaction, together with the earliest open valuation date covering
+    /// the sales event, any posted stock movement, job costs and job end.
+    pub async fn wip_relief_basis_on(
         &self,
         client: &(impl GenericClient + Sync),
         scope: &Scope,
         company_id: i64,
         order_code: &str,
+        event_keys: &[String],
+        trigger_at: Option<std::time::SystemTime>,
         authority: &'static PostingAuthority,
     ) -> Result<(String, Vec<OrderCostSummary>), Error> {
         if !self.posting_authority_registered(authority) {
@@ -269,7 +272,34 @@ impl Inventory {
         let timezone =
             settings::valuation_timezone(client, &self.settings, scope, company_id).await?;
         let summaries = query_order_costs(self, client, scope, company_id, order_code).await?;
-        Ok((timezone, summaries))
+        // Commerce supplies no delivery timestamp. Its event dates the
+        // sale, but stock can leave later. A subsequent cost revision dates
+        // its own delta, not the original draw. Never reopen a closed month.
+        let date = client.query_one(
+            "WITH RECURSIVE job(id) AS (
+               SELECT id FROM factory_inventory_transactions
+               WHERE tenant_id=$1 AND company_id=$2 AND order_or_batch_ref=$3
+               UNION
+               SELECT t.id FROM factory_inventory_transactions t JOIN job j ON t.corrects_transaction_id=j.id
+               WHERE t.tenant_id=$1 AND t.company_id=$2
+             ), basis AS (
+               SELECT greatest($4::timestamptz,
+                 (SELECT max(t.effective_at) FROM factory_inventory_transactions t
+                  WHERE t.tenant_id=$1 AND t.company_id=$2 AND t.request_id=ANY($5::varchar[])),
+                 (SELECT max(CASE WHEN c.entry_kind='posting' THEN t.effective_at
+                                  ELSE coalesce(c.effective_at,c.recorded_at) END)
+                  FROM job j JOIN factory_inventory_transactions t ON t.id=j.id
+                  JOIN factory_inventory_cost_entries c ON c.transaction_id=t.id
+                  WHERE t.tenant_id=$1 AND t.company_id=$2 AND c.tenant_id=$1 AND c.company_id=$2
+                    AND c.extended_cost<>0)) AS at_time
+             )
+             SELECT greatest(
+                (least(at_time,statement_timestamp()) AT TIME ZONE $6)::date,
+                (SELECT max(period_end)+1 FROM factory_inventory_closings WHERE tenant_id=$1 AND company_id=$2)
+             )::text FROM basis",
+            &[&scope.tenant(), &company_id, &order_code, &trigger_at, &event_keys, &timezone],
+        ).await?.get(0);
+        Ok((date, summaries))
     }
 
     /// Current unit cost (per native unit) of what `order_code` has drawn of

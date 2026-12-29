@@ -578,11 +578,11 @@ reads.
 `get_production_transaction_on` reads a transaction inside a sibling's already
 authorized write without `configuration.view`: it takes the module's registered
 `PostingAuthority`, checks the live company and returns only a transaction that
-authority posted. `order_cost_summary_on`, `order_cost_summary_for_authority_on`,
+authority posted. `order_cost_summary_on`, `wip_relief_basis_on`,
 `has_finished_yield_for_authority_on`, `item_wacd_unit_cost_for_authority_on`
 and `order_drawn_item_unit_cost_for_authority_on`
 give a sibling production module holding a connection or registered
-`PostingAuthority` exact PostgreSQL order cost totals, finished-yield checks,
+`PostingAuthority` exact PostgreSQL order cost totals, the open date for WIP relief, finished-yield checks,
 effective-date WACD rates and the rate an order drew an item at without opening a second pool connection.
 
 ## Settings

@@ -109,20 +109,6 @@ async fn already_relieved_by_currency(
     Ok(out)
 }
 
-async fn current_effective_date_and_period(
-    client: &(impl GenericClient + Sync),
-    timezone: &str,
-) -> Result<(String, String)> {
-    let row = client
-        .query_one(
-            "SELECT (clock_timestamp() AT TIME ZONE $1)::date::text AS effective_date,
-                    to_char((clock_timestamp() AT TIME ZONE $1)::date, 'YYYY-MM') AS period",
-            &[&timezone],
-        )
-        .await?;
-    Ok((row.get("effective_date"), row.get("period")))
-}
-
 #[allow(clippy::too_many_arguments)]
 async fn append_wip_relief(
     tx: &mut MutationTransaction<'_>,
@@ -134,14 +120,15 @@ async fn append_wip_relief(
     currency_code: &str,
     places: Places,
     delta: Decimal,
-    timezone: &str,
+    effective_date: &str,
     delivery_meta: Option<(i64, &str, i64, &str)>,
 ) -> Result<()> {
     let rounded = bilibi_locale::round_money(delta, places.get());
     if rounded.is_zero() {
         return Ok(());
     }
-    let (date_str, period) = current_effective_date_and_period(tx.sql(), timezone).await?;
+    let date_str = effective_date.to_owned();
+    let period = effective_date.get(..7).ok_or(DbError::Internal)?.to_owned();
     let delta_text = bilibi_locale::money_in_full(rounded, places.get());
     let event_amount = bilibi_locale::money_in_full(-rounded, places.get());
 
@@ -318,8 +305,16 @@ pub(crate) async fn reconcile_order_on(
     if order.status != OrderStatus::Ended {
         return Ok(());
     }
-    let (timezone, summaries) = inventory
-        .order_cost_summary_for_authority_on(tx.sql(), scope, company_id, &order.code, &AUTHORITY)
+    let (date, summaries) = inventory
+        .wip_relief_basis_on(
+            tx.sql(),
+            scope,
+            company_id,
+            &order.code,
+            &[],
+            order.ended_at,
+            &AUTHORITY,
+        )
         .await?;
     let relieved =
         already_relieved_by_currency(tx.sql(), scope.tenant(), company_id, order.id).await?;
@@ -347,7 +342,7 @@ pub(crate) async fn reconcile_order_on(
                 &code,
                 places,
                 delta,
-                &timezone,
+                &date,
                 delivery_meta,
             )
             .await?;
@@ -398,7 +393,14 @@ pub(crate) async fn reconcile_sales_line_on(
     let line_facts = tx
         .sql()
         .query_one(
-            "SELECT
+            "WITH movements AS (
+                 SELECT * FROM factory_production_sales_deliveries d
+                 WHERE d.tenant_id=$1 AND d.company_id=$2 AND d.sales_order_id=$3
+                   AND d.sales_order_line_number=$4 AND NOT d.is_replay
+                   AND (d.settled_at IS NOT NULL OR d.id=$5)
+             )
+             SELECT (SELECT max(occurred_at) FROM movements) AS occurred_at,
+               ARRAY(SELECT event_key::text FROM movements) AS event_keys,
                COALESCE((
                  SELECT o.status = 'cancelled'
                  FROM factory_production_sales_orders o
@@ -411,19 +413,19 @@ pub(crate) async fn reconcile_sales_line_on(
                    AND l.sales_order_id = $3 AND l.line_number = $4
                ), (
                  SELECT max(d.ordered_quantity)
-                 FROM factory_production_sales_deliveries d
-                 WHERE d.tenant_id = $1 AND d.company_id = $2
-                   AND d.sales_order_id = $3 AND d.sales_order_line_number = $4
-                   AND NOT d.is_replay
+                 FROM movements d
                ), 0::numeric)::text AS ordered_qty,
                GREATEST(0::numeric, COALESCE((
                  SELECT sum(d.signed_quantity)
-                 FROM factory_production_sales_deliveries d
-                 WHERE d.tenant_id = $1 AND d.company_id = $2
-                   AND d.sales_order_id = $3 AND d.sales_order_line_number = $4
-                   AND NOT d.is_replay
+                 FROM movements d
                ), 0::numeric))::text AS delivered_qty",
-            &[&tenant, &company_id, &sales_order_id, &line_number],
+            &[
+                &tenant,
+                &company_id,
+                &sales_order_id,
+                &line_number,
+                &delivery_meta.map(|meta| meta.0),
+            ],
         )
         .await?;
     let is_cancelled: bool = line_facts.get("is_cancelled");
@@ -432,16 +434,26 @@ pub(crate) async fn reconcile_sales_line_on(
     let delivered_qty =
         Decimal::from_str(line_facts.get("delivered_qty")).map_err(|_| DbError::Internal)?;
 
-    let mut timezone = String::from("UTC");
+    let event_keys: Vec<String> = line_facts.get("event_keys");
+    let occurred_at: Option<std::time::SystemTime> = line_facts.get("occurred_at");
+    let mut dates = Vec::with_capacity(eligible.len());
     let mut order_wip: Vec<BTreeMap<String, Decimal>> = Vec::with_capacity(eligible.len());
     let mut order_relieved: Vec<BTreeMap<String, Decimal>> = Vec::with_capacity(eligible.len());
     let mut all_currencies = BTreeSet::new();
 
     for ord in &eligible {
-        let (tz, summaries) = inventory
-            .order_cost_summary_for_authority_on(tx.sql(), scope, company_id, &ord.code, &AUTHORITY)
+        let (date, summaries) = inventory
+            .wip_relief_basis_on(
+                tx.sql(),
+                scope,
+                company_id,
+                &ord.code,
+                &event_keys,
+                occurred_at.max(ord.ended_at),
+                &AUTHORITY,
+            )
             .await?;
-        timezone = tz;
+        dates.push(date);
         let mut wip_map = BTreeMap::new();
         for s in summaries {
             let val = Decimal::from_str(&s.unabsorbed_wip).map_err(|_| DbError::Internal)?;
@@ -482,7 +494,7 @@ pub(crate) async fn reconcile_sales_line_on(
                         &code,
                         places,
                         delta,
-                        &timezone,
+                        &dates[idx],
                         delivery_meta,
                     )
                     .await?;
@@ -545,7 +557,7 @@ pub(crate) async fn reconcile_sales_line_on(
                     &code,
                     places,
                     delta,
-                    &timezone,
+                    &dates[idx],
                     delivery_meta,
                 )
                 .await?;
