@@ -17,6 +17,9 @@ pub(crate) async fn accept_event(
         return Err(invalid("event_key", "is not a receiving event key"));
     }
     let payload = &event.payload;
+    if event.name == super::GOODS_RETURNED_EVENT {
+        return accept_return(sql, tenant, event).await;
+    }
     let expected_kind = match event.name.as_str() {
         GOODS_RECEIVED_EVENT => "receipt",
         RECEIPT_REVERSED_EVENT => "reversal",
@@ -304,4 +307,65 @@ fn decimal_value(value: Option<&Value>, field: &'static str) -> Result<Decimal, 
     Decimal::from_str(&text)
         .map(|d| d.normalize())
         .map_err(|_| invalid(field, "must be a decimal"))
+}
+
+async fn accept_return(
+    sql: &Transaction<'_>,
+    tenant: i64,
+    event: &Event,
+) -> Result<Vec<Change>, Error> {
+    let payload = &event.payload;
+    let id = |field: &'static str| required_id(payload.get(field), field);
+    let company = id("company_id")?;
+    let order = id("order_id")?;
+    let order_line = id("order_line_id")?;
+    let document = id("return_id")?;
+    let number = id("return_number")?;
+    let line = id("return_line_id")?;
+    let unit = required_text(payload.get("unit"), "unit", 32)?;
+    let quantity = positive_decimal(payload.get("quantity"), "quantity")?;
+    if quantity.scale() > 4 || quantity >= Decimal::from(10_000_000_000_000_000_i64) {
+        return Err(invalid(
+            "quantity",
+            "is outside the purchase line precision",
+        ));
+    }
+    bilibi_company::require_writable_in(sql, tenant, company, true).await?;
+    let Some(row) = sql
+        .query_opt(
+            "INSERT INTO factory_inventory_purchase_receipts(
+           tenant_id,company_id,event_key,event_name,kind,posted_at,
+           receipt_id,receipt_number,receipt_line_id,order_id,order_line_id,
+           description,unit_code,received_quantity,rejected_quantity)
+         VALUES($1,$2,$3,$4,'return',$5::text::timestamptz,$6,$7,$8,$9,$10,
+                $11,$12,$13::text::numeric,0)
+         ON CONFLICT DO NOTHING RETURNING id",
+            &[
+                &tenant,
+                &company,
+                &event.key,
+                &event.name,
+                &event.recorded_at,
+                &document,
+                &number,
+                &line,
+                &order,
+                &order_line,
+                &format!("Purchase order line {order_line}"),
+                &unit,
+                &quantity.to_string(),
+            ],
+        )
+        .await?
+    else {
+        return Ok(Vec::new());
+    };
+    let id: i64 = row.get(0);
+    Ok(vec![Change {
+        kind: TABLE.into(),
+        id,
+        old: json!({}),
+        new: json!({"purchase_receipt_id": id, "company_id": company, "event_key": event.key,
+                    "return_id": document, "return_line_id": line, "quantity": quantity.to_string()}),
+    }])
 }

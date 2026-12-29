@@ -105,7 +105,7 @@ impl Inventory {
         self.queue_retry(tx, &system, delivery, id).await
     }
 
-    async fn queue_retry(
+    pub(crate) async fn queue_retry(
         &self,
         tx: &mut MutationTransaction<'_>,
         system: &SystemScope,

@@ -190,7 +190,7 @@ async fn try_settle(
         PurchaseReceiptKind::Receipt => {
             settle_receipt(tx, inventory, scope, row, resolution, persist_exception).await
         }
-        PurchaseReceiptKind::Reversal => {
+        PurchaseReceiptKind::Reversal | PurchaseReceiptKind::Return => {
             settle_reversal(tx, inventory, scope, row, persist_exception).await
         }
     }
@@ -292,7 +292,7 @@ async fn maybe_fetch_order_line(
                 "order_line_not_found",
                 format!(
                     "Purchase order #{} line {} was not found; assign the item and cost manually.",
-                    row.order_number, row.order_line_number
+                    row.order_number.expect("Receiving document"), row.order_line_number.expect("Receiving document")
                 ),
             )),
             ..PortFacts::default()
@@ -471,6 +471,7 @@ async fn execute_receipt_posting(
     })
     .await?;
 
+    super::returns::retry_waiting(tx, inventory, tenant, row).await?;
     fetch_on(tx.sql(), tenant, company_id, id, false)
         .await
         .map_err(Blocker::Fatal)
@@ -494,13 +495,15 @@ pub(super) fn receipt_evidence(row: &PurchaseReceipt) -> String {
         Some(reference) if !reference.trim().is_empty() => format!(
             "Goods receipt #{}, PO #{}, line {}, ref {}.",
             row.receipt_number,
-            row.order_number,
-            row.order_line_number,
+            row.order_number.expect("Receiving document"),
+            row.order_line_number.expect("Receiving document"),
             reference.trim()
         ),
         _ => format!(
             "Goods receipt #{}, PO #{}, line {}.",
-            row.receipt_number, row.order_number, row.order_line_number
+            row.receipt_number,
+            row.order_number.expect("Receiving document"),
+            row.order_line_number.expect("Receiving document")
         ),
     }
 }

@@ -106,8 +106,7 @@ impl ResolveForm {
 #[derive(Clone, Debug)]
 pub(super) struct AcknowledgeForm {
     pub(super) id: i64,
-    pub(super) receipt_number: i64,
-    pub(super) line_number: i32,
+    pub(super) document: String,
     pub(super) reason: String,
     pub(super) errors: ModalErrors,
 }
@@ -141,7 +140,7 @@ impl ReceivingExceptions {
             columns: ListColumns::mount(
                 "stock-receiving-exceptions",
                 vec![
-                    BuiltinColumn::new("receipt", "Receipt"),
+                    BuiltinColumn::new("receipt", "Document"),
                     when,
                     BuiltinColumn::new("item", "Item"),
                     BuiltinColumn::new("status", "Status"),
@@ -484,7 +483,7 @@ impl ReceivingExceptions {
                 });
                 match ctx.pages.contracts.submit(db, &call, input).await {
                     Ok(_) => {
-                        notice.saved("Purchase receipt retried and stocked.");
+                        notice.saved("Stock updated.");
                         Ok(true)
                     }
                     Err(error) => {
@@ -571,8 +570,8 @@ impl ReceivingExceptions {
                 let mut modal = ResolveForm {
                     id: row.id,
                     receipt_number: row.receipt_number,
-                    line_number: row.line_number,
-                    order_number: row.order_number,
+                    line_number: row.line_number.ok_or(Error::Invalid)?,
+                    order_number: row.order_number.ok_or(Error::Invalid)?,
                     description: row.description,
                     unit_code: row.unit_code,
                     received_quantity: row.received_quantity,
@@ -673,8 +672,7 @@ impl ReceivingExceptions {
                 };
                 self.acknowledge_modal = Some(AcknowledgeForm {
                     id: row.id,
-                    receipt_number: row.receipt_number,
-                    line_number: row.line_number,
+                    document: super::stock_exceptions_view::document(&row)?,
                     reason: field(value, "reason").unwrap_or_default().to_owned(),
                     errors: ModalErrors::default(),
                 });

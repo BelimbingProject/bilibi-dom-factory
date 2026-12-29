@@ -24,12 +24,14 @@ mod accept;
 mod lookup;
 mod posting;
 mod resolve;
+mod returns;
 mod reversal;
 
 pub(crate) use posting::worker_service;
 
 pub const GOODS_RECEIVED_EVENT: &str = "supply_chain/receiving.goods_received";
 pub const RECEIPT_REVERSED_EVENT: &str = "supply_chain/receiving.receipt_reversed";
+const GOODS_RETURNED_EVENT: &str = "supply_chain/purchasing.goods_returned";
 pub const SUBSCRIBER: &str = "factory/inventory.purchase_receipts";
 pub const WORKER_ID: &str = "factory/inventory/purchase-receipt";
 pub(crate) const WORKER_SERVICE: &str = "factory/inventory.purchase_receipt";
@@ -39,6 +41,7 @@ inventory::submit! { Contribution::new(SUBSCRIBERS, SUBSCRIBER, Provenance { mod
     events: &[
         On { event: GOODS_RECEIVED_EVENT, versions: &[1] },
         On { event: RECEIPT_REVERSED_EVENT, versions: &[1] },
+        On { event: GOODS_RETURNED_EVENT, versions: &[1] },
     ],
     handler: &PurchaseReceipts,
 }) }
@@ -55,6 +58,7 @@ inventory::submit! { Contribution::new(HANDLERS, WORKER_ID, Provenance { module:
 pub enum PurchaseReceiptKind {
     Receipt,
     Reversal,
+    Return,
 }
 
 impl PurchaseReceiptKind {
@@ -62,6 +66,7 @@ impl PurchaseReceiptKind {
         match self {
             Self::Receipt => "receipt",
             Self::Reversal => "reversal",
+            Self::Return => "return",
         }
     }
 
@@ -69,6 +74,7 @@ impl PurchaseReceiptKind {
         match value {
             "receipt" => Some(Self::Receipt),
             "reversal" => Some(Self::Reversal),
+            "return" => Some(Self::Return),
             _ => None,
         }
     }
@@ -113,25 +119,25 @@ pub struct PurchaseReceipt {
     pub event_key: String,
     pub kind: PurchaseReceiptKind,
     pub status: PurchaseReceiptStatus,
-    pub posting_id: i64,
+    pub posting_id: Option<i64>,
     pub posted_at: SystemTime,
     pub receipt_id: i64,
     pub receipt_number: i64,
     pub receipt_line_id: i64,
-    pub line_number: i32,
+    pub line_number: Option<i32>,
     pub order_id: i64,
-    pub order_number: i64,
+    pub order_number: Option<i64>,
     pub order_line_id: i64,
-    pub order_line_number: i32,
-    pub supplier_id: i64,
+    pub order_line_number: Option<i32>,
+    pub supplier_id: Option<i64>,
     pub reverses_receipt_id: Option<i64>,
     pub reason: Option<String>,
-    pub received_on: String,
+    pub received_on: Option<String>,
     pub supplier_reference: Option<String>,
     pub notes: Option<String>,
     pub description: String,
     pub unit_code: String,
-    pub ordered_quantity: String,
+    pub ordered_quantity: Option<String>,
     pub received_quantity: String,
     pub rejected_quantity: String,
     pub rejection_reason: Option<String>,
@@ -436,6 +442,8 @@ pub(crate) fn receipt_action(code: &str) -> &'static str {
         }
         "unit_unresolved" => "Check the unit on the receipt.",
         "lot_conflict" | "lot_invalid" | "lot_not_tracked" => "Check the lot code.",
+        "return_unmatched" => "Check the receipts for this purchase return.",
+        "return_ambiguous" => "Ask Finance to match the return to the receipts.",
         "insufficient_stock" => "Check the stock left from this receipt.",
         _ => "Ask Finance to check the receipt.",
     }
