@@ -278,6 +278,10 @@ inventory::submit! {
                 "factory-inventory-019-purchase-returns",
                 include_str!("../migrations/019-purchase-returns.sql"),
             ),
+            (
+                "factory-inventory-020-sales-return-allocations",
+                include_str!("../migrations/020-sales-return-allocations.sql"),
+            ),
         ],
         services: &[Service {
             id: SERVICE,

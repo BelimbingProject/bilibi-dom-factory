@@ -259,6 +259,25 @@ pub(super) async fn run(db: &mut bilibi_database::Db, shop: &Shop<'_>) -> Result
         part.resolved_lot_code.as_deref() == Some("RET-RET-621-1"),
     )?;
 
+    // The anonymous return has used the one unit from A. The sale
+    // still covers two units, but neither A nor the return lot can supply them.
+    for (id, lot) in [(641, "UNDO-A"), (642, "RET-RET-621-1")] {
+        let (_, _, status) = shop
+            .give_back(db, (id, 521), sold.1, "1", json!({"lot_code":lot}))
+            .await?;
+        check(
+            "a return cannot borrow another lot's deduction",
+            status == "exception",
+        )?;
+    }
+    let (_, _, status) = shop
+        .give_back(db, (643, 521), sold.1, "2", json!({"lot_code":"UNDO-B"}))
+        .await?;
+    check(
+        "the remaining lot still covers the return",
+        status == "posted",
+    )?;
+
     // The same goods counted in another unit, then in the delivered unit after
     // its conversion changed.
     let case = shop

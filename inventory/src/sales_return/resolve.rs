@@ -3,9 +3,8 @@
 use super::{
     fetch_on, invalid,
     lookup::{
-        lookup_deducted, lookup_delivery_facts, original_lot_restoration, resolve_cost,
-        resolve_location, resolve_material, resolve_posting_plan, resolve_unit, within_deducted,
-        PostingPlan,
+        destination, lookup_deducted, resolve_location, resolve_material, resolve_unit, return_lot,
+        reviewer_cost,
     },
     ResolveSalesReturn, SalesReturn, TABLE,
 };
@@ -17,7 +16,6 @@ use crate::{
 };
 use bilibi_database::{Change, Error as DbError, MutationTransaction};
 use bilibi_tenancy::Scope;
-use rust_decimal::prelude::FromStr;
 use serde_json::json;
 use std::{collections::BTreeMap, time::SystemTime};
 
@@ -258,7 +256,7 @@ async fn try_settle(
         }
     }
 
-    let (item_id, item_sku, material_id, material) =
+    let (item, material_id, material) =
         resolve_material(tx, scope, row, resolution, &deducted.items).await?;
     let location_id = resolve_location(tx, inventory, scope, row, resolution).await?;
     let unit_id = resolve_unit(
@@ -271,91 +269,64 @@ async fn try_settle(
     )
     .await?;
 
-    let delivery_facts = lookup_delivery_facts(
-        tx,
-        tenant,
-        company_id,
-        row.order_id,
-        row.product_id,
-        item_id,
+    let item_id = item.id;
+    let unit_cost = reviewer_cost(row, resolution)?;
+    let (lot_id, mut new_lot) =
+        destination(tx, tenant, material_id, &material, row, resolution).await?;
+    let money = StockMoney::of(
+        tx.sql(),
+        &inventory.currencies,
+        scope,
+        [item.currency_code.clone()],
     )
     .await?;
-    let coverage = within_deducted(
-        tx,
-        row,
-        material_id,
-        item_id,
-        unit_id,
-        &delivery_facts,
-        None,
-        tenant,
-    )
-    .await?;
-    let restoration = original_lot_restoration(
-        &material,
-        row,
-        resolution,
-        &delivery_facts,
-        coverage.full_undo,
-    );
-    if !coverage.fits && restoration.is_none() {
-        return Err(not_deducted(row));
-    }
-    let mut effective_at = row.occurred_at.min(SystemTime::now());
-    if restoration.is_some() {
-        if let Some(latest_issue) = delivery_facts.iter().map(|fact| fact.effective_at).max() {
-            effective_at = effective_at.max(latest_issue);
-        }
-    }
-    let use_booked_cost =
-        restoration.is_some() && resolution.unit_cost.is_none() && row.resolved_unit_cost.is_none();
-    let unit_cost = if use_booked_cost {
-        None
-    } else {
-        Some(
-            resolve_cost(
-                tx,
-                inventory,
-                scope,
-                company_id,
-                material_id,
-                row,
-                resolution,
-                &delivery_facts,
-                effective_at,
-            )
-            .await?,
+    let parts = tx
+        .sql()
+        .query(
+            include_str!("allocate.sql"),
+            &[
+                &tenant,
+                &company_id,
+                &row.order_id,
+                &row.product_id,
+                &item_id,
+                &material_id,
+                &unit_id,
+                &lot_id,
+                &row.quantity.trim(),
+                &money.scale(&item.currency_code),
+                &(material.lot_tracked && new_lot.is_none()),
+                &unit_cost,
+            ],
         )
-    };
-    let plan = match restoration {
-        Some(plan) => plan,
-        None => {
-            resolve_posting_plan(
-                tx,
-                tenant,
-                company_id,
-                material_id,
-                &material,
-                row,
-                resolution,
-                &delivery_facts,
-                item_id,
-                unit_id,
-            )
-            .await?
+        .await?;
+    let Some(first) = parts.first() else {
+        if lot_id.is_some() {
+            return Err(Blocker::Exception {
+                code: "lot_conflict",
+                field: "lot_code",
+                message: format!(
+                    "Choose a lot with enough unreturned stock from order {}.",
+                    row.order_number
+                ),
+            });
         }
+        return Err(not_deducted(row));
     };
-    let quantity = Decimal::from_str(row.quantity.trim())
-        .map_err(|_| Blocker::Fatal(invalid("quantity", "must be a positive decimal")))?;
+    let allocations =
+        serde_json::Value::Array(parts.iter().map(|part| part.get("allocation")).collect());
+    let latest = parts
+        .iter()
+        .map(|part| part.get::<_, SystemTime>("effective_at"))
+        .max()
+        .expect("at least one issue");
+    let effective_at = row.occurred_at.min(SystemTime::now()).max(latest);
     let mut context = BTreeMap::new();
     context.insert("shipment".into(), shipment_ref(row));
-    let mut line = StockLine {
+    let line = StockLine {
         item_id,
         location_id: Some(location_id),
-        quantity,
-        unit_id,
         observation: Observation::Declared,
-        unit_cost,
         ..StockLine::default()
     };
     let reason = row
@@ -370,85 +341,50 @@ async fn try_settle(
     }
     let mut movements =
         BTreeMap::<Option<(SystemTime, i64)>, (Vec<StockLine>, Vec<i64>, Vec<String>)>::new();
-    let resolved_lot_code = match plan {
-        PostingPlan::Receipt {
-            new_identity,
-            resolved_lot_code,
-        } => {
-            line.identity = new_identity;
-            movements.insert(None, (vec![line], Vec::new(), Vec::new()));
-            resolved_lot_code
+    let resolved_lot_code = if first.get::<_, bool>("correct") {
+        let code: Option<String> = first.get("code");
+        for part in &parts {
+            let (lines, sources, amounts) = movements
+                .entry(Some((part.get("effective_at"), part.get("transaction_id"))))
+                .or_default();
+            lines.push(StockLine {
+                identity_id: part.get("identity_id"),
+                quantity: quantity(part, "quantity")?,
+                unit_id: Some(part.get("unit")),
+                conversion_version: part.get("conversion"),
+                ..line.clone()
+            });
+            sources.push(part.get("id"));
+            amounts.push(part.get("amount"));
         }
-        PostingPlan::Correction {
-            delivery_tx_id,
-            identity_id,
-            resolved_lot_code,
-        } => {
-            line.identity_id = identity_id;
-            movements.insert(
-                Some((effective_at, delivery_tx_id)),
-                (vec![line], Vec::new(), Vec::new()),
-            );
-            resolved_lot_code
+        code.filter(|c| {
+            parts
+                .iter()
+                .all(|part| part.get::<_, Option<&str>>("code") == Some(c.as_str()))
+        })
+    } else {
+        if material.lot_tracked && new_lot.is_none() {
+            new_lot = Some(return_lot(tx, tenant, material_id, row).await?);
         }
-        PostingPlan::Restore { resolved_lot_code } => {
-            let mut amounts = if let Some(rate) = unit_cost {
-                let weights: Vec<_> = delivery_facts
-                    .iter()
-                    .map(|fact| fact.native_quantity.as_str())
-                    .collect();
-                let money =
-                    StockMoney::load(tx.sql(), &inventory.currencies, scope, company_id).await?;
-                let currency: String = tx
-                    .sql()
-                    .query_one(
-                        "SELECT currency_code::text FROM commerce_inventory_items
-                         WHERE tenant_id=$1 AND company_id=$2 AND id=$3",
-                        &[&tenant, &company_id, &item_id],
-                    )
-                    .await?
-                    .get(0);
-                tx.sql()
-                    .query(
-                        "WITH weights AS (
-                             SELECT abs(quantity::numeric) AS weight, position
-                             FROM unnest($1::text[]) WITH ORDINALITY AS q(quantity, position)
-                         ), shares AS (
-                             SELECT position,
-                                    sum(weight) OVER (ORDER BY position) AS through_weight,
-                                    sum(weight) OVER () AS total_weight
-                             FROM weights
-                         ), rounded AS (
-                             SELECT position, round(
-                                 round(total_weight * $2::numeric, $3::int)
-                                 * through_weight / total_weight, $3::int
-                             ) AS through_value
-                             FROM shares
-                         )
-                         SELECT (through_value - lag(through_value, 1, 0::numeric)
-                                     OVER (ORDER BY position))::text
-                         FROM rounded ORDER BY position",
-                        &[&weights, &rate, &money.scale(&currency)],
-                    )
-                    .await?
-                    .into_iter()
-                    .map(|row| row.get::<_, String>(0))
-                    .collect::<Vec<_>>()
-                    .into_iter()
-            } else {
-                Vec::new().into_iter()
-            };
-            line.unit_cost = None;
-            for fact in &delivery_facts {
-                let (lines, sources, allocated) = movements
-                    .entry(Some((fact.effective_at, fact.transaction_id)))
-                    .or_default();
-                lines.push(fact.restore(&line));
-                sources.push(fact.entry_id);
-                allocated.extend(amounts.next());
-            }
-            resolved_lot_code
+        let code = new_lot.as_ref().map(|lot| lot.code.clone());
+        // One receipt creates one identity. When sources used different
+        // conversions, record the exact native sum instead of today's factor.
+        let mut receipt = StockLine {
+            identity: new_lot,
+            ..line
+        };
+        if parts.len() == 1 {
+            receipt.quantity = quantity(first, "quantity")?;
+            receipt.unit_id = Some(first.get("unit"));
+            receipt.conversion_version = first.get("conversion");
+        } else {
+            receipt.quantity = quantity(first, "native_total")?;
         }
+        movements.insert(
+            None,
+            (vec![receipt], Vec::new(), vec![first.get("total_price")]),
+        );
+        code
     };
     let delivery_tx_id = if movements.len() == 1 {
         movements
@@ -495,10 +431,11 @@ async fn try_settle(
             kind,
             &request,
             None,
-            (!source_entries.is_empty()).then_some(ledger::PostingOrigin::SalesReturn {
+            Some(ledger::PostingOrigin::SalesReturn {
                 id: row.id,
                 source_entries: &source_entries,
-                override_amounts: unit_cost.map(|_| allocated.as_slice()),
+                override_amounts: (!first.get::<_, bool>("whole_undo") || unit_cost.is_some())
+                    .then_some(allocated.as_slice()),
             }),
         )
         .await
@@ -539,7 +476,7 @@ async fn try_settle(
         tenant,
         row,
         item_id,
-        item_sku,
+        item.sku,
         location_id,
         unit_id,
         delivery_tx_id,
@@ -547,10 +484,20 @@ async fn try_settle(
         resolved_lot_code,
         resolved_cost_str,
         posted_ids,
+        allocations,
     )
     .await
 }
 
+fn quantity(part: &tokio_postgres::Row, field: &str) -> Result<Decimal, Blocker> {
+    Decimal::from_str_exact(part.get(field)).map_err(|_| Blocker::Exception {
+        code: "posting_refused",
+        field: "quantity",
+        message: "Split this return into smaller quantities.".into(),
+    })
+}
+
+#[allow(clippy::too_many_arguments)]
 async fn mark_posted(
     tx: &mut MutationTransaction<'_>,
     tenant: i64,
@@ -564,6 +511,7 @@ async fn mark_posted(
     resolved_lot_code: Option<String>,
     resolved_cost_str: String,
     posted_ids: Vec<i64>,
+    allocations: serde_json::Value,
 ) -> Result<SalesReturn, Blocker> {
     let company_id = row.company_id;
     let transaction_id = posted_ids[0];
@@ -582,7 +530,7 @@ async fn mark_posted(
                      SET status='posted', transaction_id=$4, identity_id=$5, \
                          delivery_transaction_id=$6, \
                          resolved_item_id=$7, resolved_location_id=$8, resolved_unit_id=$9, \
-                         resolved_lot_code=$10, resolved_unit_cost=$11::text::numeric, \
+                         resolved_lot_code=$10, resolved_unit_cost=$11::text::numeric, issue_allocations=$12, \
                          exception_code=NULL, exception_message=NULL, updated_at=now() \
                      WHERE tenant_id=$1 AND company_id=$2 AND id=$3 \
                        AND status IN ('pending','exception')",
@@ -598,6 +546,7 @@ async fn mark_posted(
                         &unit_id,
                         &resolved_lot_code,
                         &resolved_cost_str,
+                        &allocations,
                     ],
                 )
                 .await?;
@@ -614,6 +563,7 @@ async fn mark_posted(
                         "status": "posted",
                         "transaction_id": transaction_id,
                         "transaction_ids": posted_ids,
+                        "issue_allocations": allocations,
                         "identity_id": saved_identity_id,
                         "sku": sku_log,
                     }),
