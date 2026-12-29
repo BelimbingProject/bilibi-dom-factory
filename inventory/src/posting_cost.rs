@@ -338,10 +338,10 @@ pub(crate) async fn plan_posting_costs(
                     tx.sql(),
                     entry.native_quantity,
                     entry.unit_cost.map(|rate| rate.to_string()).as_deref(),
-                    entry
+                    entry.restored_cost.or(entry
                         .extended_cost
                         .map(|total| total.to_string())
-                        .as_deref(),
+                        .as_deref()),
                     input.money.scale(&currencies[&entry.material_id]),
                 )
                 .await?;

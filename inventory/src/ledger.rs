@@ -528,7 +528,7 @@ pub(crate) async fn post(
     let restored_costs = if sales_return_id.is_some() {
         restore_source_entries(
             kind,
-            &mut entries,
+            &entries,
             original.as_ref(),
             source_entries,
             override_amounts,
