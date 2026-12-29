@@ -59,7 +59,7 @@ impl FaultsList {
         let mut rows = Vec::with_capacity(self.faults.len());
         for fault in &self.faults {
             let title = f::resource_title(fault, &self.resources);
-            let mut row = FlexRow::new(&fault.id.to_string())
+            let mut row = FlexRow::new(fault.id.to_string())
                 .slot("resource", f::link(fault, &title, self.framed)?)
                 .cell("problem", Cell::text(f::problem(fault).to_owned()))
                 .slot("status", f::status_badge(fault))

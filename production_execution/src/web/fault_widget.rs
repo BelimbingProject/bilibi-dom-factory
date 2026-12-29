@@ -105,7 +105,7 @@ impl Panel {
             } else {
                 f::link(fault, &title, self.framed)?
             };
-            let mut row = FlexRow::new(&fault.id.to_string())
+            let mut row = FlexRow::new(fault.id.to_string())
                 .slot("resource", cell)
                 .cell("problem", Cell::text(f::problem(fault).to_owned()))
                 .cell("technician", Cell::text(f::technician(fault, &names)))

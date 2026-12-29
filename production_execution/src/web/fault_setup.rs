@@ -57,7 +57,7 @@ fn columns(id: &str, names: &[(&'static str, &'static str)]) -> Result<ListColum
         id,
         names
             .iter()
-            .map(|(key, label)| BuiltinColumn::new(*key, *label))
+            .map(|(key, label)| BuiltinColumn::new(key, label))
             .collect(),
     )
     .map_err(|_| Error::Internal)
