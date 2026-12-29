@@ -1,6 +1,33 @@
 -- The material is locked. Allocate in posting order, within the named lot
 -- when supplied. A return lot need not be the lot that covered its cost.
-WITH issues AS (
+WITH RECURSIVE prior AS (
+    SELECT * FROM factory_inventory_sales_returns
+    WHERE tenant_id=$1 AND company_id=$2 AND order_id=$3 AND product_id=$4
+      AND resolved_item_id=$5 AND status='posted'
+), corrections(delivery, id) AS (
+    -- Ledger corrections of a delivery deduction, and corrections of those.
+    -- A return's own movements are counted below instead.
+    SELECT d.transaction_id, t.id
+    FROM factory_inventory_delivery_deductions d
+    JOIN factory_inventory_transactions t
+      ON t.tenant_id=$1 AND t.company_id=$2 AND t.corrects_transaction_id=d.transaction_id
+    WHERE d.tenant_id=$1 AND d.company_id=$2 AND d.order_id=$3 AND d.product_id=$4 AND d.item_id=$5
+      AND t.kind='correction' AND t.sales_return_id IS NULL
+      AND NOT EXISTS (SELECT 1 FROM prior p WHERE t.id=p.transaction_id
+          OR t.request_id=p.event_key || ':' || t.corrects_transaction_id)
+    UNION
+    SELECT c.delivery, t.id
+    FROM corrections c
+    JOIN factory_inventory_transactions t
+      ON t.tenant_id=$1 AND t.company_id=$2 AND t.corrects_transaction_id=c.id AND t.kind='correction'
+), corrected AS (
+    SELECT c.delivery, e.identity_id, sum(e.native_quantity) AS qty
+    FROM corrections c
+    JOIN factory_inventory_transaction_entries e
+      ON e.tenant_id=$1 AND e.company_id=$2 AND e.transaction_id=c.id
+     AND e.role='stock' AND e.material_id=$6
+    GROUP BY c.delivery, e.identity_id
+), issues AS (
     SELECT e.id, e.transaction_id, t.effective_at, e.identity_id, i.code,
            -e.native_quantity AS issued, e.native_unit_id, e.recorded_unit_id,
            e.recorded_quantity, cv.version, COALESCE(cv.factor, 1) AS factor,
@@ -20,10 +47,23 @@ WITH issues AS (
     LEFT JOIN factory_inventory_unit_conversions cv
       ON cv.tenant_id=$1 AND cv.company_id=$2 AND cv.id=e.conversion_id
     WHERE d.tenant_id=$1 AND d.company_id=$2 AND d.order_id=$3 AND d.product_id=$4 AND d.item_id=$5
-), prior AS (
-    SELECT * FROM factory_inventory_sales_returns
-    WHERE tenant_id=$1 AND company_id=$2 AND order_id=$3 AND product_id=$4
-      AND resolved_item_id=$5 AND status='posted'
+), put_back AS (
+    -- A delivery's net correction comes off what it can return, charged to
+    -- the lots that got stock back first. It never adds to what it delivered.
+    SELECT i.*, least(issued, greatest(0, c.qty)) AS lot_back,
+           greatest(0, (SELECT sum(qty) FROM corrected x WHERE x.delivery=i.transaction_id)) AS back
+    FROM issues i
+    LEFT JOIN corrected c
+      ON c.delivery=i.transaction_id AND c.identity_id IS NOT DISTINCT FROM i.identity_id
+), lot_first AS (
+    SELECT p.*, least(lot_back, greatest(0, back + lot_back -
+             sum(lot_back) OVER (PARTITION BY transaction_id ORDER BY id))) AS own_lot
+    FROM put_back p
+), still_out AS (
+    SELECT l.*, own_lot + least(issued-own_lot, greatest(0, back -
+             sum(own_lot) OVER (PARTITION BY transaction_id) + issued-own_lot -
+             sum(issued-own_lot) OVER (PARTITION BY transaction_id ORDER BY id))) AS reversed
+    FROM lot_first l
 ), allocated AS (
     SELECT a.id, sum(a.quantity) AS used, sum(a.basis) AS restored
     FROM prior p, jsonb_to_recordset(p.issue_allocations) a(id bigint, quantity numeric, basis numeric)
@@ -40,27 +80,27 @@ WITH issues AS (
       ON e.tenant_id=$1 AND e.company_id=$2 AND e.transaction_id=t.id AND e.role='stock'
     WHERE p.issue_allocations IS NULL GROUP BY e.identity_id
 ), matched AS (
-    SELECT i.*, least(issued, greatest(0, l.qty + issued -
-             sum(issued) OVER (PARTITION BY i.identity_id ORDER BY i.id))) AS direct
-    FROM issues i LEFT JOIN legacy l ON l.identity_id=i.identity_id
+    SELECT i.*, least(issued-reversed, greatest(0, l.qty + issued-reversed -
+             sum(issued-reversed) OVER (PARTITION BY i.identity_id ORDER BY i.id))) AS direct
+    FROM still_out i LEFT JOIN legacy l ON l.identity_id=i.identity_id
 ), history AS (
-    SELECT m.*, direct + least(issued-direct, greatest(0,
-             (SELECT sum(qty) FROM legacy) - sum(direct) OVER () + issued-direct -
-             sum(issued-direct) OVER (ORDER BY identity_id IS NOT NULL, id))) AS old_qty
+    SELECT m.*, direct + least(issued-reversed-direct, greatest(0,
+             (SELECT sum(qty) FROM legacy) - sum(direct) OVER () + issued-reversed-direct -
+             sum(issued-reversed-direct) OVER (ORDER BY identity_id IS NOT NULL, id))) AS old_qty
     FROM matched m
 ), balances AS (
-    SELECT h.*, issued-old_qty-COALESCE(a.used,0) AS available,
-           booked-round(booked*old_qty/issued,$10)-COALESCE(a.restored,0) AS remaining,
+    SELECT h.*, issued-reversed-old_qty-COALESCE(a.used,0) AS available,
+           booked-round(booked*(reversed+old_qty)/issued,$10)-COALESCE(a.restored,0) AS remaining,
            CASE WHEN recorded_unit_id=$7::bigint THEN factor
                 WHEN unit_id=$7 THEN delivery_native/delivered
                 ELSE COALESCE((SELECT factor FROM factory_inventory_unit_conversions
                     WHERE tenant_id=$1 AND company_id=$2 AND material_id=$6 AND unit_id=$7
                     ORDER BY version DESC LIMIT 1),1) END AS per_unit
     FROM history h LEFT JOIN allocated a USING(id)
-    WHERE $8::bigint IS NULL OR identity_id=$8
 ), capacity AS (
     SELECT *, CASE WHEN available=issued AND recorded_unit_id=$7 THEN recorded_quantity
-                   ELSE round(available/per_unit,12) END AS units FROM balances WHERE available>0
+                   ELSE round(available/per_unit,12) END AS units FROM balances
+    WHERE available>0 AND ($8::bigint IS NULL OR identity_id=$8)
 ), choice AS (
     SELECT count(DISTINCT identity_id)=1 AND sum(units) FILTER (WHERE identity_id IS NOT NULL)>=$9::text::numeric AS single,
            bool_and(identity_id IS NOT NULL AND available=issued) AND sum(units)=$9::text::numeric
@@ -84,6 +124,9 @@ WITH issues AS (
 ), priced AS (
     SELECT *, round(round(total*$12::numeric,$10)*cumulative/total,$10) AS through_price
     FROM amounts WHERE NOT EXISTS (SELECT 1 FROM amounts WHERE take<=0 OR take>available OR booked IS NULL)
+      -- A delivery corrected after its goods came back has less than nothing
+      -- left, which the order's other deliveries do not make up.
+      AND total<=(SELECT sum(available) FROM balances)
 ), lines AS (
     SELECT *, COALESCE(through_price-lag(through_price,1,0::numeric) OVER (ORDER BY id),basis) AS price,
            CASE WHEN take=issued THEN recorded_quantity
