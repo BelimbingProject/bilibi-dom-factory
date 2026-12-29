@@ -334,7 +334,12 @@ impl FaultsList {
             (tab_href(""), tab_href("sensors"), tab_href("technicians"));
         let tabs = [
             ("", "faults-tab-faults", "Faults", faults_href.as_str()),
-            ("sensors", "faults-tab-sensors", "Sensors", sensors_href.as_str()),
+            (
+                "sensors",
+                "faults-tab-sensors",
+                "Sensors",
+                sensors_href.as_str(),
+            ),
             (
                 "technicians",
                 "faults-tab-technicians",

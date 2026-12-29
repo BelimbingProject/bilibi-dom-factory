@@ -51,13 +51,7 @@ struct Section {
     body: Html,
 }
 
-fn section(
-    id: &str,
-    title: &str,
-    count: Option<usize>,
-    actions: Html,
-    body: Html,
-) -> Result<Html> {
+fn section(id: &str, title: &str, count: Option<usize>, actions: Html, body: Html) -> Result<Html> {
     s::render(Section {
         heading: s::render(SectionHeading {
             id,
@@ -117,11 +111,9 @@ impl FaultsList {
         }
         if setup.can_manage {
             let endpoint = match &setup.address {
-                Some(address) => copyable(
-                    "fault-sensor-address",
-                    "Address sensors send to",
-                    address,
-                )?,
+                Some(address) => {
+                    copyable("fault-sensor-address", "Address sensors send to", address)?
+                }
                 None => {
                     let mut link = s::render(Note {
                         text: "Sensors send to your public site, which is off.",
