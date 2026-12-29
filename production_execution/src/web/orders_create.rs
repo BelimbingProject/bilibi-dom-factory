@@ -5,7 +5,6 @@ use super::{
     orders_list::OrdersList,
     orders_sales_tab::{parse_sales_line_key, suggest_sales_line_code},
 };
-use crate::Order;
 use bilibi_database::{Db, Error, Result};
 use bilibi_tenancy::Scope;
 use bilibi_ui::{ErrorSummary, StatusKind};
@@ -76,6 +75,7 @@ impl OrdersList {
         self.routings.clear();
         self.units.clear();
         self.selected_unit = None;
+        self.modal_sales_lines.clear();
     }
 
     pub(super) async fn load_create_choices(
@@ -85,6 +85,7 @@ impl OrdersList {
         company: i64,
         refresh_products: bool,
         refresh_units: bool,
+        refresh_sales_lines: bool,
     ) -> Result<()> {
         if refresh_products {
             self.definitions.clear();
@@ -268,6 +269,25 @@ impl OrdersList {
             self.load_revisions_for_selected_product(db, scope, company)
                 .await?;
         }
+        if refresh_sales_lines {
+            self.modal_sales_lines.clear();
+            if let Ok(lines) = os::refusal(
+                self.pages
+                    .execution
+                    .list_staged_sales_order_lines(
+                        db,
+                        scope,
+                        company,
+                        None,
+                        None,
+                        false,
+                        Some(crate::MAXIMUM_LIMIT),
+                    )
+                    .await,
+            )? {
+                self.modal_sales_lines = lines;
+            }
+        }
         Ok(())
     }
 
@@ -336,23 +356,30 @@ impl OrdersList {
         Ok(())
     }
 
-    pub(super) fn prefill_from_selected_sales_line(&mut self) {
+    pub(super) async fn prefill_from_selected_sales_line(
+        &mut self,
+        db: &Db,
+        scope: &Scope,
+        company: i64,
+    ) -> Result<()> {
         let Some((so_id, line_no)) = parse_sales_line_key(&self.draft.sales_line) else {
-            return;
+            return Ok(());
         };
         let Some(line) = self
-            .staged_lines
+            .modal_sales_lines
             .iter()
             .find(|l| l.sales_order_id == so_id && l.line_number == line_no)
-        else {
-            return;
-        };
-        let same_so: Vec<Order> = self
-            .sales_linked_orders
-            .iter()
-            .filter(|o| o.sales_order_id == Some(so_id))
             .cloned()
-            .collect();
+        else {
+            return Ok(());
+        };
+        let same_so = os::refusal(
+            self.pages
+                .execution
+                .list_orders_for_sales_order(db, scope, company, so_id)
+                .await,
+        )?
+        .unwrap_or_default();
         if self.draft.code.trim().is_empty() {
             self.draft.code =
                 suggest_sales_line_code(&line.sales_order_number, line.line_number, &same_so);
@@ -376,6 +403,7 @@ impl OrdersList {
             self.draft.due_on = eta.clone();
         }
         self.draft.demand_ref = format!("#{} · Line {}", line.sales_order_number, line.line_number);
+        Ok(())
     }
 
     pub(super) fn apply_create_form(&mut self, posted: &HashMap<String, String>) {

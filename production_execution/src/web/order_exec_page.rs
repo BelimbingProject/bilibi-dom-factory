@@ -68,13 +68,10 @@ pub(super) async fn load(
             .await,
     )?
     .unwrap_or_default();
-    detail.execution_total = window.total.max(0) as u64;
-    detail.execution_refs = window.refs;
-    let pages = detail
-        .execution_total
-        .div_ceil(detail.exec_list.page_size.max(1));
-    if detail.exec_list.clamp_to_last_page(pages, true) {
-        detail.executions = os::refusal(
+    let total = window.total.max(0) as u64;
+    let pages = total.div_ceil(detail.exec_list.page_size.max(1));
+    let window = if detail.exec_list.clamp_to_last_page(pages, true) && total > 0 {
+        os::refusal(
             detail
                 .pages
                 .execution
@@ -89,9 +86,11 @@ pub(super) async fn load(
                 .await,
         )?
         .unwrap_or_default()
-        .executions;
     } else {
-        detail.executions = window.executions;
-    }
+        window
+    };
+    detail.execution_total = window.total.max(0) as u64;
+    detail.execution_refs = window.refs;
+    detail.executions = window.executions;
     Ok(())
 }

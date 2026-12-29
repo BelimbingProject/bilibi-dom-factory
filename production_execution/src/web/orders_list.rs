@@ -45,6 +45,7 @@ pub(super) struct OrdersList {
     pub(super) orders: Vec<Order>,
     pub(super) total: u64,
     pub(super) staged_lines: Vec<StagedSalesOrderLine>,
+    pub(super) modal_sales_lines: Vec<StagedSalesOrderLine>,
     pub(super) sales_total: u64,
     pub(super) sales_needs_company: bool,
     pub(super) sales_linked_orders: Vec<Order>,
@@ -102,6 +103,7 @@ impl OrdersList {
             orders: Vec::new(),
             total: 0,
             staged_lines: Vec::new(),
+            modal_sales_lines: Vec::new(),
             sales_total: 0,
             sales_needs_company: false,
             sales_linked_orders: Vec::new(),
@@ -271,7 +273,7 @@ impl OrdersList {
             return Ok(());
         }
         let pages = self.sales_total.div_ceil(self.list.page_size.max(1));
-        let lines = if self.list.clamp_to_last_page(pages, true) {
+        let lines = if self.list.clamp_to_last_page(pages, true) && self.sales_total > 0 {
             let Some(again) = os::refusal(
                 self.pages
                     .execution
@@ -286,6 +288,7 @@ impl OrdersList {
                     .await,
             )?
             .ok() else {
+                self.sales_total = 0;
                 return Ok(());
             };
             self.sales_total = again.total.max(0) as u64;
@@ -401,7 +404,7 @@ impl OrdersList {
             "open_create" => {
                 self.draft.reset("custom");
                 self.draft.open = true;
-                self.load_create_choices(db, scope, company, true, true)
+                self.load_create_choices(db, scope, company, true, true, true)
                     .await?;
                 if !self.definitions.is_empty() && self.active_tab() != "sales_orders" {
                     self.draft.mode = "defined".into();
@@ -418,7 +421,8 @@ impl OrdersList {
                     if self.draft.sales_line.is_empty() {
                         self.draft.target_unit_code.clear();
                     }
-                    self.prefill_from_selected_sales_line();
+                    self.prefill_from_selected_sales_line(db, scope, company)
+                        .await?;
                 }
                 if self.draft.product_id != prev_product {
                     self.draft.formula_version.clear();
@@ -428,8 +432,15 @@ impl OrdersList {
                     self.draft.product_id != prev_product || self.draft.product_query != prev_query;
                 let refresh_units = self.draft.unit_query != prev_unit;
                 if refresh_products || refresh_units {
-                    self.load_create_choices(db, scope, company, refresh_products, refresh_units)
-                        .await?;
+                    self.load_create_choices(
+                        db,
+                        scope,
+                        company,
+                        refresh_products,
+                        refresh_units,
+                        false,
+                    )
+                    .await?;
                 }
             }
             "create_order" => {
@@ -437,7 +448,7 @@ impl OrdersList {
                 self.apply_create_form(&posted);
                 self.submit_create(db, scope, credential, company).await?;
                 if self.draft.open {
-                    self.load_create_choices(db, scope, company, true, true)
+                    self.load_create_choices(db, scope, company, true, true, true)
                         .await?;
                 }
             }
