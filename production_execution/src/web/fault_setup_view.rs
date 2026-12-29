@@ -17,7 +17,7 @@ use bilibi_ui::{
 /// A value to copy into the sensor: the address or the key.
 #[derive(Template)]
 #[template(
-    source = r#"<div class="space-y-1"><p class="text-xs font-semibold text-ink-muted">{{ label }}</p><div class="flex min-w-0 items-center gap-2"><code class="min-w-0 break-all text-sm">{{ value }}</code>{{ copy|safe }}</div></div>"#,
+    source = r#"<div class="space-y-1"><p class="text-xs font-semibold text-ink-muted">{{ label }}</p><div class="flex min-w-0 items-center gap-2"><code class="min-w-0 break-all text-sm">{{ value }}</code>{{ copy }}</div></div>"#,
     ext = "html"
 )]
 struct Copyable<'a> {
@@ -43,7 +43,7 @@ fn copyable(id: &str, label: &str, value: &str) -> Result<Html> {
 /// button takes above it on a touch screen.
 #[derive(Template)]
 #[template(
-    source = r#"<section class="ui-wide-stack">{{ heading|safe }}{{ body|safe }}</section>"#,
+    source = r#"<section class="ui-wide-stack">{{ heading }}{{ body }}</section>"#,
     ext = "html"
 )]
 struct Section {
@@ -76,7 +76,7 @@ struct Note<'a> {
 /// is narrower than the inline picker's own padding and breaks a name mid-word.
 #[derive(Template)]
 #[template(
-    source = r#"<div class="min-w-0 flex-1">{{ body|safe }}</div>"#,
+    source = r#"<div class="min-w-0 flex-1">{{ body }}</div>"#,
     ext = "html"
 )]
 struct Filling {
@@ -95,6 +95,10 @@ impl FaultsList {
     pub(super) fn sensors_view(&self) -> Result<Vec<Html>> {
         let setup = &self.setup;
         let mut parts = Vec::new();
+        if let Some(company) = self.company_control() {
+            let filters = FilterToolbar::new("fault-sensors-filters", vec![company]);
+            parts.push(s::render(filters)?);
+        }
         if setup.can_manage {
             match &setup.address {
                 Some(address) => parts.push(copyable(
@@ -395,16 +399,15 @@ impl FaultsList {
             })?;
             table.empty = Some(TableEmpty::State(empty));
         }
-        let search = FilterToolbar::new(
-            "fault-technicians-filters",
-            vec![ToolbarControl::search(
-                "fault-technicians-search",
-                "search",
-                "Search",
-                &setup.search,
-                "Search resource code or name…",
-            )],
-        );
+        let mut controls = vec![ToolbarControl::search(
+            "fault-technicians-search",
+            "search",
+            "Search",
+            &setup.search,
+            "Search resource code or name…",
+        )];
+        controls.extend(self.company_control());
+        let search = FilterToolbar::new("fault-technicians-filters", controls);
         let mut parts = vec![s::render(search)?, card("fault-technicians-card", table)?];
         if setup.resources.len() as i64 == RESOURCES {
             parts.push(s::render(Note {

@@ -45,6 +45,7 @@ pub(super) struct FaultRecord {
 
 impl FaultRecord {
     pub(super) fn new(pages: &Pages, id: i64) -> Result<Self> {
+        // no table: signals come typed from the Production Execution facade, not as stored rows
         let signal_columns = ListColumns::mount(
             "fault-record-signals",
             vec![

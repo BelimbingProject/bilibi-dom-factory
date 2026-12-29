@@ -47,6 +47,13 @@ pub(super) fn card(id: &str, table: FlexTable) -> Result<Html> {
     })
 }
 
+fn company_choices(companies: &[(i64, String)]) -> Vec<Choice> {
+    companies
+        .iter()
+        .map(|(id, name)| Choice::new(name.clone(), id.to_string()))
+        .collect()
+}
+
 impl FaultsList {
     fn rows(&self) -> Result<Vec<FlexRow>> {
         let mut rows = Vec::with_capacity(self.faults.len());
@@ -156,7 +163,11 @@ impl FaultsList {
         if let Some(error) = &report.error {
             parts.push(alert("fault-report-error", error)?);
         }
-        if report.hits.is_empty() && report.query.is_empty() && report.error.is_none() {
+        if report.hits.is_empty()
+            && report.query.is_empty()
+            && report.error.is_none()
+            && report.companies.len() <= 1
+        {
             let mut empty = EmptyState::missing(
                 "No resources yet",
                 "Add the machines and stations that can stop.",
@@ -175,6 +186,18 @@ impl FaultsList {
                 body: s::render(empty)?,
                 ..Modal::default()
             });
+        }
+        if report.companies.len() > 1 {
+            let company = report.company.map(|id| id.to_string()).unwrap_or_default();
+            let select = grid_field(
+                "fault-company".into(),
+                "fault[company_id]".into(),
+                "Company",
+                &company,
+            )
+            .kind(InputKind::Select)
+            .options(company_choices(&report.companies));
+            parts.push(s::render(select)?);
         }
         parts.push(os::search_picker(
             "fault-resource",
@@ -237,6 +260,19 @@ impl FaultsList {
             close_icon: true,
             body: form,
             ..Modal::default()
+        })
+    }
+
+    /// Which company a setup tab works in, when there is more than one.
+    pub(super) fn company_control(&self) -> Option<ToolbarControl> {
+        (self.companies.len() > 1).then(|| {
+            ToolbarControl::select(
+                "faults-company-filter",
+                "company",
+                "Company",
+                &self.company.map(|id| id.to_string()).unwrap_or_default(),
+                company_choices(&self.companies),
+            )
         })
     }
 

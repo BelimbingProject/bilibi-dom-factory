@@ -52,6 +52,7 @@ pub(super) struct Setup {
 }
 
 fn columns(id: &str, names: &[(&'static str, &'static str)]) -> Result<ListColumns> {
+    // no table: each list comes typed from a facade, which hands out no stored row
     ListColumns::mount(
         id,
         names
@@ -123,7 +124,7 @@ impl Setup {
         self.company = company;
         self.can_manage = s::can(db, scope, caps::MANAGE).await?;
         let Some(company) = company else {
-            self.error = Some("Choose a company first.".into());
+            self.error = Some(bilibi_ui::forbidden("view line faults"));
             return Ok(());
         };
         if tab == "sensors" {

@@ -25,6 +25,8 @@ static SPEC: LazyLock<Arc<ListSpec>> = LazyLock::new(|| {
             ),
             ("status".into(), Filter::one_of(&["", "fixed", "all"], "")),
             ("mine".into(), Filter::one_of(&["", "1"], "")),
+            // Which company the report, sensors and technicians are for.
+            ("company".into(), Filter::string("")),
         ]
         .into(),
         omit_defaults: true,
@@ -43,6 +45,9 @@ pub(super) struct Report {
     pub(super) description: String,
     request_id: String,
     pub(super) hits: Vec<Resource>,
+    /// Where the reader may report, and the one this report is for.
+    pub(super) companies: Vec<(i64, String)>,
+    company: Option<i64>,
     /// The chosen resource's open fault, so it is not reported twice.
     pub(super) already: Option<Fault>,
     pub(super) resource_error: Option<String>,
@@ -50,6 +55,9 @@ pub(super) struct Report {
 }
 
 pub(super) struct FaultsList {
+    /// The companies the reader may see, and the one the setup tabs work in.
+    pub(super) companies: Vec<(i64, String)>,
+    pub(super) company: Option<i64>,
     pub(super) pages: Pages,
     pub(super) framed: bool,
     pub(super) list: ListState,
@@ -73,6 +81,7 @@ impl FaultsList {
         query: &HashMap<String, String>,
         framed: bool,
     ) -> Result<Self> {
+        // no table: faults come typed from the Production Execution facade, not as stored rows
         let columns = ListColumns::mount(
             "faults-table",
             vec![
@@ -86,6 +95,8 @@ impl FaultsList {
         )
         .map_err(|_| Error::Internal)?;
         Ok(Self {
+            companies: Vec::new(),
+            company: None,
             pages: pages.clone(),
             framed,
             list: ListState::parse(query, SPEC.clone()).map_err(|_| Error::Invalid)?,
@@ -138,8 +149,9 @@ impl FaultsList {
         self.faults.clear();
         self.total = 0;
         self.can_record = s::can(db, scope, caps::FAULT_RECORD).await?;
-        let companies = s::companies(db, scope, caps::FLOOR_VIEW).await?;
-        let company = s::one_company(scope, &companies);
+        self.companies = named_companies(db, scope, caps::FLOOR_VIEW).await?;
+        self.company = pick_company(scope, &self.companies, self.chosen_company());
+        let companies: Vec<i64> = self.companies.iter().map(|(id, _)| *id).collect();
         self.display = f::display(&self.pages.display, &self.pages.locales, db, scope).await?;
         match self.tab() {
             "" => self.load_faults(db, scope, &companies).await?,
@@ -150,7 +162,7 @@ impl FaultsList {
                         &self.pages,
                         db,
                         scope,
-                        company,
+                        self.company,
                         &tab,
                         &self.list.search,
                         self.list.page,
@@ -161,9 +173,14 @@ impl FaultsList {
         if !self.can_record {
             self.report = None;
         }
-        self.find_open_fault(db, scope, company).await?;
         if let Some(report) = self.report.as_mut() {
-            match company {
+            report.companies = named_companies(db, scope, caps::FAULT_RECORD).await?;
+            report.company =
+                pick_company(scope, &report.companies, report.company.or(self.company));
+        }
+        self.find_open_fault(db, scope).await?;
+        if let Some(report) = self.report.as_mut() {
+            match report.company {
                 Some(company) => {
                     let selected: Vec<i64> = report.resource_id.parse().ok().into_iter().collect();
                     report.hits = self
@@ -180,23 +197,23 @@ impl FaultsList {
                         .await
                         .map_err(definition_error)?;
                 }
-                None => report.error = Some("Choose a company first.".into()),
+                None => report.error = Some(bilibi_ui::forbidden("report faults")),
             }
         }
         Ok(())
     }
 
-    async fn find_open_fault(
-        &mut self,
-        db: &Db,
-        scope: &Scope,
-        company: Option<i64>,
-    ) -> Result<()> {
+    fn chosen_company(&self) -> Option<i64> {
+        self.filter("company").parse().ok()
+    }
+
+    async fn find_open_fault(&mut self, db: &Db, scope: &Scope) -> Result<()> {
         let Some(report) = self.report.as_mut() else {
             return Ok(());
         };
         report.already = None;
-        let (Some(company), Ok(resource)) = (company, report.resource_id.parse::<i64>()) else {
+        let (Some(company), Ok(resource)) = (report.company, report.resource_id.parse::<i64>())
+        else {
             return Ok(());
         };
         let chosen = self
@@ -297,6 +314,8 @@ impl FaultsList {
             }
             "filters" => {
                 let values = s::form(payload, "filters")?;
+                // A dialog or picker belongs to the company it was opened in.
+                self.setup.close();
                 self.list.apply_filters(&values);
                 self.load(db, scope).await
             }
@@ -325,8 +344,8 @@ impl FaultsList {
                 self.submit_report(db, scope, credential).await
             }
             _ => {
-                let companies = s::companies(db, scope, caps::FLOOR_VIEW).await?;
-                let company = s::one_company(scope, &companies);
+                let companies = named_companies(db, scope, caps::FLOOR_VIEW).await?;
+                let company = pick_company(scope, &companies, self.chosen_company());
                 self.flash = self
                     .setup
                     .event(&self.pages, db, scope, company, credential, payload)
@@ -343,6 +362,18 @@ impl FaultsList {
         };
         report.error = None;
         report.resource_error = None;
+        if let Some(company) = values.get("company_id").and_then(|id| id.parse().ok()) {
+            if report.company != Some(company) {
+                // Another company's resources: what was picked no longer applies.
+                report.company = Some(company);
+                report.resource_id.clear();
+                report.query.clear();
+                if let Some(description) = values.get("description") {
+                    report.description = description.clone();
+                }
+                return Ok(());
+            }
+        }
         report.query = values.get("resource_query").cloned().unwrap_or_default();
         if let Some(resource) = values.get("resource_id") {
             report.resource_id = resource.clone();
@@ -354,10 +385,11 @@ impl FaultsList {
     }
 
     async fn submit_report(&mut self, db: &mut Db, scope: &Scope, credential: &str) -> Result<()> {
-        let companies = s::companies(db, scope, caps::FAULT_RECORD).await?;
-        let Some(company) = s::one_company(scope, &companies) else {
+        let companies = named_companies(db, scope, caps::FAULT_RECORD).await?;
+        let chosen = self.report.as_ref().and_then(|report| report.company);
+        let Some(company) = pick_company(scope, &companies, chosen) else {
             if let Some(report) = self.report.as_mut() {
-                report.error = Some("Choose a company first.".into());
+                report.error = Some(bilibi_ui::forbidden("report faults"));
             }
             return Ok(());
         };
@@ -413,6 +445,28 @@ impl FaultsList {
             }
         }
     }
+}
+
+async fn named_companies(db: &Db, scope: &Scope, capability: &str) -> Result<Vec<(i64, String)>> {
+    let client = db.get().await?;
+    Ok(
+        bilibi_company::work_companies(&**client, scope, &[capability])
+            .await?
+            .into_iter()
+            .map(|company| (company.id.get(), company.name))
+            .filter(|(id, _)| *id > 0)
+            .collect(),
+    )
+}
+
+/// The company asked for, else the desk or the only one, else the first: a
+/// person with several companies and no desk still sees one and can switch.
+fn pick_company(scope: &Scope, companies: &[(i64, String)], chosen: Option<i64>) -> Option<i64> {
+    let ids: Vec<i64> = companies.iter().map(|(id, _)| *id).collect();
+    chosen
+        .filter(|id| ids.contains(id))
+        .or_else(|| s::one_company(scope, &ids))
+        .or_else(|| ids.first().copied())
 }
 
 fn new_report() -> Report {

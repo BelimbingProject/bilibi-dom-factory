@@ -610,7 +610,6 @@ impl ProductionExecution {
     }
 }
 
-#[allow(clippy::too_many_arguments)]
 async fn log_signal(
     tx: &mut MutationTransaction<'_>,
     key: &Key,

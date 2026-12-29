@@ -48,6 +48,7 @@ impl Panel {
             widget: widget.clone(),
             args: PanelArgs::from_request(request)?,
             cache: PanelCache::default(),
+            // no table: faults come typed from the Production Execution facade, not as stored rows
             columns: ListColumns::mount(
                 "open-faults",
                 vec![
