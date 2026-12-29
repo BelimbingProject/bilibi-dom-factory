@@ -1,4 +1,4 @@
-//! Receipt and sales record panels only read Factory's event copies. Group
+//! Purchase and sales record panels only read Factory's event copies. Group
 //! posted and outstanding lines separately: a partial posting is not success.
 use crate::{access, contributions, delivery, receiving, Error, Inventory};
 use bilibi_tenancy::Scope;
@@ -8,6 +8,14 @@ pub(crate) enum StockRecord {
     Delivery,
     Order,
     Receipt,
+    Return,
+}
+
+impl StockRecord {
+    /// A Supply Chain record, whose stock only Factory roles may see.
+    pub(crate) fn purchase(&self) -> bool {
+        matches!(self, Self::Receipt | Self::Return)
+    }
 }
 
 pub(crate) struct StockStatus {
@@ -27,8 +35,8 @@ impl Inventory {
         record: &StockRecord,
         id: i64,
     ) -> Result<StockStatus, Error> {
-        let receipt = matches!(record, StockRecord::Receipt);
-        if !receipt
+        let purchase = record.purchase();
+        if !purchase
             && bilibi_authz::decide_in_company(
                 client,
                 scope,
@@ -47,6 +55,11 @@ impl Inventory {
                 exception_code AS error,kind='reversal' AS reversed
                 FROM factory_inventory_purchase_receipts
                 WHERE tenant_id=$1 AND company_id=$2 AND receipt_id=$3 AND kind<>'return' AND status IN ('posted','pending','exception')",
+            // A return row carries the return's ID in `receipt_id`.
+            StockRecord::Return => "SELECT transaction_id,resolved_location_id AS location_id,
+                exception_code AS error,false AS reversed
+                FROM factory_inventory_purchase_receipts
+                WHERE tenant_id=$1 AND company_id=$2 AND receipt_id=$3 AND kind='return' AND status IN ('posted','pending','exception')",
             StockRecord::Delivery => "SELECT transaction_id,location_id,last_error AS error,false AS reversed
                 FROM factory_inventory_delivery_deductions WHERE tenant_id=$1 AND company_id=$2 AND delivery_id=$3",
             StockRecord::Order => "SELECT transaction_id,location_id,last_error AS error,false AS reversed
@@ -60,7 +73,7 @@ impl Inventory {
              ON l.tenant_id=$1 AND l.company_id=$2 AND l.id=s.location_id"
         ), &[&scope.tenant(), &company, &id]).await?;
         let action = row.get::<_, Option<String>>(3).map(|code| {
-            if receipt {
+            if purchase {
                 receiving::receipt_action(&code)
             } else {
                 delivery::shortages::next_step(&code)
