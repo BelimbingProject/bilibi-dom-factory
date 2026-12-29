@@ -53,7 +53,7 @@ and a company ID; the company must be live and inside the scope's tenant.
 | `preview_period_closing`, `list_period_closings`, `get_period_closing` | `…valuation.view` | deterministic dry-run monthly WACD closing preview and immutable closing runs with material summary lines and posted period adjustments (also `_on` connection variants) |
 | `close_period` | `…configuration.manage` and `…valuation.view` | closes an open completed calendar month or posts a superseding recalculation run (`preview_digest` required; `note` required on recalculation), recording append-only `period_adjustment` cost entries (also `_on` transaction variant) |
 | `receiving_location`, `configure_receiving_location` | `…configuration.view` / `.manage` | default purchase receiving location code for receipts that do not name one |
-| `list_purchase_receipts`, `list_purchase_receipts_page`, `get_purchase_receipt` | `…valuation.view` | incoming Supply Chain purchase receipt lines and exceptions, newest first. The page method searches and returns the count of every match. `list_purchase_receipts` stays capped |
+| `list_purchase_receipts`, `list_purchase_receipts_page`, `get_purchase_receipt` | `…valuation.view` | Supply Chain receipts, reversals, purchase returns and exceptions, newest first. The page method searches and returns the count of every match. `list_purchase_receipts` stays capped |
 | `retry_purchase_receipt`, `acknowledge_purchase_receipt` | `…configuration.manage` and `…valuation.view` (plus `…stock.post` to retry a receipt that moves stock) | retries or resolves a receiving exception (optionally overriding item, location, unit, lot code or unit cost) or dismisses it with a reason |
 | `list_warehouse_transfers`, `list_warehouse_transfers_page`, `get_warehouse_transfer` | `…configuration.view` | incoming Supply Chain warehouse transfer order events and exceptions, newest first. The page method searches and returns the count of every match. `list_warehouse_transfers` stays capped |
 | `retry_warehouse_transfer`, `acknowledge_warehouse_transfer` | `…configuration.manage` (plus `…stock.post` for `retry_warehouse_transfer`) | retries or resolves a warehouse transfer exception (optionally overriding item, locations, unit or lot code) or dismisses it with a reason |
@@ -348,6 +348,16 @@ For an automatically priced receipt, Inventory groups prior unreversed receipts 
 A reversal event (`receipt_reversed`) posts a signed `correction` against the original stocked receipt and lot identity (once per stocked receipt). It uses the cost on the original stock entry as the basis for the correction, subject to the [ledger's correction rules](#inventory-valuation-and-monthly-closing). Once the reversal posts, the original receipt is excluded from future allocations. Reversing an unposted `exception` receipt cancels that exception and acknowledges the reversal. Any line that cannot be resolved (unknown item/SKU, unconfigured/unknown location, missing conversion, PO unit or currency mismatch, unavailable purchasing lookup, duplicate reversal, or reversal with insufficient stock) lands in `exception` status rather than being dropped or posting negative stock, and appears on `/factory/stock?tab=exceptions` and via `factory.inventory.purchase_receipt.list` for resolution and retry.
 
 Warehouse staff can see receiving exceptions and retry the original receipt without entering or viewing costs. The priced list, overrides and dismissals retain their existing permissions. Saving **Receiving location** on Stock retries the company's location exceptions. Adding a stock location retries outstanding deductions and receipts held for a location. Each retry runs through the original worker and rechecks the outstanding line under lock.
+
+### Purchase returns
+
+Purchasing publishes one `supply_chain/purchasing.goods_returned` v1 event per posted return line. The receiving worker matches posted receipts by tenant, company, order, order line and unit. It excludes reversed receipts and subtracts earlier returns. When the remaining receipts identify the same material, location, lot and unit, the worker uses the oldest receipt that covers the whole line.
+
+A negative correction cites the original receipt, lot and conversion version. Its share of the booked receipt value is the difference between the rounded cumulative amounts before and after the return, subject to the ledger’s correction rules. Nonzero corrections credit inventory and debit goods received not invoiced. The event key identifies the movement on replay.
+
+**Stock → Receiving exceptions** shows a return if no single receipt covers it, the receipts point to different stock, or the stock is no longer available. Inventory holds the entire line. Posting a matching receipt retries unmatched returns automatically. Finance can retry a correction after checking the stock or dismiss it with a reason after reconciliation. Returns posted before Purchasing published this event need separate review.
+
+For `kind = "return"`, the receipt fields `receipt_id`, `receipt_number`, `receipt_line_id` and `received_quantity` carry the return ID, number, line ID and positive quantity sent back. The posting ID, line number, order number, order line number, supplier ID, receipt date and ordered quantity are absent. The correction links to its original Inventory receipt through `reverses_purchase_receipt_id`.
 
 ## Warehouse transfer orders
 
@@ -679,3 +689,5 @@ Migration `factory-inventory-015-delivery-deduction-lots`: adds nullable `lots` 
 Migration [`factory-inventory-016-sales-return-movements`](migrations/016-sales-return-movements.sql) links full-undo corrections to their [sales return](#sales-returns) within the same tenant and company. Existing movements retain their original transaction and request IDs.
 
 Migration [`factory-inventory-018-order-stock`](migrations/018-order-stock.sql) indexes the company and sales order on delivery deductions for the Stock panel.
+
+Migration [019](migrations/019-purchase-returns.sql) admits purchase returns to the receipt queue and indexes waiting returns. It preserves existing receipt snapshots.
