@@ -761,6 +761,6 @@ impl WebhookHandler for SignalWebhook {
 }
 
 inventory::submit! { Contribution::new(WEBHOOKS, "factory/production_execution.fault-signals", Provenance { module: "factory/production_execution", source: file!(), line: line!() }, &Webhook {
-    identifier: SIGNAL_PRINCIPAL, service: WEBHOOK_SERVICE, receives_deliveries: true,
+    identifier: SIGNAL_PRINCIPAL, name: "Sensors", service: WEBHOOK_SERVICE, receives_deliveries: true,
     default_verified_delivery_limit: None,
 }) }
