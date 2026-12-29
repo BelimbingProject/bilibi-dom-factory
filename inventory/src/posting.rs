@@ -73,6 +73,7 @@ impl Inventory {
         kind: TransactionKind,
         request: &PostingRequest,
         authority: &'static PostingAuthority,
+        custom_job: bool,
     ) -> Result<MaterialTransaction> {
         let authority = self.registered(authority)?;
         ledger::post(
@@ -85,7 +86,7 @@ impl Inventory {
             kind,
             request,
             authority,
-            None,
+            custom_job.then_some(ledger::PostingOrigin::CustomJob),
         )
         .await
     }
@@ -106,6 +107,7 @@ impl Inventory {
             TransactionKind::Consumption,
             request,
             authority,
+            false,
         )
         .await
     }
@@ -118,6 +120,7 @@ impl Inventory {
         company_id: i64,
         request: &PostingRequest,
         authority: &'static PostingAuthority,
+        custom_job: bool,
     ) -> Result<MaterialTransaction> {
         self.post_on(
             tx,
@@ -126,6 +129,7 @@ impl Inventory {
             TransactionKind::Output,
             request,
             authority,
+            custom_job,
         )
         .await
     }
@@ -146,6 +150,7 @@ impl Inventory {
             TransactionKind::Correction,
             request,
             authority,
+            false,
         )
         .await
     }
@@ -158,6 +163,7 @@ impl Inventory {
         company_id: i64,
         request: &PostingRequest,
         authority: &'static PostingAuthority,
+        custom_job: bool,
     ) -> Result<MaterialTransaction> {
         self.post_on(
             tx,
@@ -166,6 +172,7 @@ impl Inventory {
             TransactionKind::Transform,
             request,
             authority,
+            custom_job,
         )
         .await
     }

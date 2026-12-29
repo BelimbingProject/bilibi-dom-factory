@@ -82,12 +82,13 @@ fn decimal(value: &str) -> Result<Decimal, Blocker> {
         .map_err(|_| Blocker::Fatal(Error::TransactionEntryNotFound))
 }
 
-/// Round the cumulative share of the booked receipt, so successive partial
-/// returns together remove exactly its value, including the last cent.
+/// A cost revision changes the cumulative target, not what previous
+/// corrections actually removed. A return never adds value to stock.
 pub(super) async fn cost(
     tx: &MutationTransaction<'_>,
     inventory: &Inventory,
     scope: &Scope,
+    receipt: &PurchaseReceipt,
     entry: &ledger::Entry,
     prior: Decimal,
     quantity: Decimal,
@@ -107,9 +108,16 @@ pub(super) async fn cost(
     let result = tx
         .sql()
         .query_one(
-            "SELECT (round($1::text::numeric * ($2::numeric + $3::numeric) / $4::numeric,$5::int)
-               - round($1::text::numeric * $2::numeric / $4::numeric,$5::int))::text",
-            &[&total, &prior, &quantity, &original, &money.scale(currency)],
+            "SELECT greatest(0, round($1::text::numeric * ($2::numeric + $3::numeric)
+                                      / $4::numeric,$5::int) + coalesce(sum(c.extended_cost),0))::text
+             FROM factory_inventory_purchase_receipts v
+             JOIN factory_inventory_cost_entries c
+               ON c.tenant_id=v.tenant_id AND c.company_id=v.company_id AND c.transaction_id=v.transaction_id
+              AND c.entry_kind<>'landed_cost' AND c.counterpart_role IS NULL
+             WHERE v.tenant_id=$6 AND v.company_id=$7 AND v.reverses_purchase_receipt_id=$8
+               AND v.kind='return' AND v.status='posted'",
+            &[&total, &prior, &quantity, &original, &money.scale(currency),
+               &scope.tenant(), &receipt.company_id, &receipt.id],
         )
         .await?;
     decimal(result.get(0))

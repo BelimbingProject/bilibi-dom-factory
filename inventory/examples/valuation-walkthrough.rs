@@ -4380,6 +4380,20 @@ async fn main() -> Result<(), BoxError> {
             Err(InvError::TransformOutputCostRequired)
         ),
     )?;
+    foreign.outputs[0].extended_cost = Some(dec("40"));
+    foreign.outputs[0].quantity = dec("4");
+    foreign.outputs.push(StockLine {
+        quantity: dec("6"),
+        ..mixed_line(mixed_first.item_id)
+    });
+    check(
+        "a priced foreign output cannot leave the entire input value to an unpriced output",
+        matches!(
+            inv.record_transform(db, &manager.scope, c2, &foreign, &AUTHORITY)
+                .await,
+            Err(InvError::TransformOutputCostRequired)
+        ),
+    )?;
     mixed.outputs[0].extended_cost = Some(dec("40"));
     mixed.outputs[1].extended_cost = Some(dec("60"));
     inv.record_transform(db, &manager.scope, c2, &mixed, &AUTHORITY)
