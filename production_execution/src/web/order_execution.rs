@@ -121,64 +121,59 @@ impl ExecutionDraft {
         else {
             return;
         };
-        let native_unit_id = |item_id: i64| -> Option<i64> {
-            materials
-                .iter()
-                .find(|m| m.item_id == item_id)
-                .map(|m| m.native_unit.id)
-        };
         self.resource_id = op
             .allowed_resource_ids
             .first()
             .map(i64::to_string)
             .unwrap_or_default();
-        self.inputs = op
-            .inputs
-            .iter()
-            .map(|item_id| {
-                let native = native_unit_id(*item_id);
-                let qty = selected
+        let drafts = |role: &str, items: &[i64]| {
+            let mut drafts = Vec::new();
+            let mut seen = std::collections::BTreeSet::new();
+            for &item_id in items {
+                if !seen.insert(item_id) {
+                    continue;
+                }
+                let native = materials
+                    .iter()
+                    .find(|m| m.item_id == item_id)
+                    .map(|m| m.native_unit.id);
+                // A named output and a different output of the same material
+                // must stay separate. Never suggest only part of a mixed-unit group.
+                let mut totals = BTreeMap::new();
+                for line in selected
                     .formula
                     .lines
                     .iter()
-                    .find(|l| l.role == "input" && l.item_id == *item_id)
-                    .filter(|l| native == Some(l.unit_id))
-                    .map(|l| l.quantity.clone())
-                    .unwrap_or_default();
-                StockLineDraft {
-                    item_id: item_id.to_string(),
-                    location_id: default_loc.to_owned(),
-                    quantity: qty,
-                    observation: "measured".into(),
-                    ..StockLineDraft::default()
+                    .filter(|l| l.role == role && l.item_id == item_id)
+                {
+                    let total = totals
+                        .entry(line.output_role.clone().unwrap_or_default())
+                        .or_insert(Some(Decimal::ZERO));
+                    *total = total.and_then(|sum| {
+                        if native != Some(line.unit_id) {
+                            return None;
+                        }
+                        sum.checked_add(Decimal::from_str_exact(line.quantity.trim()).ok()?)
+                    });
                 }
-            })
-            .collect();
-        self.outputs = op
-            .outputs
-            .iter()
-            .map(|item_id| {
-                let native = native_unit_id(*item_id);
-                let formula_line = selected
-                    .formula
-                    .lines
-                    .iter()
-                    .find(|l| l.role == "output" && l.item_id == *item_id);
-                StockLineDraft {
-                    item_id: item_id.to_string(),
-                    location_id: default_loc.to_owned(),
-                    quantity: formula_line
-                        .filter(|l| native == Some(l.unit_id))
-                        .map(|l| l.quantity.clone())
-                        .unwrap_or_default(),
-                    observation: "measured".into(),
-                    output_role: formula_line
-                        .and_then(|l| l.output_role.clone())
-                        .unwrap_or_default(),
-                    ..StockLineDraft::default()
+                if totals.is_empty() {
+                    totals.insert(String::new(), None);
                 }
-            })
-            .collect();
+                for (output_role, total) in totals {
+                    drafts.push(StockLineDraft {
+                        item_id: item_id.to_string(),
+                        location_id: default_loc.to_owned(),
+                        quantity: total.map(|q| q.normalize().to_string()).unwrap_or_default(),
+                        observation: "measured".into(),
+                        output_role,
+                        ..StockLineDraft::default()
+                    });
+                }
+            }
+            drafts
+        };
+        self.inputs = drafts("input", &op.inputs);
+        self.outputs = drafts("output", &op.outputs);
     }
 
     pub(super) fn handle_event(

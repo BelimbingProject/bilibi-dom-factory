@@ -288,7 +288,7 @@ impl ExecutionDraft {
             body.push(&s::render(Fold {
                 id: &format!("{dom}-advanced"),
                 title: "Lot or observation options",
-                summary: "Specify a tracked lot/unit ID or change observation basis",
+                summary: "",
                 open: adv_in_open,
                 body: s::render(Grid2 {
                     parts: vec![s::render(obs)?, s::render(ident)?],
@@ -566,10 +566,8 @@ impl ExecutionDraft {
             },
             summary: if variance_required {
                 "Required because input and output quantities differ"
-            } else if can_override {
-                "Explain a quantity difference or override an active material hold"
             } else {
-                "Explain a quantity difference"
+                ""
             },
             open: variance_required
                 || !self.variance_evidence.is_empty()
