@@ -1,6 +1,7 @@
 //! A full undo of an order item issued from several lots: every lot takes back
 //! what it gave, each correction names the delivery it takes back, and the
-//! cost of goods sold for that sale ends at zero.
+//! cost of goods sold for that sale ends at zero. A delivery corrected in the
+//! ledger can return only what is still out.
 use super::*;
 
 pub(super) struct Shop<'a> {
@@ -81,6 +82,72 @@ impl Shop<'_> {
             )
             .await?;
         Ok(())
+    }
+
+    /// Corrects `quantity` of a lot against an earlier movement and returns
+    /// the correction.
+    async fn correct(
+        &self,
+        db: &mut bilibi_database::Db,
+        (item, lot, cost): (i64, &str, &str),
+        movement: i64,
+        quantity: &str,
+    ) -> Result<i64, Error> {
+        let identity: i64 = db
+            .get()
+            .await?
+            .query_one(
+                "SELECT id FROM factory_inventory_identities WHERE code = $1",
+                &[&lot],
+            )
+            .await?
+            .get(0);
+        db.release();
+        Ok(self
+            .inventory
+            .record_correction(
+                db,
+                self.manager,
+                1,
+                &PostingRequest {
+                    request_id: format!("correct-{movement}-{lot}-{quantity}"),
+                    evidence: "Delivery record was wrong".into(),
+                    reason: Some("Delivery record was wrong".into()),
+                    corrects_transaction_id: Some(movement),
+                    lines: vec![StockLine {
+                        item_id: item,
+                        location_id: Some(self.main_loc),
+                        quantity: quantity.parse()?,
+                        unit_cost: Some(cost.parse()?),
+                        identity_id: Some(identity),
+                        observation: bilibi_factory_inventory::Observation::Declared,
+                        ..StockLine::default()
+                    }],
+                    ..PostingRequest::default()
+                },
+            )
+            .await?
+            .id)
+    }
+
+    /// What the return's movements booked, as exact text.
+    async fn booked(&self, db: &mut bilibi_database::Db, key: &str) -> Result<String, Error> {
+        let total: String = db
+            .get()
+            .await?
+            .query_one(
+                "SELECT COALESCE(trim_scale(sum(c.extended_cost)), 0)::text
+                 FROM factory_inventory_sales_returns sr
+                 JOIN factory_inventory_transactions t ON t.company_id = sr.company_id
+                  AND t.sales_return_id = sr.id
+                 JOIN factory_inventory_cost_entries c ON c.transaction_id = t.id
+                 WHERE sr.event_key = $1",
+                &[&key],
+            )
+            .await?
+            .get(0);
+        db.release();
+        Ok(total)
     }
 
     /// Publishes a delivery of named lots and returns its event key.
@@ -479,6 +546,71 @@ pub(super) async fn run(db: &mut bilibi_database::Db, shop: &Shop<'_>) -> Result
     check(
         "a return recorded before its delivery posted leaves no cost",
         shop.undone(db, &key, 1).await?,
+    )?;
+
+    // Two of A are taken back off the delivery in the ledger, then one of
+    // those is issued again, so three of the four are still out.
+    let sku = "FG-FIXED";
+    let sold = shop.item(db, sku).await?;
+    let item = (sold.1, sku);
+    shop.receive(db, sold.0, "FIXED-A", "5", "2", 1).await?;
+    shop.receive(db, sold.0, "FIXED-B", "5", "10", 1).await?;
+    let key = shop
+        .deliver(
+            db,
+            (540, 540),
+            item,
+            ("4", "each"),
+            &[("FIXED-A", "2"), ("FIXED-B", "2")],
+        )
+        .await?;
+    let delivery = wait_delivery_posted(db, &key).await?;
+    let lot = (sold.0, "FIXED-A", "2");
+    let back = shop.correct(db, lot, delivery, "2").await?;
+    shop.correct(db, lot, back, "-1").await?;
+    let (_, _, status) = shop
+        .give_back(db, (660, 540), sold.1, "4", json!({}))
+        .await?;
+    check(
+        "stock a ledger correction put back cannot be returned again",
+        status == "exception",
+    )?;
+    let (key, _, status) = shop
+        .give_back(db, (661, 540), sold.1, "3", json!({}))
+        .await?;
+    let booked = shop.booked(db, &key).await?;
+    check(
+        "what a corrected delivery still has out returns at its booked cost",
+        status == "posted" && booked == "18",
+    )?;
+
+    // Goods come back, then their delivery is corrected away too. The order's
+    // other delivery does not make up the difference.
+    let sku = "FG-TWICE";
+    let sold = shop.item(db, sku).await?;
+    let item = (sold.1, sku);
+    shop.receive(db, sold.0, "TWICE-A", "2", "2", 1).await?;
+    shop.receive(db, sold.0, "TWICE-B", "2", "2", 1).await?;
+    let key = shop
+        .deliver(db, (541, 541), item, ("1", "each"), &[("TWICE-A", "1")])
+        .await?;
+    let delivery = wait_delivery_posted(db, &key).await?;
+    let key = shop
+        .deliver(db, (542, 541), item, ("1", "each"), &[("TWICE-B", "1")])
+        .await?;
+    wait_delivery_posted(db, &key).await?;
+    let (_, _, status) = shop
+        .give_back(db, (662, 541), sold.1, "1", json!({"lot_code":"TWICE-A"}))
+        .await?;
+    check("the first delivery's goods come back", status == "posted")?;
+    shop.correct(db, (sold.0, "TWICE-A", "2"), delivery, "1")
+        .await?;
+    let (_, _, status) = shop
+        .give_back(db, (663, 541), sold.1, "1", json!({}))
+        .await?;
+    check(
+        "a correction after a return leaves nothing to return twice",
+        status == "exception",
     )?;
     Ok(())
 }
