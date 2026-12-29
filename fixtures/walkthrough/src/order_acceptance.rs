@@ -419,24 +419,25 @@ async fn main() -> Result<(), Error> {
     let engine = app
         .services
         .get::<bilibi_workflow::Engine>(bilibi_workflow::SERVICE)?;
-    let release_directly = async |db: &mut Db, order: i64| -> Result<(), Error> {
-        let client = db.get_mut().await?;
-        let mut tx = mutations
-            .begin(client, manager.mutation_context("fixture.direct_release"))
-            .await?;
-        engine
-            .transition_in(
-                &mut tx,
-                &manager,
-                "factory.production_order",
-                order,
-                "released",
-                bilibi_workflow::Request::default(),
-            )
-            .await?;
-        tx.rollback().await?;
-        Ok(())
-    };
+    let transition_directly =
+        async |db: &mut Db, who: &Scope, order: i64, to: &str| -> Result<(), Error> {
+            let client = db.get_mut().await?;
+            let mut tx = mutations
+                .begin(client, who.mutation_context("fixture.direct_transition"))
+                .await?;
+            engine
+                .transition_in(
+                    &mut tx,
+                    who,
+                    "factory.production_order",
+                    order,
+                    to,
+                    bilibi_workflow::Request::default(),
+                )
+                .await?;
+            tx.rollback().await?;
+            Ok(())
+        };
     let waiting = pe.get_order(db, &manager, 1, order).await?;
     let (mut old_screen, html) = browser.open(db, order).await?;
     verify(
@@ -458,7 +459,19 @@ async fn main() -> Result<(), Error> {
     )?;
     verify(
         "the workflow engine refuses the same release",
-        release_directly(db, order).await.is_err(),
+        transition_directly(db, &manager, order, "released")
+            .await
+            .is_err(),
+    )?;
+    refused(
+        "a system account releasing an unaccepted imported order",
+        pe.release_order(db, &principal, 1, order, None).await,
+        "Access denied",
+    )?;
+    refused(
+        "the workflow engine refusing a system account releasing an unaccepted imported order",
+        transition_directly(db, &principal, order, "released").await,
+        "Access denied",
     )?;
     refused(
         "live work without acceptance",
@@ -658,6 +671,23 @@ async fn main() -> Result<(), Error> {
 
     println!("== the source system can post no more");
     refused(
+        "a system account releasing an accepted imported order",
+        pe.release_order(db, &principal, 1, order, None).await,
+        "Access denied",
+    )?;
+    refused(
+        "the workflow engine refusing a system account releasing an accepted imported order",
+        transition_directly(db, &principal, order, "released").await,
+        "Access denied",
+    )?;
+    let local_released = pe.release_order(db, &principal, 1, local, None).await?;
+    let local_started = pe.start_order(db, &principal, 1, local, None).await?;
+    verify(
+        "a system account can still release and start an order created here",
+        local_released.status == OrderStatus::Released
+            && local_started.status == OrderStatus::Started,
+    )?;
+    refused(
         "a new imported run on an accepted order",
         importer
             .complete_operation(db, order, &run("old-2", 5, 190, 180))
@@ -840,6 +870,16 @@ async fn main() -> Result<(), Error> {
             )
             .await,
         "its acceptance can't be withdrawn",
+    )?;
+    refused(
+        "a system account starting an imported order",
+        pe.start_order(db, &principal, 1, order, None).await,
+        "Access denied",
+    )?;
+    refused(
+        "the workflow engine refusing a system account starting an imported order",
+        transition_directly(db, &principal, order, "started").await,
+        "Access denied",
     )?;
     let html = browser
         .fire(db, &mut page, json!({"type": "confirm_start"}))

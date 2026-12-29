@@ -337,7 +337,7 @@ impl SubjectAdapter for OrderSubject {
                 Load::Lock => " FOR UPDATE",
             };
             let sql = format!(
-                "SELECT company_id, status, version FROM factory_production_orders WHERE tenant_id=$1 AND id=$2{lock}"
+                "SELECT company_id, status, version, origin FROM factory_production_orders WHERE tenant_id=$1 AND id=$2{lock}"
             );
             let row = tx
                 .query_opt(&sql, &[&scope.tenant(), &id])
@@ -345,12 +345,13 @@ impl SubjectAdapter for OrderSubject {
                 .ok_or(bilibi_database::Error::NotFound)?;
             let company_id: i64 = row.get("company_id");
             let version: i32 = row.get("version");
+            let origin: String = row.get("origin");
             Ok(bilibi_workflow::Subject {
                 id,
                 tenant: scope.tenant(),
                 status: row.get("status"),
                 version: i64::from(version),
-                facts: serde_json::json!({ "company_id": company_id }),
+                facts: serde_json::json!({ "company_id": company_id, "origin": origin }),
             })
         })
     }
@@ -410,6 +411,17 @@ impl SubjectAdapter for OrderSubject {
                     bilibi_company::require_writable(tx, scope, company_id, false)
                         .await
                         .map_err(map_company_write_error)?;
+                    let origin = subject
+                        .facts
+                        .get("origin")
+                        .and_then(serde_json::Value::as_str)
+                        .ok_or(bilibi_database::Error::Internal)?;
+                    if scope.principal().is_some()
+                        && origin == "import"
+                        && matches!(subject.status.as_str(), "created" | "released")
+                    {
+                        return Err(bilibi_database::Error::Forbidden);
+                    }
                     Ok(())
                 }
                 _ => Err(bilibi_database::Error::Forbidden),
@@ -442,6 +454,12 @@ impl SubjectAdapter for OrderSubject {
             let accepted: bool = row.get("accepted");
             if current != subject.status || i64::from(version) != subject.version {
                 return Err(bilibi_database::Error::Conflict);
+            }
+            if scope.principal().is_some()
+                && origin == "import"
+                && matches!(to, "released" | "started")
+            {
+                return Err(bilibi_database::Error::Forbidden);
             }
             if to == "released" && origin == "import" && !accepted {
                 return Err(bilibi_database::Error::Invalid);

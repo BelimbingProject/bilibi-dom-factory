@@ -460,6 +460,12 @@ impl ProductionExecution {
             return Err(Error::OrderNotFound);
         }
         let current = orders::get_order(tx.sql(), scope, company, order_id).await?;
+        if scope.principal().is_some()
+            && current.origin == Source::Import
+            && matches!(to, OrderStatus::Released | OrderStatus::Started)
+        {
+            return Err(bilibi_database::Error::Forbidden.into());
+        }
         if expected_version.is_some_and(|v| v <= 0) {
             return Err(bilibi_database::Error::Conflict.into());
         }

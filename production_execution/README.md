@@ -105,7 +105,7 @@ let (acceptance, created) = production_execution
     .await?;
 ```
 
-- **Who.** The caller needs both `factory.production-execution.imported-order.accept` and `factory.production-execution.configuration.manage`, plus `factory.inventory.configuration.view` to read the unit, and must be a signed-in person. System accounts and impersonated sessions are refused, whatever they hold. An AI connection is recorded as acting for its user.
+- **Who.** The caller needs both `factory.production-execution.imported-order.accept` and `factory.production-execution.configuration.manage`, plus `factory.inventory.configuration.view` to read the unit, and must be a signed-in person. System accounts and impersonated sessions are refused, whatever they hold; system accounts cannot release or start an imported order either, whether accepted or not. An AI connection is recorded as acting for its user.
 - **What is saved.** The person, reason, evidence reference, time, approved remaining quantity and unit, `live_from` and a revision number. `factory_production_order_acceptances` is append-only and audited. `Order::accepted` and `Order::acceptance_revision` show the current state; `get_order_acceptance` (`floor.view`) and the `order.get` agent read return the details.
 - **Retries.** The same `acceptance_id` with the same details returns the original decision with `created = false`, even after a withdrawal, which it does not undo. Different details, or another order, are refused.
 - **Withdrawal.** `withdraw_order_acceptance_in` takes the `acceptance_id`, the current `expected_revision` and a reason, under the same rights. It works only before release. The order then waits for acceptance again, and a new acceptance needs a new `acceptance_id`.
