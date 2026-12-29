@@ -27,8 +27,7 @@ pub(super) fn restore_source_entries<'a>(
         return Err(invalid("lines", "must match the original stock entries"));
     }
     let mut restored = Vec::with_capacity(source_ids.len());
-    for (pair, id) in entries.chunks_exact(2).zip(source_ids) {
-        let stock = &pair[0];
+    for ([stock, _], id) in entries.as_chunks::<2>().0.iter().zip(source_ids) {
         let source = original
             .entries
             .iter()
