@@ -1327,6 +1327,72 @@ async fn main() -> Result<(), Error> {
         )?;
     }
 
+    // A fully returned receipt leaves no rounding balance for its replacement.
+    for id in [101, 102] {
+        let key = format!("posting:{}:line:1", id * 100);
+        let payload = receipt_payload(
+            id,
+            id,
+            "receipt",
+            None,
+            None,
+            101,
+            10101,
+            1,
+            "KG",
+            "1.5",
+            "0",
+            json!({"sku":"BULK-1","location_code":"DOCK","unit_cost":"0.33","currency_code":"MYR"}),
+        );
+        publish_event(
+            &boundary,
+            db,
+            &events,
+            &manager,
+            "supply_chain/receiving.goods_received",
+            "order:101",
+            &key,
+            &payload,
+        )
+        .await?;
+        let receipt = wait_settled(db, &inventory, &manager, &key).await?;
+        let movement = inventory
+            .get_transaction(
+                db,
+                &manager,
+                1,
+                receipt.transaction_id.ok_or("missing replacement")?,
+            )
+            .await?;
+        let amount = movement
+            .entries
+            .iter()
+            .find(|e| e.role == "stock")
+            .and_then(|e| e.extended_cost.as_deref())
+            .ok_or("missing replacement cost")?;
+        check(
+            "replacement starts at the original price",
+            amount.parse::<Decimal>()? == Decimal::new(50, 2),
+        )?;
+        if id == 101 {
+            let key = "goods-returned:101:line:101";
+            publish_event(
+                &boundary,
+                db,
+                &events,
+                &manager,
+                "supply_chain/purchasing.goods_returned",
+                "order:101",
+                key,
+                &json!({"company_id":1,"order_id":101,"order_line_id":10101,"return_id":101,
+                "return_number":101,"return_line_id":101,"quantity":"1.5","unit":"KG"}),
+            )
+            .await?;
+            let returned = wait_settled(db, &inventory, &manager, key).await?;
+            check("full return posted", returned.transaction_id.is_some())?;
+        }
+    }
+
     // One returned box takes twelve pieces out of the original lot. The
     // remaining 38 pieces cannot cover another four boxes.
     for (id, quantity, posted) in [(1, "1", true), (2, "4", false)] {
