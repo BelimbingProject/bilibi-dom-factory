@@ -6,6 +6,7 @@ mod floor;
 mod labour;
 mod order_detail;
 mod order_detail_view;
+mod order_exec_page;
 mod order_execution;
 mod order_execution_view;
 mod order_shared;
@@ -120,7 +121,8 @@ impl Page<Scope, Error> for Pages {
                     let id =
                         bilibi_ui::params::positive_id(request.path.get("id").map(String::as_str))
                             .ok_or(Error::NotFound)?;
-                    let mut detail = order_detail::OrderDetail::new(self, id, request.framed)?;
+                    let mut detail =
+                        order_detail::OrderDetail::new(self, id, request.framed, request.query)?;
                     detail.load(request.db, scope).await?;
                     Ok(PageBody {
                         html: detail.view()?,
@@ -177,7 +179,8 @@ impl Page<Scope, Error> for Pages {
                     let id =
                         bilibi_ui::params::positive_id(request.path.get("id").map(String::as_str))
                             .ok_or(Error::NotFound)?;
-                    let mut detail = order_detail::OrderDetail::new(self, id, request.framed)?;
+                    let mut detail =
+                        order_detail::OrderDetail::new(self, id, request.framed, request.query)?;
                     detail.load(request.db, scope).await?;
                     Ok(Some(Box::new(detail) as Box<dyn LiveState<Scope, Error>>))
                 }
@@ -237,9 +240,11 @@ impl LiveState<Scope, Error> for order_detail::OrderDetail {
     fn update<'a>(&'a mut self, request: LiveRequest<'a, Scope>) -> LiveFuture<'a, Error> {
         Box::pin(async move {
             match request.input {
-                LiveInput::Params(_) | LiveInput::Refresh => {
+                LiveInput::Params(query) => {
+                    self.exec_list = order_exec_page::list_state(query)?;
                     self.load(request.db, request.scope).await?
                 }
+                LiveInput::Refresh => self.load(request.db, request.scope).await?,
                 LiveInput::Event(payload) => {
                     self.event(request.db, request.scope, request.credential, payload)
                         .await?
@@ -247,6 +252,7 @@ impl LiveState<Scope, Error> for order_detail::OrderDetail {
             }
             Ok(LiveBody {
                 html: self.view()?,
+                query: self.exec_list.to_params(),
                 ..LiveBody::default()
             })
         })

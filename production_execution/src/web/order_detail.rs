@@ -13,7 +13,7 @@ use bilibi_factory_product_definition::{Resource, SelectedRevisions};
 use bilibi_module_registry::contributions::Viewer;
 use bilibi_principal_directory::{PrincipalKind, PrincipalRef, Query};
 use bilibi_tenancy::Scope;
-use bilibi_ui::{page::PanelSpec, BuiltinColumn, ListColumns};
+use bilibi_ui::{page::PanelSpec, BuiltinColumn, ListColumns, ListState};
 use bilibi_workflow::HistoryFact;
 use serde_json::{json, Value};
 use std::collections::HashMap;
@@ -41,6 +41,9 @@ pub(super) struct OrderDetail {
     pub(super) traveller: Option<Traveller>,
     pub(super) selected: Option<SelectedRevisions>,
     pub(super) executions: Vec<Execution>,
+    pub(super) execution_total: u64,
+    pub(super) execution_refs: Vec<(i64, String)>,
+    pub(super) exec_list: ListState,
     pub(super) history: Vec<HistoryFact>,
     pub(super) history_actors: HashMap<PrincipalRef, String>,
     pub(super) product_names: HashMap<i64, (String, String)>,
@@ -71,7 +74,12 @@ pub(super) struct OrderDetail {
 }
 
 impl OrderDetail {
-    pub(super) fn new(pages: &Pages, order_id: i64, framed: bool) -> Result<Self> {
+    pub(super) fn new(
+        pages: &Pages,
+        order_id: i64,
+        framed: bool,
+        query: &HashMap<String, String>,
+    ) -> Result<Self> {
         let mount = |id, cols: Vec<(&str, &str)>| {
             ListColumns::mount(
                 id,
@@ -89,6 +97,9 @@ impl OrderDetail {
             traveller: None,
             selected: None,
             executions: Vec::new(),
+            execution_total: 0,
+            execution_refs: Vec::new(),
+            exec_list: super::order_exec_page::list_state(query)?,
             history: Vec::new(),
             history_actors: HashMap::new(),
             product_names: HashMap::new(),
@@ -176,6 +187,8 @@ impl OrderDetail {
         self.traveller = None;
         self.selected = None;
         self.executions.clear();
+        self.execution_total = 0;
+        self.execution_refs.clear();
         self.history.clear();
         self.history_actors.clear();
         self.product_names.clear();
@@ -280,13 +293,7 @@ impl OrderDetail {
             .ok(),
             _ => None,
         };
-        self.executions = os::refusal(
-            self.pages
-                .execution
-                .list_executions(db, scope, company, order.id, Some(500))
-                .await,
-        )?
-        .unwrap_or_default();
+        super::order_exec_page::load(self, db, scope, company, order.id).await?;
         self.history = os::refusal(
             self.pages
                 .execution
@@ -502,6 +509,10 @@ impl OrderDetail {
         let kind = s::text(payload, "type");
         match kind {
             "clear-flash" => return Ok(()),
+            "page" | "filters" => {
+                super::order_exec_page::apply(self, kind, payload)?;
+                return self.load(db, scope).await;
+            }
             "exec_grid" => {
                 let _ = self.exec_columns.handle(
                     &bilibi_ui::params::string_values_checked(

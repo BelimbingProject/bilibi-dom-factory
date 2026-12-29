@@ -489,10 +489,10 @@ impl OrderDetail {
             let run_label = match v["execution_id"].as_i64() {
                 None => "—".into(),
                 Some(eid) => self
-                    .executions
+                    .execution_refs
                     .iter()
-                    .find(|e| e.id == eid)
-                    .map(|e| e.operation_code.clone())
+                    .find(|(id, _)| *id == eid)
+                    .map(|(_, code)| code.clone())
                     .unwrap_or_else(|| format!("Run #{eid}")),
             };
             let start_cell = match s::text(v, "started_at").parse::<jiff::Timestamp>() {
@@ -696,10 +696,10 @@ impl OrderDetail {
                 role.errors = errors_for(&self.time.errors, "time-role-id");
                 parts.push(s::render(role)?);
             }
-            if !self.executions.is_empty() {
+            if !self.execution_refs.is_empty() {
                 let mut run_choices = vec![Choice::new("Whole order", "")];
-                for run in &self.executions {
-                    run_choices.push(Choice::new(&run.operation_code, run.id.to_string()));
+                for (id, code) in &self.execution_refs {
+                    run_choices.push(Choice::new(code, id.to_string()));
                 }
                 let run_field = grid_field(
                     "time-execution-id".into(),

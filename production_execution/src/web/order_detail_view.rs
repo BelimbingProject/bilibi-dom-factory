@@ -12,8 +12,8 @@ use bilibi_database::{Error, Result};
 use bilibi_ui::{
     history::{Change, Circle, Details, Event, History, Person},
     Alert, BackLink, Button, ButtonVariant, Card, Cell, ConfirmDialog, EmptyState, Fact, Facts,
-    FlexRow, FlexTable, Html, LivePanelAnchor, LivePanelStack, PageVariant, RecordLink,
-    SectionHeading, StatItem, StatStrip, StatusKind, TableEmpty, NO_FLASH,
+    FlexRow, FlexTable, Html, LivePanelAnchor, LivePanelStack, PageCounts, PageVariant, Pagination,
+    RecordLink, SectionHeading, StatItem, StatStrip, StatusKind, TableEmpty, NO_FLASH,
 };
 use rust_decimal::Decimal;
 use std::str::FromStr;
@@ -267,7 +267,7 @@ impl OrderDetail {
         }
         stat_items.push(StatItem::number(
             "Recorded executions",
-            self.executions.len().to_string(),
+            self.execution_total.to_string(),
         ));
         stat_items.push(StatItem::number(
             "Logged time",
@@ -351,6 +351,15 @@ impl OrderDetail {
         table.event = "exec_grid";
         table.actions = true;
         table.caption = "Recorded operation executions";
+        let mut table = table.pagination(Pagination::new(
+            "order-executions-pagination",
+            PageCounts::new(
+                self.exec_list.page,
+                self.exec_list.page_size,
+                self.execution_total,
+            ),
+            &super::order_exec_page::PAGE_SIZES,
+        ));
         if none {
             let mut empty = EmptyState::missing(
                 "No executions recorded",
@@ -392,7 +401,7 @@ impl OrderDetail {
                 s::render(SectionHeading {
                     id: "order-executions-heading",
                     title: "Operation executions",
-                    count: Some(self.executions.len()),
+                    count: Some(self.execution_total as usize),
                     actions,
                     ..SectionHeading::default()
                 })?,

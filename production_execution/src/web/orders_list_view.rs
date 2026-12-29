@@ -451,8 +451,8 @@ impl OrdersList {
             on_sales_tab,
         );
         sales_tab.id = "orders-tab-sales";
-        if !self.staged_lines.is_empty() {
-            sales_tab.count = self.staged_lines.len().to_string();
+        if !self.sales_needs_company {
+            sales_tab.count = self.sales_total.to_string();
         }
         parts.push(s::render(Tabs {
             id: "orders-view-tabs",

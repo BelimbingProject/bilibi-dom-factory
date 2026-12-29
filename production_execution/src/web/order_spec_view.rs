@@ -18,9 +18,9 @@ impl OrderDetail {
         let mut rows = Vec::with_capacity(traveller.operations.len());
         for step in &traveller.operations {
             let run_count = self
-                .executions
+                .execution_refs
                 .iter()
-                .filter(|e| e.operation_code == step.code)
+                .filter(|(_, code)| code == &step.code)
                 .count();
             let mut row = FlexRow::new(&step.code)
                 .cell("sequence", Cell::text(step.sequence.to_string()))
@@ -67,9 +67,9 @@ impl OrderDetail {
                 .map(|id| self.resource_label(*id))
                 .collect();
             let run_count = self
-                .executions
+                .execution_refs
                 .iter()
-                .filter(|e| e.operation_code == op.code)
+                .filter(|(_, code)| code == &op.code)
                 .count();
             let instructions = self
                 .traveller
