@@ -9,8 +9,8 @@ use super::{
 use askama::Template;
 use bilibi_database::{Error, Result};
 use bilibi_ui::{
-    Button, ButtonVariant, Cell, CopyButton, EmptyState, FilterToolbar, FlexRow, FlexTable, Form,
-    Html, Modal, PageCounts, Pagination, RecordLink, SectionHeading, TableEmpty, Toggle,
+    Button, ButtonVariant, Card, Cell, CopyButton, EmptyState, FilterToolbar, FlexRow, FlexTable,
+    Form, Html, Modal, PageCounts, Pagination, RecordLink, SectionHeading, TableEmpty, Toggle,
     ToolbarControl,
 };
 
@@ -51,16 +51,26 @@ struct Section {
     body: Html,
 }
 
-fn section(id: &str, title: &str, actions: Html, body: Html) -> Result<Html> {
+fn section(id: &str, title: &str, count: Option<usize>, actions: Html, body: Html) -> Result<Html> {
     s::render(Section {
         heading: s::render(SectionHeading {
             id,
             title,
+            count,
             actions,
             ..SectionHeading::default()
         })?,
         body,
     })
+}
+
+#[derive(Template)]
+#[template(
+    source = r#"<div class="flex justify-end pt-2">{{ body }}</div>"#,
+    ext = "html"
+)]
+struct ModalFooter {
+    body: Html,
 }
 
 #[derive(Template)]
@@ -100,12 +110,10 @@ impl FaultsList {
             parts.push(s::render(filters)?);
         }
         if setup.can_manage {
-            match &setup.address {
-                Some(address) => parts.push(copyable(
-                    "fault-sensor-address",
-                    "Address sensors send to",
-                    address,
-                )?),
+            let endpoint = match &setup.address {
+                Some(address) => {
+                    copyable("fault-sensor-address", "Address sensors send to", address)?
+                }
                 None => {
                     let mut link = s::render(Note {
                         text: "Sensors send to your public site, which is off.",
@@ -116,9 +124,14 @@ impl FaultsList {
                         body: Html::text("Turn on the public site"),
                         ..Button::default()
                     })?);
-                    parts.push(s::render(ButtonRow { body: link })?);
+                    s::render(ButtonRow { body: link })?
                 }
-            }
+            };
+            parts.push(s::render(Card {
+                id: "fault-sensor-endpoint-card",
+                body: endpoint,
+                ..Card::default()
+            })?);
             let mut rows = Vec::with_capacity(setup.sensors.len());
             for sensor in &setup.sensors {
                 let id = sensor.id.to_string();
@@ -147,39 +160,35 @@ impl FaultsList {
                 rows.push(row);
             }
             let none = rows.is_empty();
+            let sensor_counts = PageCounts::new(1, rows.len().max(1) as u64, rows.len() as u64);
             let mut table = FlexTable::new(
                 "fault-sensors-table",
                 setup.sensor_columns.flex_columns(),
                 rows,
             )
-            .phone_columns(&["name", "state", "last"]);
+            .phone_columns(&["name", "state", "last"])
+            .counts(sensor_counts);
             table.zoom = setup.sensor_columns.zoom;
             table.framed = false;
             table.event = "sensor_grid";
             table.caption = "Sensors";
             if none {
-                table.empty = Some(TableEmpty::State(EmptyState::missing(
+                let mut empty = EmptyState::missing(
                     "No sensors connected",
                     "A connected sensor reports a fault by itself.",
-                )));
+                );
+                if setup.company.is_some() {
+                    empty.action = button(
+                        "fault-empty-connect-sensor",
+                        "Connect sensor",
+                        "open_sensor",
+                        ButtonVariant::Primary,
+                        "button",
+                    )?;
+                }
+                table.empty = Some(TableEmpty::State(empty));
             }
-            let connect = if setup.company.is_some() {
-                button(
-                    "fault-connect-sensor",
-                    "Connect sensor",
-                    "open_sensor",
-                    ButtonVariant::default(),
-                    "button",
-                )?
-            } else {
-                Html::EMPTY
-            };
-            parts.push(section(
-                "fault-sensors-heading",
-                "Sensors",
-                connect,
-                card("fault-sensors-card", table)?,
-            )?);
+            parts.push(card("fault-sensors-card", table)?);
         }
 
         let mut rows = Vec::with_capacity(setup.signals.len());
@@ -238,6 +247,7 @@ impl FaultsList {
         parts.push(section(
             "fault-signals-heading",
             "Signals received",
+            (setup.signal_total > 0).then_some(setup.signal_total as usize),
             Html::EMPTY,
             card("fault-signals-card", table)?,
         )?);
@@ -258,13 +268,15 @@ impl FaultsList {
             parts.push(s::render(Note {
                 text: "The sensor sends the key as “Authorization: Bearer” and a JSON body such as {\"resource\":\"R1\",\"state\":\"fault\"}.",
             })?);
-            parts.push(button(
-                "fault-key-done",
-                "Done",
-                "close_key",
-                ButtonVariant::Primary,
-                "button",
-            )?);
+            parts.push(s::render(ModalFooter {
+                body: button(
+                    "fault-key-done",
+                    "Done",
+                    "close_key",
+                    ButtonVariant::Primary,
+                    "button",
+                )?,
+            })?);
             let title = format!("{} is connected", issued.name);
             return s::render(Modal {
                 id: "fault-key-modal",
@@ -291,18 +303,18 @@ impl FaultsList {
         .required();
         parts.push(s::render(name)?);
         let mut actions = button(
-            "fault-sensor-submit",
-            "Connect sensor",
-            "",
-            ButtonVariant::Primary,
-            "submit",
-        )?;
-        actions.push(&button(
             "fault-sensor-cancel",
             "Cancel",
             "close_sensor",
             ButtonVariant::default(),
             "button",
+        )?;
+        actions.push(&button(
+            "fault-sensor-submit",
+            "Connect sensor",
+            "",
+            ButtonVariant::Primary,
+            "submit",
         )?);
         let form = Form {
             id: "fault-sensor-form",
@@ -371,12 +383,14 @@ impl FaultsList {
             rows.push(row);
         }
         let none = rows.is_empty();
+        let tech_counts = PageCounts::new(1, rows.len().max(1) as u64, rows.len() as u64);
         let mut table = FlexTable::new(
             "fault-technicians-table",
             setup.technician_columns.flex_columns(),
             rows,
         )
-        .phone_columns(&["resource", "technician"]);
+        .phone_columns(&["resource", "technician"])
+        .counts(tech_counts);
         table.zoom = setup.technician_columns.zoom;
         table.framed = false;
         table.event = "technician_grid";

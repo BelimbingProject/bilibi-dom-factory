@@ -8,7 +8,10 @@ use bilibi_factory_inventory::Inventory;
 use bilibi_factory_product_definition::ProductDefinition;
 use bilibi_module_registry::{Layer, Module, Service};
 use bilibi_tenancy::Scope;
-use std::sync::Arc;
+use std::sync::{
+    atomic::{AtomicU64, Ordering},
+    Arc,
+};
 
 mod agent_operations;
 mod capture;
@@ -86,9 +89,33 @@ pub struct ProductionExecution {
     notices: Arc<bilibi_notifications::NotificationBoundary>,
     users: Arc<bilibi_user::UserService>,
     public: Arc<bilibi_public::Public>,
+    fault_changes: tokio::sync::broadcast::Sender<bilibi_ui::page::Change>,
+    fault_revision: Arc<AtomicU64>,
 }
 
 impl ProductionExecution {
+    pub(crate) fn subscribe_faults(&self) -> bilibi_ui::page::Subscription {
+        bilibi_ui::page::Subscription {
+            receiver: self.fault_changes.subscribe(),
+        }
+    }
+
+    pub(crate) fn fault_revision(&self) -> u64 {
+        self.fault_revision.load(Ordering::Relaxed)
+    }
+
+    pub(crate) fn notify_faults_after_commit(
+        &self,
+        tx: &mut bilibi_database::MutationTransaction<'_>,
+        tenant: i64,
+    ) {
+        let sender = self.fault_changes.clone();
+        let revision = self.fault_revision.clone();
+        tx.after_commit(move || {
+            revision.fetch_add(1, Ordering::Relaxed);
+            let _ = sender.send(bilibi_ui::page::Change { tenant, user: None });
+        });
+    }
     /// A pooled connection for a read, after the view capability and a live
     /// company are proven.
     async fn read_client<'db>(
@@ -467,6 +494,8 @@ inventory::submit! { Module {
             notices: services.get("base/notifications.sink")?,
             users: services.get("core/user.accounts")?,
             public: services.get(bilibi_public::SERVICE)?,
+            fault_changes: tokio::sync::broadcast::channel(256).0,
+            fault_revision: Arc::new(AtomicU64::new(0)),
         });
         services
             .get::<bilibi_notifications::NotificationBoundary>("base/notifications.sink")?

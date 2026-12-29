@@ -7,10 +7,12 @@ use super::{
 };
 use bilibi_database::{Error, Result};
 use bilibi_ui::{
-    Alert, Button, ButtonVariant, Card, Cell, Choice, EmptyState, FilterToolbar, FlexRow,
-    FlexTable, Form, Html, InputKind, Modal, PageCounts, PageVariant, Pagination, StatusKind, Tab,
-    TableEmpty, Tabs, ToolbarControl, NO_FLASH,
+    params, Alert, Button, ButtonVariant, Card, Cell, Choice, EmptyState, Field, FilterToolbar,
+    FlexRow, FlexTable, Form, Html, InputKind, Modal, PageCounts, PageVariant, Pagination,
+    PickerHit, RecordPicker, RecordState, RelatedRecord, StatusKind, Tab, TableEmpty, Tabs,
+    ToolbarControl, NO_FLASH,
 };
+use std::collections::HashMap;
 
 pub(super) fn button(
     id: &str,
@@ -116,12 +118,15 @@ impl FaultsList {
         let rows = self.rows()?;
         let none = rows.is_empty();
         let counts = PageCounts::new(self.list.page, self.list.page_size, self.total);
-        // On a phone the company is worth a line only when there is more than one.
+        // Show the company column only when the person can see more than one.
+        let mut columns = self.columns.flex_columns();
         let mut phone = vec!["resource", "status", "problem", "technician", "opened"];
         if self.companies.len() > 1 {
             phone.insert(1, "company");
+        } else {
+            columns.retain(|column| column.id != "company");
         }
-        let mut table = FlexTable::new("faults-table", self.columns.flex_columns(), rows)
+        let mut table = FlexTable::new("faults-table", columns, rows)
             .phone_columns(&phone)
             .pagination(Pagination::new("faults-pagination", counts, &PAGE_SIZES));
         table.zoom = self.columns.zoom;
@@ -157,19 +162,38 @@ impl FaultsList {
     }
 
     fn report_dialog(&self, report: &Report) -> Result<Html> {
-        let choices = report
+        let hits: Vec<PickerHit> = report
             .hits
             .iter()
-            .map(|resource| {
-                Choice::new(&resource.name, resource.id.to_string()).detail(&resource.code)
+            .map(|resource| PickerHit {
+                value: resource.id.to_string(),
+                label: resource.name.clone(),
+                kind_label: resource.code.clone(),
+                instant: None,
             })
             .collect();
-        let selected = report.resource_id.parse::<i64>().ok().and_then(|id| {
-            report
-                .hits
-                .iter()
-                .find(|resource| resource.id == id)
-                .map(|resource| format!("{} · {}", resource.code, resource.name))
+        let selected = (!report.resource_id.is_empty()).then(|| {
+            let label = report
+                .resource_id
+                .parse::<i64>()
+                .ok()
+                .and_then(|id| {
+                    report
+                        .hits
+                        .iter()
+                        .find(|resource| resource.id == id)
+                        .map(|resource| format!("{} · {}", resource.code, resource.name))
+                })
+                .unwrap_or_else(|| format!("Resource {}", report.resource_id));
+            (
+                report.resource_id.as_str(),
+                RelatedRecord::new(
+                    "fault-resource-pill",
+                    "",
+                    &report.resource_id,
+                    RecordState::Named { label, href: None },
+                ),
+            )
         });
         let mut parts = Vec::new();
         if let Some(error) = &report.error {
@@ -189,7 +213,13 @@ impl FaultsList {
             .options(company_choices(&report.companies));
             parts.push(s::render(select)?);
         }
-        let mut actions = Html::EMPTY;
+        let mut actions = button(
+            "fault-report-cancel",
+            if nothing_to_pick { "Close" } else { "Cancel" },
+            "close_report",
+            ButtonVariant::default(),
+            "button",
+        )?;
         if nothing_to_pick {
             let mut empty = EmptyState::missing(
                 "No resources yet",
@@ -203,17 +233,26 @@ impl FaultsList {
             })?;
             parts.push(s::render(empty)?);
         } else {
-            parts.push(os::search_picker(
-                "fault-resource",
-                "fault",
-                "resource_id",
-                "resource_query",
-                "What has stopped",
-                &report.resource_id,
-                &report.query,
-                choices,
-                selected,
-                report.resource_error.iter().cloned().collect(),
+            parts.push(s::render(
+                RecordPicker::new(
+                    "fault-resource",
+                    "fault",
+                    "resource_id",
+                    "What has stopped",
+                    &report.query,
+                    &hits,
+                    selected,
+                    ("", ""),
+                    report.resource_error.iter().cloned().collect(),
+                )
+                .search_name("fault[resource_query]")
+                .open_on_focus()
+                .required()
+                .form_choice(
+                    Field::in_form("fault", "resource_id")
+                        .id("fault-resource-value")
+                        .value(&report.resource_id),
+                ),
             )?);
             if let Some(open) = &report.already {
                 let mut body = Html::text("Already reported: ");
@@ -233,21 +272,14 @@ impl FaultsList {
             )
             .kind(InputKind::Textarea);
             parts.push(s::render(description)?);
-            actions = button(
+            actions.push(&button(
                 "fault-report-submit",
                 "Report fault",
                 "",
                 ButtonVariant::Primary,
                 "submit",
-            )?;
+            )?);
         }
-        actions.push(&button(
-            "fault-report-cancel",
-            "Cancel",
-            "close_report",
-            ButtonVariant::default(),
-            "button",
-        )?);
         let form = Form {
             id: "fault-report-form",
             event: "change_report",
@@ -287,16 +319,38 @@ impl FaultsList {
         for error in self.error.iter().chain(&self.setup.error) {
             parts.push(alert("faults-error", error)?);
         }
+        let tab_href = |value: &str| {
+            let mut query = HashMap::new();
+            if !value.is_empty() {
+                query.insert("tab".to_owned(), value.to_owned());
+            }
+            let company = self.filter("company");
+            if !company.is_empty() {
+                query.insert("company".to_owned(), company.to_owned());
+            }
+            params::address("/factory/faults", &query)
+        };
+        let (faults_href, sensors_href, technicians_href) =
+            (tab_href(""), tab_href("sensors"), tab_href("technicians"));
         let tabs = [
-            ("", "faults-tab-faults", "Faults"),
-            ("sensors", "faults-tab-sensors", "Sensors"),
-            ("technicians", "faults-tab-technicians", "Technicians"),
+            ("", "faults-tab-faults", "Faults", faults_href.as_str()),
+            (
+                "sensors",
+                "faults-tab-sensors",
+                "Sensors",
+                sensors_href.as_str(),
+            ),
+            (
+                "technicians",
+                "faults-tab-technicians",
+                "Technicians",
+                technicians_href.as_str(),
+            ),
         ]
         .into_iter()
-        .map(|(value, id, label)| {
-            let mut entry = Tab::button("switch_tab", value, label, tab == value);
-            entry.id = id;
-            entry
+        .map(|(value, id, label, href)| Tab {
+            id,
+            ..Tab::patch(href, label, tab == value)
         })
         .collect();
         parts.push(s::render(Tabs {
@@ -317,17 +371,24 @@ impl FaultsList {
             "technicians" => parts.extend(self.technicians_view()?),
             _ => parts.extend(self.fault_list()?),
         }
-        let actions = if self.can_record {
-            button(
+        let mut actions = Html::EMPTY;
+        if tab == "sensors" && self.setup.can_manage && self.setup.company.is_some() {
+            actions.push(&button(
+                "fault-connect-sensor",
+                "Connect sensor",
+                "open_sensor",
+                ButtonVariant::Primary,
+                "button",
+            )?);
+        } else if self.can_record {
+            actions.push(&button(
                 "report-fault-button",
                 "Report fault",
                 "open_report",
                 ButtonVariant::Primary,
                 "button",
-            )?
-        } else {
-            Html::EMPTY
-        };
+            )?);
+        }
         Ok(s::render(PageShell {
             flash: NO_FLASH,
             id: "faults-index",

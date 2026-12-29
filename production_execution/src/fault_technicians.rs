@@ -225,6 +225,7 @@ impl ProductionExecution {
             require_technician(tx.sql(), scope, company, technician).await?;
         }
         save_technician(tx, scope, company, resource, technician).await?;
+        self.notify_faults_after_commit(tx, scope.tenant());
         let Some(technician) = technician else {
             return Ok(());
         };

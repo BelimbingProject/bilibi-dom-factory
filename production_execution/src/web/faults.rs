@@ -69,6 +69,7 @@ pub(super) struct FaultsList {
     pub(super) resources: HashMap<i64, String>,
     pub(super) display: DisplayContext,
     pub(super) report: Option<Report>,
+    return_to: Option<String>,
     pub(super) setup: Setup,
     pub(super) error: Option<String>,
     redirect: Option<String>,
@@ -109,6 +110,7 @@ impl FaultsList {
             resources: HashMap::new(),
             display: DisplayContext::anonymous(),
             report: query.contains_key("report").then(new_report),
+            return_to: local_path(query.get("return_to")),
             setup: Setup::new()?,
             error: None,
             redirect: None,
@@ -138,7 +140,13 @@ impl FaultsList {
         scope: &Scope,
         query: &HashMap<String, String>,
     ) -> Result<()> {
+        let previous_tab = self.tab().to_owned();
         self.list = ListState::parse(query, SPEC.clone()).map_err(|_| Error::Invalid)?;
+        if self.tab() != previous_tab {
+            self.setup.close();
+            self.report = None;
+        }
+        self.return_to = local_path(query.get("return_to"));
         if query.contains_key("report") && self.report.is_none() {
             self.report = Some(new_report());
         }
@@ -302,17 +310,6 @@ impl FaultsList {
                 let _ = self.columns.handle(&values);
                 Ok(())
             }
-            "switch_tab" => {
-                let tab = s::text(payload, "value").to_owned();
-                self.setup.close();
-                self.report = None;
-                // A search on one tab says nothing about the next.
-                self.list.apply_filters(&HashMap::from([
-                    ("tab".into(), tab),
-                    ("search".into(), String::new()),
-                ]));
-                self.load(db, scope).await
-            }
             "filters" => {
                 let values = s::form(payload, "filters")?;
                 // A dialog or picker belongs to the company it was opened in.
@@ -329,11 +326,15 @@ impl FaultsList {
                 self.load(db, scope).await
             }
             "open_report" => {
+                self.return_to = None;
                 self.report = Some(new_report());
                 self.load(db, scope).await
             }
             "close_report" => {
                 self.report = None;
+                if let Some(path) = self.return_to.take() {
+                    self.redirect = Some(path);
+                }
                 Ok(())
             }
             "change_report" => {
@@ -468,6 +469,12 @@ fn pick_company(scope: &Scope, companies: &[(i64, String)], chosen: Option<i64>)
         .filter(|id| ids.contains(id))
         .or_else(|| s::one_company(scope, &ids))
         .or_else(|| ids.first().copied())
+}
+
+fn local_path(value: Option<&String>) -> Option<String> {
+    value
+        .filter(|path| path.starts_with('/') && !path.starts_with("//") && !path.contains('\\'))
+        .cloned()
 }
 
 fn new_report() -> Report {

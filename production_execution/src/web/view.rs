@@ -190,7 +190,7 @@ impl Floor {
         let actions = if self.allowed.contains(caps::FAULT_RECORD) {
             s::render(Button {
                 id: "floor-report-fault",
-                href: "/factory/faults?report=1",
+                href: "/factory/faults?report=1&return_to=%2Ffactory%2Ffloor",
                 body: Html::text("Report fault"),
                 ..Button::default()
             })?

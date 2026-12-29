@@ -392,6 +392,7 @@ impl ProductionExecution {
             .await?;
         let opened = fetch(tx.sql(), scope, company, id).await?;
         fault_alerts::opened(&self.notices, tx, scope, &opened, Some(user)).await?;
+        self.notify_faults_after_commit(tx, tenant);
         Ok(opened)
     }
 
@@ -451,6 +452,7 @@ impl ProductionExecution {
             })
         })
         .await?;
+        self.notify_faults_after_commit(tx, tenant);
         fetch(tx.sql(), scope, company, id).await
     }
 
@@ -508,6 +510,7 @@ impl ProductionExecution {
         .await?;
         let reopened = fetch(tx.sql(), scope, company, id).await?;
         fault_alerts::opened(&self.notices, tx, scope, &reopened, Some(user)).await?;
+        self.notify_faults_after_commit(tx, tenant);
         Ok(reopened)
     }
 
@@ -589,6 +592,7 @@ impl ProductionExecution {
         if assigned.is_open() {
             fault_alerts::assigned(&self.notices, tx, scope, &assigned, user).await?;
         }
+        self.notify_faults_after_commit(tx, tenant);
         Ok(Assignment {
             fault: assigned,
             remembered,

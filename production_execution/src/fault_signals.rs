@@ -254,6 +254,7 @@ impl ProductionExecution {
                 &[&tenant, &company, &id],
             )
             .await?;
+        self.notify_faults_after_commit(tx, tenant);
         Ok((sensor(&row), key))
     }
 
@@ -321,6 +322,7 @@ impl ProductionExecution {
             })
         })
         .await?;
+        self.notify_faults_after_commit(tx, tenant);
         Ok(())
     }
 
@@ -487,6 +489,7 @@ impl ProductionExecution {
                 &stored,
             )
             .await?;
+            self.notify_faults_after_commit(tx, tenant);
             return Ok(Outcome::Unreadable);
         };
         let seen = match &report.event {
@@ -515,6 +518,7 @@ impl ProductionExecution {
             &stored,
         )
         .await?;
+        self.notify_faults_after_commit(tx, tenant);
         Ok(outcome)
     }
 

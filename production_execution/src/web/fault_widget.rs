@@ -28,6 +28,7 @@ struct Panel {
     widget: FaultWidget,
     args: PanelArgs,
     cache: PanelCache,
+    revision: u64,
     columns: ListColumns,
     framed: bool,
 }
@@ -48,6 +49,7 @@ impl Panel {
             widget: widget.clone(),
             args: PanelArgs::from_request(request)?,
             cache: PanelCache::default(),
+            revision: widget.execution.fault_revision(),
             // no table: faults come typed from the Production Execution facade, not as stored rows
             columns: ListColumns::mount(
                 "open-faults",
@@ -183,8 +185,13 @@ impl Page<Scope, Error> for FaultWidget {
 }
 
 impl LiveState<Scope, Error> for Panel {
+    fn subscriptions(&mut self) -> Vec<Subscription> {
+        vec![self.widget.execution.subscribe_faults()]
+    }
+
     fn update<'a>(&'a mut self, request: LiveRequest<'a, Scope>) -> LiveFuture<'a, Error> {
         Box::pin(async move {
+            let revision = self.widget.execution.fault_revision();
             if let LiveInput::Event(value) = request.input {
                 if value["type"].as_str() != Some("grid") {
                     return Err(Error::Invalid);
@@ -192,13 +199,16 @@ impl LiveState<Scope, Error> for Panel {
                 let values = params::string_values_checked(value, params::FIELD_LIMIT)
                     .map_err(Error::refused)?;
                 let _ = self.columns.handle(&values);
-            } else if let Some(html) = self.cache.fresh(&self.args) {
-                return Ok(LiveBody {
-                    html: html.to_owned(),
-                    rows: 1,
-                    ..LiveBody::default()
-                });
+            } else if revision == self.revision {
+                if let Some(html) = self.cache.fresh(&self.args) {
+                    return Ok(LiveBody {
+                        html: html.to_owned(),
+                        rows: 1,
+                        ..LiveBody::default()
+                    });
+                }
             }
+            self.revision = revision;
             let html = self.drawn(request.db, request.scope).await?;
             Ok(LiveBody {
                 html: self.cache.store(html.to_string()),
