@@ -125,9 +125,9 @@ impl OrdersList {
             parts: vec![s::render(mode_select)?, s::render(kind)?],
         })?);
 
-        if is_custom && !self.staged_lines.is_empty() {
+        if is_custom && !self.modal_sales_lines.is_empty() {
             let mut sales_choices = vec![Choice::new("None (standalone custom job)", "")];
-            for line in &self.staged_lines {
+            for line in &self.modal_sales_lines {
                 sales_choices.push(Choice::new(
                     sales_line_choice_label(line),
                     sales_line_key(line.sales_order_id, line.line_number),
@@ -451,8 +451,8 @@ impl OrdersList {
             on_sales_tab,
         );
         sales_tab.id = "orders-tab-sales";
-        if !self.staged_lines.is_empty() {
-            sales_tab.count = self.staged_lines.len().to_string();
+        if !self.sales_needs_company {
+            sales_tab.count = self.sales_total.to_string();
         }
         parts.push(s::render(Tabs {
             id: "orders-view-tabs",

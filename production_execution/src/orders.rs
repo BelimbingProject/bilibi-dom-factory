@@ -17,8 +17,7 @@ use tokio_postgres::{GenericClient, Row, Transaction};
 pub(crate) const ORDER_SUBJECT: &str = "factory.production_order";
 pub(crate) const ORDER_FLOW: &str = "factory.production_order";
 
-pub(crate) const ORDER_COLUMNS: &str =
-    "id,company_id,code,kind,status,version,product_id,formula_version,routing_version,description,sales_order_id,sales_order_line_number,sales_order_number,demand_ref,origin,released_at,started_at,ended_at";
+pub(crate) const ORDER_COLUMNS: &str = "id,company_id,code,kind,status,version,product_id,formula_version,routing_version,description,sales_order_id,sales_order_line_number,sales_order_number,demand_ref,origin,released_at,started_at,ended_at";
 const ORDER_AUDIT_PROJECTION: &str = "(to_jsonb(factory_production_orders) - 'traveller') || jsonb_build_object('traveller', jsonb_build_object('line_count', jsonb_array_length(traveller->'operations'), 'fingerprint', encode(sha256(convert_to(traveller::text,'UTF8')),'hex')))";
 pub(crate) const EXECUTION_COLUMNS: &str = "id,company_id,order_id,request_id,request_fingerprint,source,operation_code,resource_id,operator_type,operator_id,started_at,completed_at,inputs,outputs,variance,evidence,inventory_transaction_id,formula_version,routing_version";
 
@@ -527,6 +526,59 @@ pub(crate) async fn get_execution(
     Ok(execution(&row)?.0)
 }
 
+/// One page of executions, most recently completed first, plus every run's
+/// id and operation code so counts and time links stay complete.
+#[derive(Clone, Debug, Default)]
+pub(crate) struct ExecutionWindow {
+    pub executions: Vec<Execution>,
+    pub total: i64,
+    pub refs: Vec<(i64, String)>,
+}
+
+pub(crate) async fn list_execution_window(
+    client: &(impl GenericClient + Sync),
+    scope: &Scope,
+    company: i64,
+    order: i64,
+    limit: i64,
+    offset: i64,
+) -> Result<ExecutionWindow> {
+    let total: i64 = client
+        .query_one(
+            "SELECT count(*) FROM factory_operation_executions WHERE tenant_id=$1 AND company_id=$2 AND order_id=$3",
+            &[&scope.tenant(), &company, &order],
+        )
+        .await?
+        .get(0);
+    let sql = format!(
+        "SELECT {EXECUTION_COLUMNS} FROM factory_operation_executions WHERE tenant_id=$1 AND company_id=$2 AND order_id=$3 ORDER BY completed_at DESC,id DESC LIMIT $4 OFFSET $5"
+    );
+    let executions = client
+        .query(&sql, &[&scope.tenant(), &company, &order, &limit, &offset])
+        .await?
+        .iter()
+        .map(|row| Ok(execution(row)?.0))
+        .collect::<Result<Vec<_>>>()?;
+    let refs = client
+        .query(
+            "SELECT id, operation_code FROM factory_operation_executions WHERE tenant_id=$1 AND company_id=$2 AND order_id=$3 ORDER BY completed_at DESC, id DESC",
+            &[&scope.tenant(), &company, &order],
+        )
+        .await?
+        .iter()
+        .map(|row| {
+            let id: i64 = row.get(0);
+            let code: String = row.get(1);
+            (id, code)
+        })
+        .collect();
+    Ok(ExecutionWindow {
+        executions,
+        total,
+        refs,
+    })
+}
+
 /// Most recently completed first.
 pub(crate) async fn list_executions(
     client: &(impl GenericClient + Sync),
@@ -554,7 +606,9 @@ pub(crate) async fn list_executions_in_range(
     after: (std::time::SystemTime, i64),
     limit: i64,
 ) -> Result<crate::ExecutionPage> {
-    let sql = format!("SELECT {EXECUTION_COLUMNS} FROM factory_operation_executions WHERE tenant_id=$1 AND company_id=$2 AND completed_at >= $3 AND completed_at < $4 AND (completed_at,id) > ($5,$6) ORDER BY completed_at,id LIMIT $7");
+    let sql = format!(
+        "SELECT {EXECUTION_COLUMNS} FROM factory_operation_executions WHERE tenant_id=$1 AND company_id=$2 AND completed_at >= $3 AND completed_at < $4 AND (completed_at,id) > ($5,$6) ORDER BY completed_at,id LIMIT $7"
+    );
     let rows = client
         .query(
             &sql,

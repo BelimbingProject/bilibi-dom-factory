@@ -253,6 +253,40 @@ impl ProductionExecution {
         orders::list_executions(client, scope, company, order_id, limit).await
     }
 
+    /// One page of an order's executions, most recently completed first, with
+    /// the full count and every run's id and operation code.
+    pub(crate) async fn list_execution_window(
+        &self,
+        db: &bilibi_database::Db,
+        scope: &Scope,
+        company: i64,
+        order_id: i64,
+        limit: i64,
+        offset: i64,
+    ) -> Result<orders::ExecutionWindow> {
+        if !(1..=MAXIMUM_LIMIT).contains(&limit) || offset < 0 {
+            return Err(bilibi_database::Error::Invalid.into());
+        }
+        let client = db.get().await.map_err(bilibi_database::Error::from)?;
+        self.list_execution_window_on(client, scope, company, order_id, limit, offset)
+            .await
+    }
+
+    async fn list_execution_window_on(
+        &self,
+        client: &tokio_postgres::Client,
+        scope: &Scope,
+        company: i64,
+        order_id: i64,
+        limit: i64,
+        offset: i64,
+    ) -> Result<orders::ExecutionWindow> {
+        bilibi_company::authorize_work_target(client, scope, company, contributions::FLOOR_VIEW)
+            .await?;
+        orders::get_order(client, scope, company, order_id).await?;
+        orders::list_execution_window(client, scope, company, order_id, limit, offset).await
+    }
+
     pub async fn list_executions_in_range(
         &self,
         db: &bilibi_database::Db,

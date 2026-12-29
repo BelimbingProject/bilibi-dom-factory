@@ -1,12 +1,12 @@
 //! Confirmed sales orders tab on `/factory/orders?tab=sales_orders` and
 //! one-click job opening from staged customer order lines.
-use super::{order_shared as os, orders_list::OrdersList, shared as s};
+use super::{order_shared as os, orders_list::OrdersList, orders_list::PAGE_SIZES, shared as s};
 use crate::{Order, StagedSalesOrderLine};
 use bilibi_database::{Db, Result};
 use bilibi_tenancy::Scope;
 use bilibi_ui::{
     Button, ButtonVariant, Card, Cell, EmptyState, FilterToolbar, FlexRow, FlexTable, Html,
-    RecordLink, StatusKind, TableEmpty, ToolbarControl,
+    PageCounts, Pagination, RecordLink, StatusKind, TableEmpty, ToolbarControl,
 };
 use serde_json::json;
 
@@ -268,8 +268,18 @@ impl OrdersList {
         table.event = "sales_grid";
         table.actions = self.can_manage;
         table.caption = "Confirmed sales order lines";
+        let mut table = table.pagination(Pagination::new(
+            "sales-orders-pagination",
+            PageCounts::new(self.list.page, self.list.page_size, self.sales_total),
+            &PAGE_SIZES,
+        ));
         if none {
-            let empty = if self.list.search.trim().is_empty() {
+            let empty = if self.sales_needs_company {
+                EmptyState::missing(
+                    "Choose a company",
+                    "Switch to one company to see the confirmed sales orders.",
+                )
+            } else if self.list.search.trim().is_empty() {
                 EmptyState::missing(
                     "No confirmed sales orders",
                     "Confirm a customer sales order, or click New order to open a standalone custom job.",

@@ -45,6 +45,9 @@ pub(super) struct OrdersList {
     pub(super) orders: Vec<Order>,
     pub(super) total: u64,
     pub(super) staged_lines: Vec<StagedSalesOrderLine>,
+    pub(super) modal_sales_lines: Vec<StagedSalesOrderLine>,
+    pub(super) sales_total: u64,
+    pub(super) sales_needs_company: bool,
     pub(super) sales_linked_orders: Vec<Order>,
     pub(super) product_names: HashMap<i64, (String, String)>,
     pub(super) definitions: Vec<Definition>,
@@ -100,6 +103,9 @@ impl OrdersList {
             orders: Vec::new(),
             total: 0,
             staged_lines: Vec::new(),
+            modal_sales_lines: Vec::new(),
+            sales_total: 0,
+            sales_needs_company: false,
             sales_linked_orders: Vec::new(),
             product_names: HashMap::new(),
             definitions: Vec::new(),
@@ -146,6 +152,8 @@ impl OrdersList {
         self.orders.clear();
         self.total = 0;
         self.staged_lines.clear();
+        self.sales_total = 0;
+        self.sales_needs_company = false;
         self.sales_linked_orders.clear();
         self.product_names.clear();
         self.can_manage = s::can(db, scope, caps::MANAGE).await?;
@@ -218,45 +226,96 @@ impl OrdersList {
         }
 
         if let Some(company) = s::one_company(scope, &companies) {
-            let line_search = (self.active_tab() == "sales_orders")
-                .then_some(search.as_deref())
-                .flatten();
-            if let Ok(lines) = os::refusal(
+            self.load_sales_lines(db, scope, company, search.as_deref())
+                .await?;
+        } else {
+            self.sales_needs_company = true;
+        }
+        Ok(())
+    }
+
+    async fn load_sales_lines(
+        &mut self,
+        db: &Db,
+        scope: &Scope,
+        company: i64,
+        search: Option<&str>,
+    ) -> Result<()> {
+        let on_sales = self.active_tab() == "sales_orders";
+        let line_search = on_sales.then_some(search).flatten();
+        let limit = if on_sales {
+            self.list.page_size as i64
+        } else {
+            1
+        };
+        let Some(page) = os::refusal(
+            self.pages
+                .execution
+                .page_staged_sales_order_lines(
+                    db,
+                    scope,
+                    company,
+                    line_search,
+                    limit,
+                    if on_sales {
+                        self.list.offset() as i64
+                    } else {
+                        0
+                    },
+                )
+                .await,
+        )?
+        .ok() else {
+            return Ok(());
+        };
+        self.sales_total = page.total.max(0) as u64;
+        if !on_sales {
+            return Ok(());
+        }
+        let pages = self.sales_total.div_ceil(self.list.page_size.max(1));
+        let lines = if self.list.clamp_to_last_page(pages, true) && self.sales_total > 0 {
+            let Some(again) = os::refusal(
                 self.pages
                     .execution
-                    .list_staged_sales_order_lines(
+                    .page_staged_sales_order_lines(
                         db,
                         scope,
                         company,
-                        None,
                         line_search,
-                        false,
-                        Some(200),
+                        limit,
+                        self.list.offset() as i64,
                     )
                     .await,
+            )?
+            .ok() else {
+                self.sales_total = 0;
+                return Ok(());
+            };
+            self.sales_total = again.total.max(0) as u64;
+            again.lines
+        } else {
+            page.lines
+        };
+        let so_ids: Vec<i64> = lines
+            .iter()
+            .map(|l| l.sales_order_id)
+            .collect::<BTreeSet<_>>()
+            .into_iter()
+            .collect();
+        for so_id in so_ids {
+            if let Ok(ords) = os::refusal(
+                self.pages
+                    .execution
+                    .list_orders_for_sales_order(db, scope, company, so_id)
+                    .await,
             )? {
-                let so_ids: Vec<i64> = lines
-                    .iter()
-                    .map(|l| l.sales_order_id)
-                    .collect::<BTreeSet<_>>()
-                    .into_iter()
-                    .collect();
-                for so_id in so_ids {
-                    if let Ok(ords) = os::refusal(
-                        self.pages
-                            .execution
-                            .list_orders_for_sales_order(db, scope, company, so_id)
-                            .await,
-                    )? {
-                        self.sales_linked_orders.extend(ords);
-                    }
-                }
-                self.sales_columns.load(&lines, |l| {
-                    format!("{}:{}", l.sales_order_id, l.line_number)
-                });
-                self.staged_lines = lines;
+                self.sales_linked_orders.extend(ords);
             }
         }
+        self.sales_columns.load(&lines, |l| {
+            format!("{}:{}", l.sales_order_id, l.line_number)
+        });
+        self.staged_lines = lines;
         Ok(())
     }
 
@@ -345,7 +404,7 @@ impl OrdersList {
             "open_create" => {
                 self.draft.reset("custom");
                 self.draft.open = true;
-                self.load_create_choices(db, scope, company, true, true)
+                self.load_create_choices(db, scope, company, true, true, true)
                     .await?;
                 if !self.definitions.is_empty() && self.active_tab() != "sales_orders" {
                     self.draft.mode = "defined".into();
@@ -362,7 +421,8 @@ impl OrdersList {
                     if self.draft.sales_line.is_empty() {
                         self.draft.target_unit_code.clear();
                     }
-                    self.prefill_from_selected_sales_line();
+                    self.prefill_from_selected_sales_line(db, scope, company)
+                        .await?;
                 }
                 if self.draft.product_id != prev_product {
                     self.draft.formula_version.clear();
@@ -372,8 +432,15 @@ impl OrdersList {
                     self.draft.product_id != prev_product || self.draft.product_query != prev_query;
                 let refresh_units = self.draft.unit_query != prev_unit;
                 if refresh_products || refresh_units {
-                    self.load_create_choices(db, scope, company, refresh_products, refresh_units)
-                        .await?;
+                    self.load_create_choices(
+                        db,
+                        scope,
+                        company,
+                        refresh_products,
+                        refresh_units,
+                        false,
+                    )
+                    .await?;
                 }
             }
             "create_order" => {
@@ -381,7 +448,7 @@ impl OrdersList {
                 self.apply_create_form(&posted);
                 self.submit_create(db, scope, credential, company).await?;
                 if self.draft.open {
-                    self.load_create_choices(db, scope, company, true, true)
+                    self.load_create_choices(db, scope, company, true, true, true)
                         .await?;
                 }
             }

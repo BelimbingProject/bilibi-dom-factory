@@ -452,6 +452,46 @@ pub(crate) struct ResolvedSalesLine {
     pub(crate) ordered_quantity: String,
 }
 
+/// One page of confirmed sales order lines and the matching total.
+#[derive(Clone, Debug)]
+pub(crate) struct StagedSalesLinePage {
+    pub(crate) lines: Vec<StagedSalesOrderLine>,
+    pub(crate) total: i64,
+}
+
+const STAGED_LINE_FROM: &str = "FROM factory_production_sales_order_lines l
+ JOIN factory_production_sales_orders o
+   ON o.tenant_id = l.tenant_id
+  AND o.company_id = l.company_id
+  AND o.id = l.staged_sales_order_id
+ WHERE l.tenant_id = $1
+   AND l.company_id = $2
+   AND ($3::bigint IS NULL OR l.sales_order_id = $3)
+   AND ($4::boolean OR o.status <> 'cancelled')
+   AND ($5::text IS NULL
+        OR o.sales_order_number ILIKE $5 ESCAPE '\\'
+        OR COALESCE(o.customer_code, '') ILIKE $5 ESCAPE '\\'
+        OR COALESCE(l.product_code, '') ILIKE $5 ESCAPE '\\'
+        OR COALESCE(l.description, '') ILIKE $5 ESCAPE '\\')
+   AND (NOT $6::boolean OR NOT EXISTS (
+        SELECT 1 FROM factory_production_orders po
+        WHERE po.tenant_id = l.tenant_id
+          AND po.company_id = l.company_id
+          AND po.sales_order_id = l.sales_order_id
+          AND po.sales_order_line_number = l.line_number
+   ))";
+
+fn staged_search_pattern(search: Option<&str>) -> Option<String> {
+    search.map(str::trim).filter(|s| !s.is_empty()).map(|s| {
+        format!(
+            "%{}%",
+            s.replace('\\', "\\\\")
+                .replace('%', "\\%")
+                .replace('_', "\\_")
+        )
+    })
+}
+
 pub(crate) async fn lookup_staged_line(
     client: &(impl GenericClient + Sync),
     tenant: i64,
@@ -508,6 +548,25 @@ impl ProductionExecution {
             include_cancelled,
             false,
             limit,
+            0,
+        )
+        .await
+    }
+
+    /// One page of confirmed sales lines, newest sales orders first, with the
+    /// count of every line the same filters match.
+    pub(crate) async fn page_staged_sales_order_lines(
+        &self,
+        db: &Db,
+        scope: &Scope,
+        company_id: i64,
+        search: Option<&str>,
+        limit: i64,
+        offset: i64,
+    ) -> Result<StagedSalesLinePage> {
+        let client = self.read_client(db, scope, company_id).await?;
+        self.page_staged_sales_order_lines_on(
+            &**client, scope, company_id, None, search, false, false, limit, offset,
         )
         .await
     }
@@ -523,7 +582,36 @@ impl ProductionExecution {
         include_cancelled: bool,
         open_only: bool,
         limit: Option<i64>,
+        offset: i64,
     ) -> Result<Vec<StagedSalesOrderLine>> {
+        Ok(self
+            .page_staged_sales_order_lines_on(
+                client,
+                scope,
+                company_id,
+                sales_order_id,
+                search,
+                include_cancelled,
+                open_only,
+                limit.unwrap_or(DEFAULT_ORDER_LIMIT),
+                offset,
+            )
+            .await?
+            .lines)
+    }
+
+    async fn page_staged_sales_order_lines_on(
+        &self,
+        client: &(impl GenericClient + Sync),
+        scope: &Scope,
+        company_id: i64,
+        sales_order_id: Option<i64>,
+        search: Option<&str>,
+        include_cancelled: bool,
+        open_only: bool,
+        limit: i64,
+        offset: i64,
+    ) -> Result<StagedSalesLinePage> {
         bilibi_company::authorize_work_target(client, scope, company_id, FLOOR_VIEW).await?;
         bilibi_company::require_live(client, scope, company_id).await?;
         if sales_order_id.is_some_and(|id| id <= 0) {
@@ -532,61 +620,56 @@ impl ProductionExecution {
                 message: "must be a positive integer",
             });
         }
-        let cap = limit.unwrap_or(DEFAULT_ORDER_LIMIT).clamp(1, MAXIMUM_LIMIT);
-        let pattern = search.map(str::trim).filter(|s| !s.is_empty()).map(|s| {
-            format!(
-                "%{}%",
-                s.replace('\\', "\\\\")
-                    .replace('%', "\\%")
-                    .replace('_', "\\_")
+        if offset < 0 {
+            return Err(Error::Invalid {
+                field: "Page",
+                message: "must be zero or greater",
+            });
+        }
+        let cap = limit.clamp(1, MAXIMUM_LIMIT);
+        let pattern = staged_search_pattern(search);
+        let total: i64 = client
+            .query_one(
+                &format!("SELECT count(*) {STAGED_LINE_FROM}"),
+                &[
+                    &scope.tenant(),
+                    &company_id,
+                    &sales_order_id,
+                    &include_cancelled,
+                    &pattern,
+                    &open_only,
+                ],
             )
-        });
+            .await?
+            .get(0);
         let rows = client
             .query(
-                "SELECT
-                   o.sales_order_id,
-                   o.sales_order_number,
-                   o.status AS sales_order_status,
-                   o.customer_code,
-                   o.eta,
-                   l.line_number,
-                   l.product_id,
-                   l.product_code,
-                   l.description,
-                   l.unit,
-                   trim_scale(l.ordered_quantity)::text AS ordered_quantity,
-                   trim_scale(GREATEST(0::numeric, COALESCE((
-                     SELECT sum(d.signed_quantity)
-                     FROM factory_production_sales_deliveries d
-                     WHERE d.tenant_id = l.tenant_id
-                       AND d.company_id = l.company_id
-                       AND d.sales_order_id = l.sales_order_id
-                       AND d.sales_order_line_number = l.line_number
-                       AND NOT d.is_replay
-                   ), 0::numeric)))::text AS delivered_quantity
-                 FROM factory_production_sales_order_lines l
-                 JOIN factory_production_sales_orders o
-                   ON o.tenant_id = l.tenant_id
-                  AND o.company_id = l.company_id
-                  AND o.id = l.staged_sales_order_id
-                 WHERE l.tenant_id = $1
-                   AND l.company_id = $2
-                   AND ($3::bigint IS NULL OR l.sales_order_id = $3)
-                   AND ($4::boolean OR o.status <> 'cancelled')
-                   AND ($5::text IS NULL
-                        OR o.sales_order_number ILIKE $5 ESCAPE '\\'
-                        OR COALESCE(o.customer_code, '') ILIKE $5 ESCAPE '\\'
-                        OR COALESCE(l.product_code, '') ILIKE $5 ESCAPE '\\'
-                        OR COALESCE(l.description, '') ILIKE $5 ESCAPE '\\')
-                   AND (NOT $6::boolean OR NOT EXISTS (
-                        SELECT 1 FROM factory_production_orders po
-                        WHERE po.tenant_id = l.tenant_id
-                          AND po.company_id = l.company_id
-                          AND po.sales_order_id = l.sales_order_id
-                          AND po.sales_order_line_number = l.line_number
-                   ))
-                 ORDER BY o.sales_order_id DESC, l.line_number ASC
-                 LIMIT $7",
+                &format!(
+                    "SELECT
+                       o.sales_order_id,
+                       o.sales_order_number,
+                       o.status AS sales_order_status,
+                       o.customer_code,
+                       o.eta,
+                       l.line_number,
+                       l.product_id,
+                       l.product_code,
+                       l.description,
+                       l.unit,
+                       trim_scale(l.ordered_quantity)::text AS ordered_quantity,
+                       trim_scale(GREATEST(0::numeric, COALESCE((
+                         SELECT sum(d.signed_quantity)
+                         FROM factory_production_sales_deliveries d
+                         WHERE d.tenant_id = l.tenant_id
+                           AND d.company_id = l.company_id
+                           AND d.sales_order_id = l.sales_order_id
+                           AND d.sales_order_line_number = l.line_number
+                           AND NOT d.is_replay
+                       ), 0::numeric)))::text AS delivered_quantity
+                     {STAGED_LINE_FROM}
+                     ORDER BY o.sales_order_id DESC, l.line_number ASC
+                     LIMIT $7 OFFSET $8"
+                ),
                 &[
                     &scope.tenant(),
                     &company_id,
@@ -595,10 +678,11 @@ impl ProductionExecution {
                     &pattern,
                     &open_only,
                     &cap,
+                    &offset,
                 ],
             )
             .await?;
-        Ok(rows
+        let lines = rows
             .into_iter()
             .map(|r| StagedSalesOrderLine {
                 sales_order_id: r.get("sales_order_id"),
@@ -614,7 +698,8 @@ impl ProductionExecution {
                 ordered_quantity: r.get("ordered_quantity"),
                 delivered_quantity: r.get("delivered_quantity"),
             })
-            .collect())
+            .collect();
+        Ok(StagedSalesLinePage { lines, total })
     }
 
     /// Lists production orders linked to `sales_order_id` in `company_id`.
