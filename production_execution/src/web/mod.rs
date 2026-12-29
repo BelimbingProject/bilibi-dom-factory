@@ -42,7 +42,7 @@ use bilibi_product::Products;
 use bilibi_tenancy::Scope;
 use bilibi_ui::page::{
     LiveBody, LiveFuture, LiveInput, LiveRequest, LiveState, MountFuture, Page, PageBody,
-    PageFuture, PageRequest, PanelSpec,
+    PageFuture, PageRequest, PanelSpec, Subscription,
 };
 pub(crate) use fault_widget::FaultWidget;
 use std::sync::Arc;
@@ -373,6 +373,10 @@ impl LiveState<Scope, Error> for codes::Codes {
 }
 
 impl LiveState<Scope, Error> for faults::FaultsList {
+    fn subscriptions(&mut self) -> Vec<Subscription> {
+        vec![self.pages.execution.subscribe_faults()]
+    }
+
     fn update<'a>(&'a mut self, request: LiveRequest<'a, Scope>) -> LiveFuture<'a, Error> {
         Box::pin(async move {
             match request.input {
@@ -383,12 +387,18 @@ impl LiveState<Scope, Error> for faults::FaultsList {
                         .await?
                 }
             }
-            let (redirect, flash) = self.take_outcome();
+            let (redirect, outcome_flash) = self.take_outcome();
+            let (flash, notice) = if redirect.is_some() {
+                (outcome_flash, None)
+            } else {
+                (None, outcome_flash)
+            };
             Ok(LiveBody {
                 html: self.view()?,
                 query: self.query(),
                 redirect,
                 flash,
+                notice,
                 ..LiveBody::default()
             })
         })
@@ -398,6 +408,10 @@ impl LiveState<Scope, Error> for faults::FaultsList {
 impl LiveState<Scope, Error> for fault_page::FaultRecord {
     fn panels(&self) -> Vec<PanelSpec> {
         self.panel_specs()
+    }
+
+    fn subscriptions(&mut self) -> Vec<Subscription> {
+        vec![self.subscribe_faults()]
     }
 
     fn update<'a>(&'a mut self, request: LiveRequest<'a, Scope>) -> LiveFuture<'a, Error> {
@@ -411,10 +425,10 @@ impl LiveState<Scope, Error> for fault_page::FaultRecord {
                         .await?
                 }
             }
-            let flash = self.take_flash();
+            let notice = self.take_flash();
             Ok(LiveBody {
                 html: self.view()?,
-                flash,
+                notice,
                 ..LiveBody::default()
             })
         })

@@ -87,6 +87,10 @@ impl FaultRecord {
             .map(|fault| f::resource_title(fault, &self.resources))
     }
 
+    pub(super) fn subscribe_faults(&self) -> bilibi_ui::page::Subscription {
+        self.pages.execution.subscribe_faults()
+    }
+
     pub(super) fn take_flash(&mut self) -> Option<(StatusKind, String)> {
         self.flash.take()
     }
@@ -454,18 +458,18 @@ impl FaultRecord {
         .kind(InputKind::Textarea);
         parts.push(s::render(note)?);
         let mut actions = button(
-            "fault-fix-submit",
-            "Mark fixed",
-            "",
-            ButtonVariant::Primary,
-            "submit",
-        )?;
-        actions.push(&button(
             "fault-fix-cancel",
             "Cancel",
             "close_fix",
             ButtonVariant::default(),
             "button",
+        )?;
+        actions.push(&button(
+            "fault-fix-submit",
+            "Mark fixed",
+            "",
+            ButtonVariant::Primary,
+            "submit",
         )?);
         let form = Form {
             id: "fault-fix-form",
