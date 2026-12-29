@@ -22,6 +22,23 @@ pub(crate) struct Shortage {
 }
 
 impl Inventory {
+    pub(crate) async fn issue_location_code(
+        &self,
+        client: &(impl GenericClient + Sync),
+        scope: &Scope,
+        company: i64,
+    ) -> Result<Option<String>, Error> {
+        access::readable(client, scope, company).await?;
+        settings::read_location_setting(
+            client,
+            &self.settings,
+            scope,
+            company,
+            contributions::DELIVERY_LOCATION_KEY,
+        )
+        .await
+    }
+
     pub(crate) async fn delivery_shortages(
         &self,
         client: &(impl GenericClient + Sync),
@@ -31,9 +48,7 @@ impl Inventory {
         offset: i64,
     ) -> Result<(Vec<Shortage>, i64), Error> {
         access::readable(client, scope, company).await?;
-        let filter = "d.tenant_id=$1 AND d.company_id=$2 AND d.transaction_id IS NULL
-            AND d.last_error IN ('insufficient_stock','insufficient_identity_stock',
-                                 'insufficient_unidentified_stock','identity_not_found','delivery_date_missing')";
+        let filter = "d.tenant_id=$1 AND d.company_id=$2 AND d.transaction_id IS NULL";
         let total = client
             .query_one(
                 &format!(
@@ -70,20 +85,13 @@ impl Inventory {
         let shortages = rows
             .iter()
             .map(|row| {
-                let last_error: String = row.get("last_error");
-                let action = match last_error.as_str() {
-                    "delivery_date_missing" => "Enter the original delivery date.",
-                    _ if location.is_none() => "Set the finished goods issue location in Settings.",
-                    "identity_not_found" => {
-                        "Check the missing lot or serial number against the receipt."
-                    }
-                    "insufficient_identity_stock" => {
-                        "Check the receipt for this lot or serial number."
-                    }
-                    "insufficient_unidentified_stock" => {
-                        "Check which serial numbers belong on the delivery."
-                    }
-                    _ => "Post the missing goods receipt to clear this shortage.",
+                let last_error = row
+                    .get::<_, Option<String>>("last_error")
+                    .unwrap_or_default();
+                let action = if location.is_none() && last_error != "delivery_date_missing" {
+                    "Choose an issue location."
+                } else {
+                    next_step(&last_error)
                 };
                 Shortage {
                     deduction_id: row.get("id"),
@@ -102,5 +110,23 @@ impl Inventory {
             })
             .collect();
         Ok((shortages, total))
+    }
+}
+
+pub(crate) fn next_step(code: &str) -> &'static str {
+    match code {
+        "delivery_location" | "location_not_found" => "Check the issue location.",
+        "unit" | "unit_retired" | "conversion_not_found" => {
+            "Check the delivery unit against the material unit."
+        }
+        "identity_not_found" => "Check the lot or serial number against the receipt.",
+        "insufficient_identity_stock" => "Check the lot or serial balance at delivery.",
+        "insufficient_unidentified_stock" => "Check which serial numbers belong on the delivery.",
+        "insufficient_stock" => "Post the missing goods receipt to clear this shortage.",
+        "material_retired" => "Check the retired material.",
+        "period_closed" | "recalculation_required" => "Ask Finance to check the stock period.",
+        "delivery_date_missing" => "Enter the original delivery date.",
+        "request_id_conflict" => "Check for a duplicate delivery.",
+        _ => "Check the delivery and retry.",
     }
 }

@@ -1,0 +1,77 @@
+//! Receipt and sales record panels only read Factory's event copies. Group
+//! posted and outstanding lines separately: a partial posting is not success.
+use crate::{access, contributions, delivery, receiving, Error, Inventory};
+use bilibi_tenancy::Scope;
+use tokio_postgres::GenericClient;
+
+pub(crate) enum StockRecord {
+    Delivery,
+    Order,
+    Receipt,
+}
+
+pub(crate) struct StockStatus {
+    pub posted: i64,
+    pub locations: Option<String>,
+    pub waiting: i64,
+    pub action: Option<&'static str>,
+    pub reversed: bool,
+}
+
+impl Inventory {
+    pub(crate) async fn stock_status(
+        &self,
+        client: &(impl GenericClient + Sync),
+        scope: &Scope,
+        company: i64,
+        record: &StockRecord,
+        id: i64,
+    ) -> Result<StockStatus, Error> {
+        let receipt = matches!(record, StockRecord::Receipt);
+        if !receipt
+            && bilibi_authz::decide_in_company(
+                client,
+                scope,
+                contributions::DELIVERY_VIEW,
+                Some(company),
+            )
+            .await?
+            .allowed
+        {
+            access::readable_for(client, scope, company, contributions::DELIVERY_VIEW).await?;
+        } else {
+            access::readable(client, scope, company).await?;
+        }
+        let source = match record {
+            StockRecord::Receipt => "SELECT transaction_id,resolved_location_id AS location_id,
+                exception_code AS error,kind='reversal' AS reversed
+                FROM factory_inventory_purchase_receipts
+                WHERE tenant_id=$1 AND company_id=$2 AND receipt_id=$3 AND status IN ('posted','pending','exception')",
+            StockRecord::Delivery => "SELECT transaction_id,location_id,last_error AS error,false AS reversed
+                FROM factory_inventory_delivery_deductions WHERE tenant_id=$1 AND company_id=$2 AND delivery_id=$3",
+            StockRecord::Order => "SELECT transaction_id,location_id,last_error AS error,false AS reversed
+                FROM factory_inventory_delivery_deductions WHERE tenant_id=$1 AND company_id=$2 AND order_id=$3",
+        };
+        let row = client.query_one(&format!(
+            "SELECT count(s.transaction_id),string_agg(DISTINCT l.code, ', ' ORDER BY l.code) FILTER (WHERE s.transaction_id IS NOT NULL),
+                count(*) FILTER (WHERE s.transaction_id IS NULL),min(s.error) FILTER (WHERE s.transaction_id IS NULL),
+                coalesce(bool_or(s.reversed),false)
+             FROM ({source}) s LEFT JOIN factory_inventory_locations l
+             ON l.tenant_id=$1 AND l.company_id=$2 AND l.id=s.location_id"
+        ), &[&scope.tenant(), &company, &id]).await?;
+        let action = row.get::<_, Option<String>>(3).map(|code| {
+            if receipt {
+                receiving::receipt_action(&code)
+            } else {
+                delivery::shortages::next_step(&code)
+            }
+        });
+        Ok(StockStatus {
+            posted: row.get(0),
+            locations: row.get(1),
+            waiting: row.get(2),
+            action,
+            reversed: row.get(4),
+        })
+    }
+}

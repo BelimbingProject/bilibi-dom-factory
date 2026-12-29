@@ -18,6 +18,8 @@ use bilibi_tenancy::Scope;
 use rust_decimal::prelude::FromStr;
 use serde_json::{json, Value};
 
+pub(crate) const ISSUE_LOCATION_CONFIGURE: &str = "factory.inventory.issue_location.configure";
+pub(crate) const RETRY_STOCK_LINE: &str = "factory.inventory.stock.retry";
 pub(crate) const RECEIVING_LOCATION_READ: &str = "factory.inventory.receiving_location.read";
 pub(crate) const RECEIVING_LOCATION_CONFIGURE: &str =
     "factory.inventory.receiving_location.configure";
@@ -184,6 +186,8 @@ impl ReadHandler for Read {
 
 enum Write {
     ConfigureLocation,
+    ConfigureIssue,
+    RetryStock,
     Retry,
     Acknowledge,
 }
@@ -199,7 +203,27 @@ impl Write {
         let owner = inventory()?;
         let company = integer(input, "company_id")?;
         let value = match self {
-            Self::ConfigureLocation => {
+            Self::RetryStock => {
+                let id = integer(input, "id")?;
+                let delivery = match input["kind"].as_str() {
+                    Some("delivery") => true,
+                    Some("receipt") => false,
+                    _ => {
+                        return Err(bilibi_agent_api::invalid(
+                            "kind",
+                            "Choose a receipt or delivery.",
+                        ))
+                    }
+                };
+                owner
+                    .retry_stock_line(tx, scope, company, delivery, id)
+                    .await
+                    .map_err(refuse)?;
+                json!({"summary":format!("Retry stock posting for {} line #{id}", if delivery { "delivery" } else { "receipt" }),"record":{"id":id,"kind":input["kind"]}})
+            }
+            Self::ConfigureLocation | Self::ConfigureIssue => {
+                let issue = matches!(self, Self::ConfigureIssue);
+                let label = if issue { "issue" } else { "receiving" };
                 let code = match input.get("location_code") {
                     None | Some(Value::Null) => None,
                     Some(Value::String(text)) => Some(text.as_str()),
@@ -210,20 +234,24 @@ impl Write {
                         ))
                     }
                 };
-                let saved = settings::configure_location_setting_on(
-                    tx,
-                    &owner.settings,
-                    scope,
-                    company,
-                    RECEIVING_LOCATION_KEY,
-                    code,
-                )
-                .await
-                .map_err(refuse)?;
+                let saved = owner
+                    .save_stock_location(
+                        tx,
+                        scope,
+                        company,
+                        if issue {
+                            crate::contributions::DELIVERY_LOCATION_KEY
+                        } else {
+                            RECEIVING_LOCATION_KEY
+                        },
+                        code,
+                    )
+                    .await
+                    .map_err(refuse)?;
                 json!({
                     "summary": match saved.as_deref() {
-                        Some(code) => format!("Set default purchase receiving location to {code}"),
-                        None => "Clear default purchase receiving location".into(),
+                        Some(code) => format!("Use {code} for {label} and retry held lines"),
+                        None => format!("Clear the default {label} location"),
                     },
                     "record": { "location_code": saved },
                 })
@@ -325,12 +353,21 @@ fn company_input() -> Value {
     object(&["company_id"], json!({"company_id": id_schema()}))
 }
 
+fn retry_stock_input() -> Value {
+    object(
+        &["company_id", "kind", "id"],
+        json!({
+            "company_id":id_schema(),"kind":{"type":"string","enum":["receipt","delivery"]},"id":id_schema()
+        }),
+    )
+}
+
 fn configure_location_input() -> Value {
     object(
         &["company_id", "location_code"],
         json!({
             "company_id": id_schema(),
-            "location_code": {"type": "string", "maxLength": 64, "nullable": true, "description": "Default location code for purchase receipts without a named location, or null to clear."}
+            "location_code": {"type": "string", "maxLength": 64, "nullable": true, "description": "Stock location code or null to clear the override."}
         }),
     )
 }
@@ -388,7 +425,7 @@ fn list_output() -> Value {
 }
 
 fn location_output() -> Value {
-    json!({"type": "object", "description": "The company's default purchase receiving location code."})
+    json!({"type": "object", "description": "The default stock location code."})
 }
 
 macro_rules! read {
@@ -469,6 +506,26 @@ inventory::submit! { Contribution::new(DEFINITIONS, "factory/inventory.receiving
             get_input,
             record_output,
             Get
+        ),
+        Operation {
+            key: RETRY_STOCK_LINE,
+            title: "Retry stock posting",
+            summary: "Retry an unposted delivery deduction or goods receipt with its original details.",
+            keywords: &["stock","delivery","receipt","retry"],
+            capability: crate::contributions::STOCK_POST,
+            input: retry_stock_input,
+            output: record_output,
+            handler: Handler::SafeWrite(&Write::RetryStock),
+            channels: Channels::Every,
+            step_up: &[],
+        },
+        write!(
+            ISSUE_LOCATION_CONFIGURE,
+            "Set the issue location",
+            "Choose a stock location for deliveries and retry held deductions.",
+            configure_location_input,
+            location_output,
+            Write::ConfigureIssue
         ),
         write!(
             RECEIVING_LOCATION_CONFIGURE,

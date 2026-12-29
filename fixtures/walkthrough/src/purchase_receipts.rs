@@ -553,6 +553,14 @@ async fn main() -> Result<(), Error> {
         )
         .await?
         .id;
+    check(
+        "the only stock location is the default",
+        inventory
+            .receiving_location(db, &manager, 1)
+            .await?
+            .as_deref()
+            == Some("MAIN"),
+    )?;
     let dock_loc = inventory
         .create_location(
             db,
@@ -755,21 +763,24 @@ async fn main() -> Result<(), Error> {
             == Some("MAIN"),
     )?;
 
-    let retry_out = review_and_commit(
-        &plans,
-        db,
-        &manager_actor,
-        "factory.inventory.purchase_receipt.retry",
-        json!({"company_id": 1, "purchase_receipt_id": r1.id}),
-    )
-    .await?;
-    check(
-        "retried receipt posted via agent plan",
-        retry_out["record"]["status"] == "posted",
-    )?;
+    for _ in 0..80 {
+        if inventory
+            .get_purchase_receipt(db, &manager, 1, r1.id)
+            .await?
+            .transaction_id
+            .is_some()
+        {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(200)).await;
+    }
     let r1_after = inventory
         .get_purchase_receipt(db, &manager, 1, r1.id)
         .await?;
+    check(
+        "saving the location alone releases the receipt",
+        r1_after.status == PurchaseReceiptStatus::Posted,
+    )?;
     let tx1_id = r1_after.transaction_id.expect("tx1");
     let id1_id = r1_after.identity_id.expect("lot id1");
     let ident1 = inventory.get_identity(db, &manager, 1, id1_id).await?;

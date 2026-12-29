@@ -11,9 +11,7 @@ use bilibi_authz::SystemScope;
 use bilibi_database::{Change, Db, MutationTransaction};
 use bilibi_events::{Event, Handoff, On, Subscribe, Subscriber, SubscriberFuture, SUBSCRIBERS};
 use bilibi_module_registry::{Contribution, Provenance};
-use bilibi_party_ids::OrganisationId;
 use bilibi_queue::{HandlerBinding, Worker as QueueWorker, HANDLERS, WORKERS};
-use bilibi_settings::Target;
 use bilibi_tenancy::Scope;
 use rust_decimal::prelude::FromStr;
 use serde_json::{json, Value};
@@ -53,7 +51,7 @@ inventory::submit! { Contribution::new(HANDLERS, WORKER_ID, Provenance { module:
 
 fn deduction_arguments(args: Value) -> bilibi_database::Result<Value> {
     if args.as_object().is_some_and(|object| {
-        object.len() == 1
+        (object.len() == 1 || (object.len() == 2 && object.get("once") == Some(&Value::Bool(true))))
             && object
                 .get("deduction_id")
                 .and_then(Value::as_i64)
@@ -201,43 +199,23 @@ impl Inventory {
         company_id: i64,
         code: Option<&str>,
     ) -> Result<(), Error> {
-        let value = match code {
-            Some(code) => json!(code),
-            None => Value::Null,
-        };
-        let client = db.get_mut().await.map_err(bilibi_database::Error::from)?;
-        let mut tx = self
-            .mutations
-            .begin(
-                client,
-                scope.mutation_context("factory.inventory.configure_delivery_location"),
-            )
-            .await?;
-        let saved = async {
-            access::writable(tx.sql(), scope, company_id).await?;
-            let company = OrganisationId::new(company_id).map_err(|_| Error::CompanyNotFound)?;
-            self.settings
-                .put(
+        crate::audited!(
+            self,
+            db,
+            scope,
+            "factory.inventory.configure_delivery_location",
+            |tx| {
+                self.save_stock_location(
                     &mut tx,
                     scope,
-                    Target::Company(company),
+                    company_id,
                     contributions::DELIVERY_LOCATION_KEY,
-                    value,
+                    code,
                 )
                 .await
-                .map_err(Error::Access)
-        }
-        .await;
-        match saved {
-            Ok(()) => {
-                tx.commit().await?;
-                Ok(())
+                .map(|_| ())
             }
-            Err(error) => {
-                tx.rollback().await?;
-                Err(error)
-            }
-        }
+        )
     }
 
     /// Lists recorded delivery deductions (newest first).
@@ -391,28 +369,15 @@ impl Inventory {
         company_id: i64,
     ) -> Result<i64, Error> {
         let tenant = scope.tenant();
-        let company = OrganisationId::new(company_id).map_err(|_| Error::CompanyNotFound)?;
-        let resolved = self
-            .settings
-            .get(
-                sql,
-                scope,
-                Target::Company(company),
-                contributions::DELIVERY_LOCATION_KEY,
-            )
-            .await
-            .map_err(Error::Access)?;
-        let Some(code) = resolved
-            .value
-            .as_str()
-            .map(str::trim)
-            .filter(|code| !code.is_empty())
-        else {
-            return Err(invalid(
-                "delivery_location",
-                "must be set in Settings under Finished goods issue location",
-            ));
-        };
+        let code = crate::settings::read_location_setting(
+            sql,
+            &self.settings,
+            scope,
+            company_id,
+            contributions::DELIVERY_LOCATION_KEY,
+        )
+        .await?
+        .ok_or_else(|| invalid("delivery_location", "Choose an issue location on Stock."))?;
         sql.query_opt(
             "SELECT id FROM factory_inventory_locations WHERE tenant_id=$1 AND company_id=$2 AND code=$3",
             &[&tenant, &company_id, &code],

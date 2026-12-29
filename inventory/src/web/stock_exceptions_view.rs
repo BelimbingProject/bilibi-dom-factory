@@ -42,33 +42,14 @@ pub(super) async fn render_tab(
 
     let mut out = Html::EMPTY;
     let default_loc_label = exceptions.default_location.as_deref().unwrap_or("Not set");
-    let mut facts_actions = Vec::new();
-    if rights.manage && exceptions.company_id.is_some() {
-        facts_actions.push(action(
-            "stock-receiving-location-btn",
-            "Set receiving location",
-            "open_receiving_location",
-            None,
-        )?);
-    }
-    let mut summary_body = render(Facts {
+    let summary_body = render(Facts {
         id: "receiving-summary-facts",
-        items: vec![
-            Fact {
-                title: "Open exceptions",
-                value: text(&exceptions.open_count.to_string()),
-                ..Fact::default()
-            },
-            Fact {
-                title: "Default receiving location",
-                value: text(default_loc_label),
-                ..Fact::default()
-            },
-        ],
+        items: vec![Fact {
+            title: "Default receiving location",
+            value: text(default_loc_label),
+            ..Fact::default()
+        }],
     })?;
-    if !facts_actions.is_empty() {
-        summary_body.push(&buttons(facts_actions)?);
-    }
     out.push(&render(Card {
         id: "receiving-summary-card",
         class: "mt-4",
@@ -84,19 +65,19 @@ pub(super) async fn render_tab(
         .rows
         .iter()
         .any(|row| row.status == PurchaseReceiptStatus::Exception);
-    if has_stock_exception && !can_post_retry {
+    if has_stock_exception && !rights.post {
         out.push(&render(Alert {
             kind: StatusKind::Info,
             id: "receiving-exception-access",
             class: "",
-            body: text("Retrying or resolving a receipt exception needs both Finance and a stock-posting job such as Warehouse."),
+            body: text("Ask Warehouse to retry the receipt."),
         })?);
-    } else if has_exception && !can_dismiss {
+    } else if has_exception && !has_stock_exception && !can_dismiss {
         out.push(&render(Alert {
             kind: StatusKind::Info,
             id: "receiving-exception-access",
             class: "",
-            body: text("Retrying a reversal or dismissing a receiving exception needs Finance."),
+            body: text("Ask Finance to check the reversal."),
         })?);
     }
 
@@ -157,10 +138,7 @@ pub(super) async fn render_tab(
         )?;
         empty
     } else {
-        EmptyState::missing(
-            "No receiving exceptions",
-            "All incoming Supply Chain goods receipts have posted or been settled.",
-        )
+        EmptyState::missing("No receiving exceptions", "")
     };
 
     let mut table = FlexTable::new(
@@ -168,6 +146,7 @@ pub(super) async fn render_tab(
         exceptions.columns.flex_columns(),
         rows,
     )
+    .phone_columns(&["receipt", "status", "when", "item", "detail"])
     .pagination(Pagination::new(
         "exceptions-pagination",
         PageCounts::new(list.page, list.page_size, exceptions.total),
@@ -178,7 +157,7 @@ pub(super) async fn render_tab(
     table.suggestions = exceptions.columns.flex_suggestions();
     table.caption = "Purchase receiving log";
     table.framed = false;
-    table.actions = can_dismiss;
+    table.actions = can_dismiss || rights.post;
     if exceptions.rows.is_empty() {
         table.empty = Some(TableEmpty::State(empty));
     }
@@ -293,10 +272,15 @@ fn render_row(
             can_dismiss
         };
         let mut row_actions = Vec::new();
-        if can_retry {
+        let auto_retry = rights.post && row.kind == PurchaseReceiptKind::Receipt;
+        if can_retry || auto_retry {
             row_actions.push(render(IconButton {
                 id: &format!("retry-exception-{id_str}"),
-                event: "retry_purchase_receipt",
+                event: if can_retry {
+                    "retry_purchase_receipt"
+                } else {
+                    "retry_stock_line"
+                },
                 name: "id",
                 value: &id_str,
                 ..IconButton::new("arrow-path", "Retry receipt")
@@ -328,7 +312,12 @@ fn render_row(
     Ok(flex)
 }
 
-fn render_location_modal(form: &ReceivingLocationForm) -> Result<Html> {
+pub(super) fn render_location_modal(form: &ReceivingLocationForm) -> Result<Html> {
+    let title = if form.issue {
+        "Issue location"
+    } else {
+        "Default receiving location"
+    };
     let mut fields = form.errors.render_feedback(
         "receiving-location-error-summary",
         "receiving-location-error-alert",
@@ -339,15 +328,13 @@ fn render_location_modal(form: &ReceivingLocationForm) -> Result<Html> {
         "receiving_location",
         "location_code",
         "location_query",
-        "Default receiving location",
+        "Location",
         &form.location_code,
         &form.location_query,
-        "Leave empty to resolve receipts without a location by hand.",
+        "Choose a default if you have more than one location.",
         form.locations.code_choices(),
         form.locations.code_label(&form.location_code),
-        &form
-            .errors
-            .field_errors("location_code", "Receiving location"),
+        &form.errors.field_errors("location_code", "Location"),
     )?);
     let body = Form {
         id: "receiving-location-form",
@@ -372,11 +359,15 @@ fn render_location_modal(form: &ReceivingLocationForm) -> Result<Html> {
         ])?,
         ..Form::default()
     }
-    .submit_event("save_receiving_location")
+    .submit_event(if form.issue {
+        "save_issue_location"
+    } else {
+        "save_receiving_location"
+    })
     .map_err(|_| Error::Internal)?;
     render(Modal {
         id: "receiving-location-modal",
-        title: "Default receiving location",
+        title,
         description: "",
         cancel_event: "cancel_receiving_location",
         width: ModalWidth::Narrow,

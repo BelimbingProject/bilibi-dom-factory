@@ -231,9 +231,7 @@ impl Stock {
     }
 
     pub(super) fn cost_tab(&self) -> bool {
-        self.is_exceptions_tab()
-            || self.is_return_exceptions_tab()
-            || self.is_landed_cost_exceptions_tab()
+        self.is_return_exceptions_tab() || self.is_landed_cost_exceptions_tab()
     }
 
     pub(super) fn query(&self) -> HashMap<String, String> {
@@ -259,6 +257,13 @@ impl Stock {
         );
         self.company_query = Some(selected.map(|id| id.to_string()).unwrap_or_default());
         let active_company = self.active_company(ctx.desk);
+        let receiving = costs
+            || ctx
+                .can_in(db, active_company, crate::contributions::STOCK_POST)
+                .await?;
+        if !receiving && self.is_exceptions_tab() {
+            self.list.filters.remove("tab");
+        }
         let shortages_tab = self.is_shortages_tab();
         self.shortages.clear();
         self.shortage_count = 0;
@@ -378,8 +383,10 @@ impl Stock {
             return Ok(());
         }
         if self.is_transfer_exceptions_tab() {
-            if costs {
+            if receiving {
                 self.exceptions.load_counts(db, ctx, active_company).await?;
+            }
+            if costs {
                 self.returns.load_counts(db, ctx, active_company).await?;
                 self.landed_costs
                     .load_counts(db, ctx, active_company)
@@ -535,8 +542,10 @@ impl Stock {
             self.total = 0;
             return Ok(());
         }
-        if costs {
+        if receiving {
             self.exceptions.load_counts(db, ctx, active_company).await?;
+        }
+        if costs {
             self.returns.load_counts(db, ctx, active_company).await?;
             self.landed_costs
                 .load_counts(db, ctx, active_company)
@@ -625,6 +634,7 @@ impl Stock {
         ctx: &Ctx<'_>,
         query: &HashMap<String, String>,
     ) -> Result<()> {
+        self.exceptions.location_modal = None;
         self.company_query = query.get("company").cloned();
         self.list = ListState::parse(query, SPEC.clone()).map_err(|_| Error::Internal)?;
         self.notice.error = None;
@@ -724,6 +734,39 @@ impl Stock {
             "page" => {
                 self.list
                     .put_page(value.get("page").and_then(Value::as_str));
+                self.load(db, ctx).await?;
+            }
+            "retry_stock_line" => {
+                let company = self.active_company(ctx.desk).ok_or(Error::Invalid)?;
+                let id = super::record_id(value).ok_or(Error::Invalid)?;
+                if !ctx
+                    .can_in(db, Some(company), crate::contributions::STOCK_POST)
+                    .await?
+                {
+                    self.notice.denied("retry stock posting");
+                    return Ok(());
+                }
+                let kind = if self.is_shortages_tab() {
+                    "delivery"
+                } else if self.is_exceptions_tab() {
+                    "receipt"
+                } else {
+                    return Err(Error::Invalid);
+                };
+                let input = serde_json::json!({"company_id":company,"kind":kind,"id":id});
+                match super::submit(
+                    ctx,
+                    db,
+                    credential,
+                    "retry_stock_line",
+                    crate::agent_receiving::RETRY_STOCK_LINE,
+                    &input,
+                )
+                .await?
+                {
+                    Ok(_) => self.notice.saved("Stock posting queued."),
+                    Err(message) => self.notice.say(&message),
+                }
                 self.load(db, ctx).await?;
             }
             name if ReceivingExceptions::handles_event(name) => {

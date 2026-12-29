@@ -134,6 +134,7 @@ pub(crate) async fn get(
 }
 
 pub(crate) async fn create(
+    inventory: &crate::Inventory,
     tx: &mut MutationTransaction<'_>,
     scope: &Scope,
     company_id: i64,
@@ -201,7 +202,7 @@ pub(crate) async fn create(
         return Err(Error::Invalid(errors));
     }
     let tenant = scope.tenant();
-    Ok(tx
+    let location = tx
         .mutate(move |sql| {
             Box::pin(async move {
                 let row = sql
@@ -220,5 +221,9 @@ pub(crate) async fn create(
                 Ok((location, vec![change]))
             })
         })
-        .await?)
+        .await?;
+    inventory
+        .retry_held(tx, scope, company_id, true, true)
+        .await?;
+    Ok(location)
 }

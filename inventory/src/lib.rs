@@ -63,6 +63,8 @@ mod sales_line_cost;
 mod sales_return;
 mod sales_stock;
 mod settings;
+mod stock_holds;
+mod stock_status;
 mod transfer;
 mod units;
 mod valuation;
@@ -267,6 +269,10 @@ inventory::submit! {
             (
                 "factory-inventory-017-posting-dates",
                 include_str!("../migrations/017-posting-dates.sql"),
+            ),
+            (
+                "factory-inventory-018-order-stock",
+                include_str!("../migrations/018-order-stock.sql"),
             ),
         ],
         services: &[Service {

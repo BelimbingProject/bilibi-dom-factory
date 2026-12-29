@@ -186,12 +186,26 @@ pub(crate) async fn read_location_setting(
         .get(client, scope, target(company_id)?, key)
         .await
         .map_err(Error::Access)?;
-    Ok(resolved
+    let code = resolved
         .value
         .as_str()
         .map(str::trim)
-        .filter(|code| !code.is_empty())
-        .map(str::to_owned))
+        .filter(|code| !code.is_empty());
+    if code.is_some()
+        || !matches!(
+            key,
+            crate::contributions::DELIVERY_LOCATION_KEY
+                | crate::contributions::RECEIVING_LOCATION_KEY
+        )
+    {
+        return Ok(code.map(str::to_owned));
+    }
+    // Never guess between two stores or override an explicit (even invalid) code.
+    let rows = client.query(
+        "SELECT code FROM factory_inventory_locations WHERE tenant_id=$1 AND company_id=$2 LIMIT 2",
+        &[&scope.tenant(), &company_id],
+    ).await?;
+    Ok((rows.len() == 1).then(|| rows[0].get(0)))
 }
 
 pub(crate) async fn configure_location_setting_on(

@@ -173,7 +173,7 @@ pub(super) async fn resolve_location(
         return Err(Blocker::Exception {
             code: "location_unresolved",
             field: "location_id",
-            message: "No location was named on the receipt and no default purchase receiving location is configured.".into(),
+            message: "Choose a receiving location.".into(),
         });
     };
     let found = tx

@@ -39,7 +39,14 @@ pub(super) async fn render(page: &mut Stock, db: &Db, ctx: &Ctx<'_>) -> Result<S
     let manage = ctx.can_manage(db).await?;
     let post = ctx.can(db, crate::contributions::STOCK_POST).await?;
     let costs = ctx.can(db, crate::contributions::VALUATION_VIEW).await?;
-    if !costs && page.cost_tab() {
+    let stock_post = ctx
+        .can_in(
+            db,
+            page.active_company(ctx.desk),
+            crate::contributions::STOCK_POST,
+        )
+        .await?;
+    if !costs && (page.cost_tab() || page.is_exceptions_tab()) {
         page.load(db, ctx).await?;
     }
     let exceptions_tab = page.is_exceptions_tab();
@@ -129,10 +136,11 @@ pub(super) async fn render(page: &mut Stock, db: &Db, ctx: &Ctx<'_>) -> Result<S
     ];
     if !costs {
         tabs.retain(|tab| {
-            matches!(
-                tab.id,
-                "stock-tab-movements" | "stock-tab-transfer-exceptions"
-            )
+            (stock_post && tab.id == "stock-tab-exceptions")
+                || matches!(
+                    tab.id,
+                    "stock-tab-movements" | "stock-tab-transfer-exceptions"
+                )
         });
     }
     if page.shortage_count > 0 || shortages_tab {
@@ -318,15 +326,34 @@ pub(super) async fn render(page: &mut Stock, db: &Db, ctx: &Ctx<'_>) -> Result<S
     if shortages_tab {
         body.push(&shortages(
             page,
+            stock_post,
             manage && post && posting_refusal.is_none(),
         )?);
+        if let Some(modal) = page
+            .exceptions
+            .location_modal
+            .as_ref()
+            .filter(|modal| manage && modal.issue)
+        {
+            body.push(&super::stock_exceptions_view::render_location_modal(modal)?);
+        }
+        let actions = if manage && company.is_some() {
+            action(
+                "stock-issue-location",
+                "Issue location",
+                "open_issue_location",
+                None,
+            )?
+        } else {
+            Html::EMPTY
+        };
         return posting_view::shell(
             "stock-index",
             PageVariant::List,
             "Stock",
             DESCRIPTION,
             Html::EMPTY,
-            Html::EMPTY,
+            actions,
             &page.notice,
             body,
         );
@@ -597,7 +624,7 @@ fn delivery_date_form(id: i64, refused: Option<&(String, String)>) -> Result<Htm
     })
 }
 
-fn shortages(page: &mut Stock, can_retry: bool) -> Result<Html> {
+fn shortages(page: &mut Stock, post: bool, can_retry: bool) -> Result<Html> {
     let _ = page.shortage_columns.load(&page.shortages, |r| {
         format!("{}-{}", r.delivery_id, r.line_number)
     });
@@ -627,7 +654,7 @@ fn shortages(page: &mut Stock, can_retry: bool) -> Result<Html> {
                 "delivery_date_missing" => text("Ask a stock manager to enter the delivery date."),
                 _ => text(r.action),
             };
-            Ok(FlexRow::new(format!("{}-{}", r.delivery_id, r.line_number))
+            let mut row = FlexRow::new(format!("{}-{}", r.delivery_id, r.line_number))
                 .cell(
                     "delivery",
                     Cell::text(format!("{number}, line {}", r.line_number)),
@@ -641,7 +668,17 @@ fn shortages(page: &mut Stock, can_retry: bool) -> Result<Html> {
                     "location",
                     Cell::text(r.location_code.as_deref().unwrap_or("Not set")),
                 )
-                .slot("action", next))
+                .slot("action", next);
+            if post && r.last_error != "delivery_date_missing" {
+                row.actions = super::render(bilibi_ui::IconButton {
+                    id: &format!("retry-delivery-{}", r.deduction_id),
+                    event: "retry_stock_line",
+                    name: "id",
+                    value: &r.deduction_id.to_string(),
+                    ..bilibi_ui::IconButton::new("arrow-path", "Retry delivery")
+                })?;
+            }
+            Ok(row)
         })
         .collect::<Result<Vec<_>>>()?;
     let mut table = FlexTable::new(
@@ -655,6 +692,7 @@ fn shortages(page: &mut Stock, can_retry: bool) -> Result<Html> {
         PageCounts::new(page.list.page, page.list.page_size, page.shortage_count),
         page_sizes(),
     ));
+    table.actions = post;
     table.event = "shortage_grid";
     table.zoom = page.shortage_columns.zoom;
     table.suggestions = page.shortage_columns.flex_suggestions();

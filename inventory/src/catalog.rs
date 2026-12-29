@@ -231,7 +231,7 @@ impl Inventory {
         new: &NewLocation,
     ) -> Result<Location> {
         audited!(self, db, scope, "factory.inventory.create_location", |tx| {
-            locations::create(&mut tx, scope, company_id, new).await
+            locations::create(self, &mut tx, scope, company_id, new).await
         })
     }
 
