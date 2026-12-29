@@ -384,6 +384,7 @@ pub(crate) const fn posting_key(kind: TransactionKind, production: bool) -> &'st
 }
 
 pub(crate) enum PostingOrigin<'a> {
+    CustomJob,
     Import(&'a crate::ProductionImport<'a>),
     SalesReturn {
         id: i64,
@@ -413,6 +414,7 @@ pub(crate) async fn post(
         }) => (Some(*id), *source_entries, *override_amounts),
         _ => (None, &[][..], None),
     };
+    let custom_job = matches!(origin, Some(PostingOrigin::CustomJob));
     if let Some(PostingOrigin::Import(import)) = origin {
         import.authorize_on(tx.sql()).await?;
         if request
@@ -474,6 +476,9 @@ pub(crate) async fn post(
     // request names disjoint materials. Material locks also order retirement
     // and conversion versions. Never call mutate on a replay (no audit write).
     let mut fingerprint_input = json!({"kind":kind,"actor_id":actor,"request":request});
+    if custom_job {
+        fingerprint_input["custom_job"] = json!(true);
+    }
     if let Some(id) = sales_return_id {
         fingerprint_input["sales_return"] = json!([id, source_entries, override_amounts]);
     }
@@ -568,6 +573,11 @@ pub(crate) async fn post(
             timezone: &timezone,
             effective_date: &effective_date,
             money: &money,
+            custom_order: request
+                .context
+                .get("order_or_batch")
+                .filter(|_| custom_job)
+                .map(String::as_str),
             corrects: request.corrects_transaction_id,
         },
     )
