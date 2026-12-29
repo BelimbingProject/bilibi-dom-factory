@@ -59,7 +59,14 @@ impl FaultsList {
         let mut rows = Vec::with_capacity(self.faults.len());
         for fault in &self.faults {
             let title = f::resource_title(fault, &self.resources);
+            let company = self
+                .companies
+                .iter()
+                .find(|(id, _)| *id == fault.company_id)
+                .map(|(_, name)| name.clone())
+                .unwrap_or_default();
             let mut row = FlexRow::new(fault.id.to_string())
+                .cell("company", Cell::text(company))
                 .slot("resource", f::link(fault, &title, self.framed)?)
                 .cell("problem", Cell::text(f::problem(fault).to_owned()))
                 .slot("status", f::status_badge(fault))
@@ -109,8 +116,13 @@ impl FaultsList {
         let rows = self.rows()?;
         let none = rows.is_empty();
         let counts = PageCounts::new(self.list.page, self.list.page_size, self.total);
+        // On a phone the company is worth a line only when there is more than one.
+        let mut phone = vec!["resource", "status", "problem", "technician", "opened"];
+        if self.companies.len() > 1 {
+            phone.insert(1, "company");
+        }
         let mut table = FlexTable::new("faults-table", self.columns.flex_columns(), rows)
-            .phone_columns(&["resource", "status", "problem", "technician", "opened"])
+            .phone_columns(&phone)
             .pagination(Pagination::new("faults-pagination", counts, &PAGE_SIZES));
         table.zoom = self.columns.zoom;
         table.suggestions = self.columns.flex_suggestions();

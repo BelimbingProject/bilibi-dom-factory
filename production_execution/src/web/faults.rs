@@ -85,6 +85,7 @@ impl FaultsList {
         let columns = ListColumns::mount(
             "faults-table",
             vec![
+                BuiltinColumn::new("company", "Company"),
                 BuiltinColumn::new("resource", "Resource"),
                 BuiltinColumn::new("problem", "What is wrong"),
                 BuiltinColumn::new("status", "Status"),
