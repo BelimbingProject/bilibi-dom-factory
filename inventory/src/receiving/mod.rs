@@ -41,8 +41,13 @@ inventory::submit! { Contribution::new(SUBSCRIBERS, SUBSCRIBER, Provenance { mod
     events: &[
         On { event: GOODS_RECEIVED_EVENT, versions: &[1] },
         On { event: RECEIPT_REVERSED_EVENT, versions: &[1] },
-        On { event: GOODS_RETURNED_EVENT, versions: &[1] },
     ],
+    handler: &PurchaseReceipts,
+}) }
+// A publisher without goods_returned switches off its whole subscription.
+// Keep Receiving live when Purchasing is still on an earlier release.
+inventory::submit! { Contribution::new(SUBSCRIBERS, "factory/inventory.purchase_returns", Provenance { module: "factory/inventory", source: file!(), line: line!() }, &Subscriber {
+    events: &[On { event: GOODS_RETURNED_EVENT, versions: &[1] }],
     handler: &PurchaseReceipts,
 }) }
 inventory::submit! { Contribution::new(WORKERS, WORKER_ID, Provenance { module: "factory/inventory", source: file!(), line: line!() }, &QueueWorker {
