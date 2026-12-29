@@ -47,7 +47,7 @@ pub(super) struct Report {
     pub(super) hits: Vec<Resource>,
     /// Where the reader may report, and the one this report is for.
     pub(super) companies: Vec<(i64, String)>,
-    company: Option<i64>,
+    pub(super) company: Option<i64>,
     /// The chosen resource's open fault, so it is not reported twice.
     pub(super) already: Option<Fault>,
     pub(super) resource_error: Option<String>,
