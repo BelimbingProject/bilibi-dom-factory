@@ -162,9 +162,10 @@ impl ProductionExecution {
                 let execution=orders::get_execution(tx.sql(),scope,company,target).await?;
                 let item=capture::id(attrs,"item_id")?;let identity=capture::optional_id(attrs,"identity_id")?;
                 let posting=self.completer.inventory.get_transaction_on(tx.sql(),scope,company,execution.inventory_transaction_id).await?;
-                let entry=posting.entries.iter().find(|e|e.role=="stock" && e.item_id==Some(item) && e.identity_id==identity).ok_or(Error::Capture("Wastage material not in run"))?;
+                let source=capture::optional_id(attrs,"source_entry_id")?;
+                let entry=posting.entries.iter().find(|e|e.role=="stock" && e.item_id==Some(item) && e.identity_id==identity && source.is_none_or(|id| e.id==id)).ok_or(Error::Capture("Choose a material from this run."))?;
                 let occurred=capture::time(tx.sql(),&attrs["occurred_at"],Some(execution.started_at),"Invalid occurred at").await?;
-                json!({"order_id":execution.order_id,"execution_id":target,"item_id":item,"identity_id":identity,"location_id":capture::id(attrs,"location_id")?,"unit_id":entry.native_unit_id,"observation":attrs["observation"],"occurred_at":occurred})
+                json!({"order_id":execution.order_id,"execution_id":target,"item_id":item,"identity_id":identity,"location_id":capture::id(attrs,"location_id")?,"source_entry_id":source,"unit_id":entry.native_unit_id,"observation":attrs["observation"],"occurred_at":occurred})
             };
             let previous_reason=row["reason_id"].as_i64();
             if correction.is_none() || attrs.get("reason_id").is_some(){row["reason_id"]=json!(capture::id(attrs,"reason_id")?);}
@@ -182,6 +183,7 @@ impl ProductionExecution {
             row["quantity"]=json!(quantity.to_string());row["request_id"]=json!(request);
             row["correction_reason"]=if correction.is_some(){capture::text(attrs,"correction_reason",true,"Correction reason required")?}else{Value::Null};
             let mut command=capture::intent(&row,&["request_id","order_id","execution_id","reason_id","item_id","location_id","identity_id","quantity","unit_id","observation","note","correction_reason"])?;
+            if !row["source_entry_id"].is_null() {command["source_entry_id"]=row["source_entry_id"].clone();}
             if let Some(cost) = extended_cost {
                 command["extended_cost"] = json!(cost.to_string());
             }

@@ -128,15 +128,23 @@ impl Floor {
                                 ("Product", &balance.product),
                                 ("Trim", &balance.trim),
                                 ("Waste", &balance.waste),
-                                ("Recorded wastage", &balance.wastage),
                                 ("Variance", &balance.variance),
                             ]
                             .into_iter()
                             .map(|(label, value)| {
-                                StatItem::number(
+                                let stat = StatItem::number(
                                     label,
                                     format!("{} {}", s::quantity(value), balance.unit.code),
-                                )
+                                );
+                                if label == "Waste" {
+                                    stat.detail(format!(
+                                        "Includes {} {} of recorded wastage",
+                                        s::quantity(&balance.wastage),
+                                        balance.unit.code
+                                    ))
+                                } else {
+                                    stat
+                                }
                             })
                             .collect(),
                         })?);
@@ -251,45 +259,61 @@ impl Floor {
     }
     fn waste_editor(&self) -> Result<Html> {
         let d = &self.waste_draft;
-        let fields = vec![
-            hidden("wastage", "request_id", d),
-            hidden("wastage", "reason_id", d),
-            s::select(
-                "wastage",
-                "line",
-                "Material",
-                "Choose material",
-                d,
-                self.lines
-                    .iter()
-                    .map(|l| {
-                        Choice::new(
-                            format!(
-                                "{}: {} ({} {})",
-                                if l.output { "Output" } else { "Input" },
-                                l.label,
+        let mut choices = s::render(
+            bilibi_ui::Combobox::new("wastage-line", "wastage[line]")
+                .label("Material")
+                .placeholder("Choose material")
+                .value(s::get(d, "line"))
+                .options(
+                    self.lines
+                        .iter()
+                        .map(|l| {
+                            Choice::new(
+                                format!(
+                                    "{} · {} · {}",
+                                    if l.output { "Output" } else { "Input" },
+                                    l.bin,
+                                    l.label
+                                ),
+                                &l.key,
+                            )
+                            .detail(format!(
+                                "{} {}",
                                 s::quantity(&l.quantity),
                                 l.unit
-                            ),
-                            &l.key,
-                        )
-                    })
-                    .collect(),
-            )
-            .required(),
-            s::select(
-                "wastage",
-                "location_id",
-                "Drawn from",
-                "Run location",
-                d,
-                self.locations
-                    .iter()
-                    .map(|l| Choice::new(format!("{} · {}", l.code, l.name), l.id.to_string()))
-                    .collect(),
-            ),
+                            ))
+                        })
+                        .collect(),
+                ),
+        )?;
+        choices.push(&s::render(
+            bilibi_ui::Combobox::new("wastage-location", "wastage[location_id]")
+                .label("Drawn from")
+                .placeholder("Run location")
+                .value(s::get(d, "location_id"))
+                .options(
+                    self.locations
+                        .iter()
+                        .map(|l| Choice::new(format!("{} · {}", l.code, l.name), l.id.to_string()))
+                        .collect(),
+                ),
+        )?);
+        choices.push(&self.choices(
+            &self.reasons,
+            "Reason",
+            "pick_reason",
+            s::get(d, "reason_id"),
+            "Add a reason under Wastage reasons.",
+        )?);
+        let quantity_label = self
+            .lines
+            .iter()
+            .find(|l| l.key == s::get(d, "line"))
+            .map(|line| format!("Quantity ({})", line.unit))
+            .unwrap_or_else(|| "Quantity".into());
+        let after = vec![
             numeric(
-                s::field("wastage", "quantity", "Quantity (native unit)", d).required(),
+                s::field("wastage", "quantity", &quantity_label, d).required(),
                 "decimal",
             ),
             s::select(
@@ -309,21 +333,18 @@ impl Floor {
                 .collect(),
             )
             .required(),
+            s::field("wastage", "note", "Note (optional)", d),
         ];
-        let choices = self.choices(
-            &self.reasons,
-            "Reason",
-            "pick_reason",
-            s::get(d, "reason_id"),
-            "No active wastage reasons. Ask your administrator to add them under Wastage reasons.",
-        )?;
         let form = s::render(s::FormView {
             id: "wastage-form",
             event: "save_wastage",
             change: "change_wastage",
-            fields,
+            fields: vec![
+                hidden("wastage", "request_id", d),
+                hidden("wastage", "reason_id", d),
+            ],
             choices,
-            after: vec![s::field("wastage", "note", "Note (optional)", d)],
+            after,
             submit: "Record wastage",
             cancel: "",
         })?;
@@ -412,6 +433,7 @@ impl Floor {
     }
     fn measure_editor(&self) -> Result<Html> {
         let d = &self.measure_draft;
+        let mut seen = std::collections::HashSet::new();
         let mut after = vec![s::select(
             "measurement",
             "identity_id",
@@ -420,7 +442,7 @@ impl Floor {
             d,
             self.lines
                 .iter()
-                .filter(|l| l.output && l.identity.is_some())
+                .filter(|l| l.output && l.identity.is_some() && seen.insert(l.identity))
                 .map(|l| Choice::new(&l.label, l.identity.unwrap().to_string()))
                 .collect(),
         )];

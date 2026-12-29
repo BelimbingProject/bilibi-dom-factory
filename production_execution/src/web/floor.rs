@@ -24,6 +24,8 @@ static SPEC: LazyLock<Arc<ListSpec>> = LazyLock::new(|| {
 
 pub(super) struct Line {
     pub(super) key: String,
+    pub(super) source: i64,
+    pub(super) bin: String,
     pub(super) label: String,
     pub(super) item: i64,
     pub(super) identity: Option<i64>,
@@ -343,24 +345,21 @@ impl Floor {
             .get_execution(db, scope, company, id)
             .await?;
         let inv = &self.pages.inventory;
-        let tx = inv
-            .get_transaction(db, scope, company, run.inventory_transaction_id)
+        let entries = self
+            .pages
+            .execution
+            .run_sources(db, scope, company, run.inventory_transaction_id)
             .await?;
         let mut lines = vec![];
-        let mut seen = HashSet::new();
-        // Own entries before awaiting facade calls (all facade futures must be Send).
-        let entries: Vec<_> = tx
-            .entries
-            .into_iter()
-            .filter(|e| e.role == "stock")
-            .collect();
-        for e in entries {
-            let Some(item) = e.item_id else {
+        self.locations = inv.list_locations(db, scope, company, Some(500)).await?;
+        for (e, quantity) in entries {
+            let (Some(item), Some(location)) = (e.item_id, e.location_id) else {
                 continue;
             };
-            if !seen.insert((item, e.identity_id)) {
-                continue;
-            }
+            let bin = match self.locations.iter().find(|l| l.id == location) {
+                Some(l) => l.code.clone(),
+                None => inv.get_location(db, scope, company, location).await?.code,
+            };
             let item_row = inv.get_item(db, scope, company, item).await?;
             let mut label = format!("{} · {}", item_row.sku, item_row.title);
             if let Some(identity) = e.identity_id {
@@ -371,21 +370,19 @@ impl Floor {
             }
             let unit = inv.get_unit(db, scope, company, e.native_unit_id).await?;
             lines.push(Line {
-                key: format!(
-                    "{item}:{}",
-                    e.identity_id.map(|i| i.to_string()).unwrap_or_default()
-                ),
+                key: e.id.to_string(),
+                source: e.id,
+                bin,
                 label,
                 item,
                 identity: e.identity_id,
                 location: e.location_id,
-                quantity: e.native_quantity.trim_start_matches('-').to_string(),
+                quantity,
                 unit: unit.code,
                 output: !e.native_quantity.starts_with('-'),
             });
         }
         self.lines = lines;
-        self.locations = inv.list_locations(db, scope, company, Some(500)).await?;
         self.reasons = self
             .pages
             .execution
@@ -606,7 +603,7 @@ impl Floor {
                     self.error = Some("Choose a wastage reason.".into());
                     return Ok(());
                 };
-                let input = json!({"company_id":company,"execution_id":run,"request_id":s::get(d,"request_id"),"reason_id":reason,"item_id":line.item,"identity_id":line.identity,"location_id":bilibi_ui::params::positive_id(Some(s::get(d,"location_id"))).or(line.location),"quantity":s::get(d,"quantity"),"observation":s::get(d,"observation"),"note":s::get(d,"note")});
+                let input = json!({"company_id":company,"execution_id":run,"request_id":s::get(d,"request_id"),"reason_id":reason,"item_id":line.item,"source_entry_id":line.source,"identity_id":line.identity,"location_id":bilibi_ui::params::positive_id(Some(s::get(d,"location_id"))).or(line.location),"quantity":s::get(d,"quantity"),"observation":s::get(d,"observation"),"note":s::get(d,"note")});
                 (
                     os::submit_contract(
                         &self.pages.contracts,
