@@ -96,20 +96,8 @@ impl ProductionExecution {
         company: i64,
         order_id: i64,
     ) -> Result<Order> {
-        let client = db.get().await.map_err(bilibi_database::Error::from)?;
-        self.get_order_on(client, scope, company, order_id).await
-    }
-
-    async fn get_order_on(
-        &self,
-        client: &tokio_postgres::Client,
-        scope: &Scope,
-        company: i64,
-        order_id: i64,
-    ) -> Result<Order> {
-        bilibi_company::authorize_work_target(client, scope, company, contributions::FLOOR_VIEW)
-            .await?;
-        orders::get_order(client, scope, company, order_id).await
+        let client = self.read_client(db, scope, company).await?;
+        orders::get_order(&**client, scope, company, order_id).await
     }
 
     pub async fn list_orders(
@@ -191,9 +179,22 @@ impl ProductionExecution {
         scope: &Scope,
         company: i64,
         order_id: i64,
-    ) -> Result<(Order, traveller::Traveller)> {
-        let client = self.read_client(db, scope, company).await?;
-        orders::get_traveller(&**client, scope, company, order_id).await
+    ) -> Result<(Order, Traveller)> {
+        let client = db.get().await.map_err(bilibi_database::Error::from)?;
+        self.get_order_traveller_on(client, scope, company, order_id)
+            .await
+    }
+
+    async fn get_order_traveller_on(
+        &self,
+        client: &tokio_postgres::Client,
+        scope: &Scope,
+        company: i64,
+        order_id: i64,
+    ) -> Result<(Order, Traveller)> {
+        bilibi_company::authorize_work_target(client, scope, company, contributions::FLOOR_VIEW)
+            .await?;
+        orders::get_traveller(client, scope, company, order_id).await
     }
 
     pub async fn order_history(

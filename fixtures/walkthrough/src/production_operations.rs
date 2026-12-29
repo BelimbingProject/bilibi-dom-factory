@@ -32,6 +32,7 @@ bilibi_walkthrough_fixture::inventory::submit! { Contribution::new(VOCABULARY,"f
 }) }
 type Error = Box<dyn std::error::Error>;
 const CREATE: &str = "factory.production_execution.order.create";
+const GET: &str = "factory.production_execution.order.get";
 const COMPLETE: &str = "factory.production_execution.operation.complete";
 const OVERRIDES: &str = "factory.production_execution.hold_override.list";
 const OVERRIDE: &str = "factory.production-execution.material-hold.override";
@@ -353,7 +354,10 @@ async fn main() -> Result<(), Error> {
     pd.publish_formula(db, &manager.scope,1,product,&json!({"lines":[
         {"item_id":items[0],"unit_id":native_unit,"role":"input","quantity":"3","material_hold_rule":{"hours":2}},
         {"item_id":items[1],"unit_id":native_unit,"role":"output","quantity":"3"}]})).await?;
-    pd.publish_routing(db, &manager.scope,1,product,&json!({"operations":[{"code":"operate","sequence":1,"inputs":[items[0]],"outputs":[items[1]],"allowed_resource_ids":[resource]}]})).await?;
+    let mut routing = json!({"operations":[{"code":"operate","sequence":1,
+        "inputs":[items[0]],"outputs":[items[1]],"allowed_resource_ids":[resource]}]});
+    pd.publish_routing(db, &manager.scope, 1, product, &routing)
+        .await?;
     let receipt = inventory
         .record_receipt(
             db,
@@ -384,7 +388,9 @@ async fn main() -> Result<(), Error> {
     // The Z suffix denotes UTC, independent of the PostgreSQL session zone.
     let times = db.get().await?.query_one("SELECT to_char((now()-interval '30 minutes') AT TIME ZONE 'UTC','YYYY-MM-DD\"T\"HH24:MI:SS.US\"Z\"'),to_char((now()-interval '1 minute') AT TIME ZONE 'UTC','YYYY-MM-DD\"T\"HH24:MI:SS.US\"Z\"')",&[]).await?;
     let (started, completed): (String, String) = (times.get(0), times.get(1));
-    let order_input = json!({"company_id":1,"code":"H6-ORDER","kind":"order","product_id":product,"formula_version":1,"routing_version":1,"demand_ref":"source ref"});
+    let order_input = json!({"company_id":1,"code":"H6-ORDER","kind":"order","product_id":product,"formula_version":1,"routing_version":1,"demand_ref":"source ref",
+        "work_plan":{"target_quantity":"3.00","target_unit_id":native_unit,"due_on":"2030-01-15",
+        "instructions":[{"operation":"operate","instructions":"Check the first unit."}]}});
     let ops = [op(CREATE, order_input.clone())];
     let before = counts(db).await?;
     let review = preview(db, &plans, &manager, &ops).await?;
@@ -408,9 +414,54 @@ async fn main() -> Result<(), Error> {
     )
     .await?;
     let done = commit(db, &plans, &manager, &review, &ops).await?;
-    let order = done["results"][0]["result"]["result"]["order"]["id"]
-        .as_i64()
-        .ok_or("order id")?;
+    let created = &done["results"][0]["result"]["result"]["order"];
+    let order = created["id"].as_i64().ok_or("order id")?;
+    routing["operations"][0]["code"] = json!("revised");
+    pd.publish_routing(db, &manager.scope, 1, product, &routing)
+        .await?;
+    let lookup = json!({"company_id":1,"order_id":order});
+    let detail = read(&registry, db, &viewer, GET, lookup.clone()).await?;
+    let plan = &detail["work_plan"];
+    verify(
+        "a floor viewer reads the original instructions after a routing change without seeing costs",
+        plan == &created["work_plan"]
+            && plan["quantity"] == "3.00"
+            && plan["unit"] == "native"
+            && plan["due_on"] == "2030-01-15"
+            && plan["operations"] == json!([{"sequence":1,"code":"operate","instructions":"Check the first unit."}])
+            && detail.get("material_costs").is_none()
+            && detail.get("wip_reliefs").is_none(),
+    )?;
+    let valued = read(&registry, db, &manager, GET, lookup.clone()).await?;
+    verify(
+        "a valuation reader gets the same instructions alongside costs",
+        &valued["work_plan"] == plan
+            && valued["material_costs"].is_array()
+            && valued["wip_reliefs"].is_array(),
+    )?;
+    verify(
+        "another tenant cannot read the saved instructions",
+        read(&registry, db, &other, GET, lookup).await.is_err(),
+    )?;
+    let custom_input = json!({
+        "company_id":1,"code":"H6-CUSTOM","description":"Custom job",
+        "work_plan":{"steps":[{"code":"prepare","instructions":"Check the quantity."},{"code":"finish"}]}
+    });
+    let custom = run(db, &plans, &manager, &[op(CREATE, custom_input)]).await?;
+    let detail = read(
+        &registry,
+        db,
+        &viewer,
+        GET,
+        json!({"company_id":1,"order_id":custom["order"]["id"]}),
+    )
+    .await?;
+    verify(
+        "an unstarted custom job keeps its steps in order",
+        detail["work_plan"] == custom["order"]["work_plan"]
+            && detail["work_plan"]["operations"][0]["instructions"] == "Check the quantity."
+            && detail["work_plan"]["operations"][1]["code"] == "finish",
+    )?;
     verify(
         "single-use plan",
         commit(db, &plans, &manager, &review, &ops).await.is_err(),

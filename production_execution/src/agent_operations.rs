@@ -5,7 +5,7 @@
 use crate::{
     contributions::{COMPLETE, FLOOR_VIEW, MANAGE},
     orders, Completion, Error, Execution, HoldOverride, HoldOverrideRequest, NewOrder, Order,
-    OrderKind, OrderListFilter, OrderStatus, ProductionExecution, Source,
+    OrderKind, OrderListFilter, OrderStatus, ProductionExecution, Source, Traveller,
 };
 use bilibi_agent_api::{
     Channels, Definitions, Guide, Handler, Operation, OperationClient, OperationFuture,
@@ -167,6 +167,11 @@ fn order_json(order: &Order) -> Value {
         "started_at":order.started_at.map(instant),
         "ended_at":order.ended_at.map(instant)})
 }
+fn order_detail_json(order: &Order, traveller: &Traveller) -> Value {
+    let mut value = order_json(order);
+    value["work_plan"] = json!(traveller);
+    value
+}
 fn execution_json(run: &Execution) -> Value {
     json!({"id":run.id,"company_id":run.company_id,"order_id":run.order_id,"request_id":run.request_id,
         "source":run.source,"operation_code":run.operation_code,"resource_id":run.resource_id,
@@ -251,11 +256,11 @@ impl ReadHandler for Read {
                 }
                 Self::Order => {
                     let oid = id(input, "order_id")?;
-                    let ord = owner
-                        .get_order_on(connection, scope, company, oid)
+                    let (ord, traveller) = owner
+                        .get_order_traveller_on(connection, scope, company, oid)
                         .await
                         .map_err(refuse)?;
-                    let mut val = order_json(&ord);
+                    let mut val = order_detail_json(&ord, &traveller);
                     if let Ok(costs) = owner
                         .completer
                         .inventory
@@ -372,8 +377,7 @@ impl Write {
                     .create_order_on(tx, scope, company, &new_order(input)?)
                     .await
                     .map_err(refuse)?;
-                let mut value = order_json(&order);
-                value["work_plan"] = json!(traveller);
+                let mut value = order_detail_json(&order, &traveller);
                 if review {
                     value.as_object_mut().expect("object").remove("id");
                 }
@@ -727,7 +731,7 @@ inventory::submit! { Contribution::new(DEFINITIONS,"factory/production_execution
 }, &Definitions {
     operations:&[
         read!("factory.production_execution.order.list","List production orders",company,list_output,Orders),
-        read!("factory.production_execution.order.get","Read a production order",order_id,record_output,Order),
+        read!("factory.production_execution.order.get","Read a production order and its saved work instructions",order_id,record_output,Order),
         read!("factory.production_execution.sales_order.list","List confirmed sales order lines",sales_order_lines_input,list_output,SalesOrderLines),
         read!("factory.production_execution.execution.list","List an order's completed operations",order_id,list_output,Executions),
         read!("factory.production_execution.execution.list_in_range","List completed operations in a time range",execution_range,execution_page,ExecutionsInRange),
@@ -740,5 +744,5 @@ inventory::submit! { Contribution::new(DEFINITIONS,"factory/production_execution
         Operation {key:"factory.production_execution.operation.complete",title:"Complete a production operation",summary:"Record an operation completion and its material effects once per request_id.",keywords:&["production","operation","complete","run","hold","override"],capability:COMPLETE,input:complete_input,output:record_output,handler:Handler::SafeWrite(&Write::Complete),channels:Channels::Every,step_up:&[]},
     ],
     guides:&[Guide {key:"factory.production_execution",title:"Production operations",summary:"Create, release, start, execute, and end defined or custom production orders and read hold overrides and work in progress records.",keywords:&["production","order","custom","job","operation","run","hold","release","start","end"],capability:FLOOR_VIEW,
-        body:"Every operation names company_id. Find orders with order.list (optional status, kind, search, limit, offset) and order.get. List confirmed customer order lines ready for make-to-order work with sales_order.list. limit is at most 500. Each call returns one page, newest first. Raise offset by that page size to read the next page. Find completed runs with execution.list and execution.get (all under factory.production_execution). execution.list_in_range reads a company across orders using the half-open completed_at instant range [from, to); pass next_cursor unchanged with the same bounds and company until null. Supply UTC bounds for local calendar dates. Order lifecycle transitions are reviewed safe writes: order.create (starts as created) -> order.release (released) -> order.start (started) -> operation.complete -> order.end (ended, refusing new live completions). Transitions accept an optional version for optimistic concurrency. Direct writes are refused. Creating a defined order requires exact published product_id, formula_version and routing_version; creating a custom job omits formula_version and routing_version and supplies description or sales_order_id + sales_order_line_number (with optional work_plan.steps). Order code is company-unique, not an idempotency key. Commit it before completing or transitioning its generated order_id.\n\nCompletions follow the Production Orders screen. Bilibi records the completion as live and attributes the work to the signed-in user. Order control requires configuration.manage. Live completion requires operation.complete, Inventory production.post and the relevant item and definition reads. Supplying costs also requires Inventory configuration.manage. Reads require floor.view. started_at and completed_at have offsets; completion cannot be in the future. On defined orders, inputs and outputs name allowed operation items and a resource allowed by the routing; on custom orders, any active company material may be consumed or produced, operation_code is a non-blank step code, and resource_id is optional. At least one side is nonempty. Quantities are exact decimal strings in each item's native unit. A transform's variance is {shared:{evidence,reconciliation_basis}}.\n\nOutput lines may create a lot/unit identity with kind and code. Previews use symbolic created identities, never predicted IDs. Commit returns resolved identity IDs in entries; inventory_transaction_id also leads to factory.inventory.transaction.get.\n\nHeld inputs must name an identity with valid source evidence. An early draw requires material-hold.override. Enter the reason for the early draw in hold_override.reason. Bilibi records who approved it and when. Impersonated overrides are refused. hold_override.list returns the immutable evidence.\n\nCompletion request_id is company-unique (240 bytes). Identical retries return the original without reposting; different content conflicts. Recorded retries do not reauthorize historical holds. Plans commit all operations or none, but preview each against committed data; commit newly generated IDs in an earlier plan. Multiple individually feasible draws can fail collectively, rolling back the whole plan. Reviews execute the real owner path then roll back business and audit writes; PostgreSQL sequence allocations may leave gaps. Shop-floor wastage, labour, measurements and their configuration lists are separate operations; see the Shop-floor capture guide."}],
+        body:"Every operation names company_id. Find orders with order.list (optional status, kind, search, limit, offset) and order.get. The work_plan on order.get matches order.create and includes the saved issuer, quantity, unit, due_on and ordered operations with instructions. List confirmed customer order lines ready for make-to-order work with sales_order.list. limit is at most 500. Each call returns one page, newest first. Raise offset by that page size to read the next page. Find completed runs with execution.list and execution.get (all under factory.production_execution). execution.list_in_range reads a company across orders using the half-open completed_at instant range [from, to); pass next_cursor unchanged with the same bounds and company until null. Supply UTC bounds for local calendar dates. Order lifecycle transitions are reviewed safe writes: order.create (starts as created) -> order.release (released) -> order.start (started) -> operation.complete -> order.end (ended, refusing new live completions). Transitions accept an optional version for optimistic concurrency. Direct writes are refused. Creating a defined order requires exact published product_id, formula_version and routing_version; creating a custom job omits formula_version and routing_version and supplies description or sales_order_id + sales_order_line_number (with optional work_plan.steps). Order code is company-unique, not an idempotency key. Commit it before completing or transitioning its generated order_id.\n\nCompletions follow the Production Orders screen. Bilibi records the completion as live and attributes the work to the signed-in user. Order control requires configuration.manage. Live completion requires operation.complete, Inventory production.post and the relevant item and definition reads. Supplying costs also requires Inventory configuration.manage. Reads require floor.view. started_at and completed_at have offsets; completion cannot be in the future. On defined orders, inputs and outputs name allowed operation items and a resource allowed by the routing; on custom orders, any active company material may be consumed or produced, operation_code is a non-blank step code, and resource_id is optional. At least one side is nonempty. Quantities are exact decimal strings in each item's native unit. A transform's variance is {shared:{evidence,reconciliation_basis}}.\n\nOutput lines may create a lot/unit identity with kind and code. Previews use symbolic created identities, never predicted IDs. Commit returns resolved identity IDs in entries; inventory_transaction_id also leads to factory.inventory.transaction.get.\n\nHeld inputs must name an identity with valid source evidence. An early draw requires material-hold.override. Enter the reason for the early draw in hold_override.reason. Bilibi records who approved it and when. Impersonated overrides are refused. hold_override.list returns the immutable evidence.\n\nCompletion request_id is company-unique (240 bytes). Identical retries return the original without reposting; different content conflicts. Recorded retries do not reauthorize historical holds. Plans commit all operations or none, but preview each against committed data; commit newly generated IDs in an earlier plan. Multiple individually feasible draws can fail collectively, rolling back the whole plan. Reviews execute the real owner path then roll back business and audit writes; PostgreSQL sequence allocations may leave gaps. Shop-floor wastage, labour, measurements and their configuration lists are separate operations; see the Shop-floor capture guide."}],
 }) }
