@@ -163,30 +163,8 @@ impl FaultsList {
         if let Some(error) = &report.error {
             parts.push(alert("fault-report-error", error)?);
         }
-        if report.hits.is_empty()
-            && report.query.is_empty()
-            && report.error.is_none()
-            && report.companies.len() <= 1
-        {
-            let mut empty = EmptyState::missing(
-                "No resources yet",
-                "Add the machines and stations that can stop.",
-            );
-            empty.action = s::render(Button {
-                id: "fault-report-add-resources",
-                href: "/factory/resources",
-                body: Html::text("Open Resources"),
-                ..Button::default()
-            })?;
-            return s::render(Modal {
-                id: "fault-report-modal",
-                title: "Report a fault",
-                cancel_event: "close_report",
-                close_icon: true,
-                body: s::render(empty)?,
-                ..Modal::default()
-            });
-        }
+        let nothing_to_pick =
+            report.hits.is_empty() && report.query.is_empty() && report.error.is_none();
         if report.companies.len() > 1 {
             let company = report.company.map(|id| id.to_string()).unwrap_or_default();
             let select = grid_field(
@@ -199,43 +177,58 @@ impl FaultsList {
             .options(company_choices(&report.companies));
             parts.push(s::render(select)?);
         }
-        parts.push(os::search_picker(
-            "fault-resource",
-            "fault",
-            "resource_id",
-            "resource_query",
-            "What has stopped",
-            &report.resource_id,
-            &report.query,
-            choices,
-            selected,
-            report.resource_error.iter().cloned().collect(),
-        )?);
-        if let Some(open) = &report.already {
-            let mut body = Html::text("Already reported: ");
-            body.push(&f::link(open, f::problem(open), self.framed)?);
-            parts.push(s::render(Alert {
-                kind: StatusKind::Warning,
-                id: "fault-report-already",
-                class: "",
-                body,
-            })?);
+        let mut actions = Html::EMPTY;
+        if nothing_to_pick {
+            let mut empty = EmptyState::missing(
+                "No resources yet",
+                "Add the machines and stations that can stop.",
+            );
+            empty.action = s::render(Button {
+                id: "fault-report-add-resources",
+                href: "/factory/resources",
+                body: Html::text("Open Resources"),
+                ..Button::default()
+            })?;
+            parts.push(s::render(empty)?);
+        } else {
+            parts.push(os::search_picker(
+                "fault-resource",
+                "fault",
+                "resource_id",
+                "resource_query",
+                "What has stopped",
+                &report.resource_id,
+                &report.query,
+                choices,
+                selected,
+                report.resource_error.iter().cloned().collect(),
+            )?);
+            if let Some(open) = &report.already {
+                let mut body = Html::text("Already reported: ");
+                body.push(&f::link(open, f::problem(open), self.framed)?);
+                parts.push(s::render(Alert {
+                    kind: StatusKind::Warning,
+                    id: "fault-report-already",
+                    class: "",
+                    body,
+                })?);
+            }
+            let description = grid_field(
+                "fault-description".into(),
+                "fault[description]".into(),
+                "What is wrong (optional)",
+                &report.description,
+            )
+            .kind(InputKind::Textarea);
+            parts.push(s::render(description)?);
+            actions = button(
+                "fault-report-submit",
+                "Report fault",
+                "",
+                ButtonVariant::Primary,
+                "submit",
+            )?;
         }
-        let description = grid_field(
-            "fault-description".into(),
-            "fault[description]".into(),
-            "What is wrong (optional)",
-            &report.description,
-        )
-        .kind(InputKind::Textarea);
-        parts.push(s::render(description)?);
-        let mut actions = button(
-            "fault-report-submit",
-            "Report fault",
-            "",
-            ButtonVariant::Primary,
-            "submit",
-        )?;
         actions.push(&button(
             "fault-report-cancel",
             "Cancel",
