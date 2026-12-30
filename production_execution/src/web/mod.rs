@@ -46,6 +46,7 @@ use bilibi_ui::page::{
     PageFuture, PageRequest, PanelSpec, Subscription,
 };
 pub(crate) use fault_widget::FaultWidget;
+pub(crate) use shared::quantity;
 use std::sync::Arc;
 
 #[derive(Clone)]

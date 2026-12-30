@@ -9,6 +9,8 @@ use crate::{
 use bilibi_artifacts::Artifacts;
 use bilibi_branding::Branding;
 use bilibi_database::{Error, Result};
+use bilibi_datetime::{DisplayPolicy, Format, Mode, Precision};
+use bilibi_locale::Locales;
 use bilibi_module_registry::{
     contributions::{Access, Download as Route, DOWNLOADS},
     Contribution, Provenance,
@@ -27,6 +29,8 @@ const KIND: &str = "work-order-traveller";
 pub(crate) struct TravellerDownload {
     pub(crate) production: Arc<ProductionExecution>,
     pub(crate) artifacts: Arc<Artifacts>,
+    pub(crate) display: Arc<DisplayPolicy>,
+    pub(crate) locales: Arc<Locales>,
 }
 
 pub(crate) struct TravellerLayouts {
@@ -36,6 +40,12 @@ pub(crate) struct TravellerLayouts {
     pub(crate) products: Arc<Products>,
 }
 
+struct AcceptedPrint {
+    remaining_quantity: String,
+    unit_code: String,
+    live_from: String,
+}
+
 struct PrintOrder<'a> {
     code: &'a str,
     kind: OrderKind,
@@ -43,7 +53,7 @@ struct PrintOrder<'a> {
     formula_version: Option<i32>,
     routing_version: Option<i32>,
     demand_ref: Option<&'a str>,
-    acceptance: Option<crate::OrderAcceptance>,
+    acceptance: Option<AcceptedPrint>,
     accent: bilibi_ui::Accent,
 }
 
@@ -238,15 +248,9 @@ fn inline(
         } else {
             "New work from"
         };
-        let at = jiff::Timestamp::try_from(approval.live_from).map_err(|_| Problem {
-            field: "quantity".into(),
-            message: "Invalid start time".into(),
-        })?;
         Some(format!(
             "{} {}\n{from} {}",
-            approval.remaining_quantity,
-            approval.unit_code,
-            layout.utc(at)
+            approval.remaining_quantity, approval.unit_code, approval.live_from
         ))
     } else {
         plan.quantity
@@ -304,6 +308,32 @@ impl Download<Scope, Error> for TravellerDownload {
                 )
                 .await?;
             let accent = layouts.branding.accent(&**client).await?;
+            let acceptance = match crate::order_acceptance::current(&**client, scope, &order)
+                .await
+                .map_err(download_error)?
+            {
+                Some(approval) => {
+                    let locale = self.locales.resolve(&**client, scope, None).await?.locale;
+                    let display = self
+                        .display
+                        .display(&**client, scope, Some(company), locale)
+                        .await?;
+                    let at = jiff::Timestamp::try_from(approval.live_from)
+                        .map_err(|_| Error::Invalid)?;
+                    let rendered = display.render(at, Format::DateTime, Precision::Minute);
+                    let live_from = if display.mode == Mode::Utc {
+                        rendered.utc
+                    } else {
+                        rendered.company
+                    };
+                    Some(AcceptedPrint {
+                        remaining_quantity: crate::web::quantity(&approval.remaining_quantity),
+                        unit_code: approval.unit_code,
+                        live_from,
+                    })
+                }
+                None => None,
+            };
             let header = PrintOrder {
                 code: &order.code,
                 kind: order.kind,
@@ -311,9 +341,7 @@ impl Download<Scope, Error> for TravellerDownload {
                 formula_version: order.formula_version,
                 routing_version: order.routing_version,
                 demand_ref: order.demand_ref.as_deref(),
-                acceptance: crate::order_acceptance::current(&**client, scope, &order)
-                    .await
-                    .map_err(download_error)?,
+                acceptance,
                 accent,
             };
             let limit = layouts.html_limit(&**client).await?;

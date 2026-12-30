@@ -176,7 +176,7 @@ pub(super) fn quantity_input(value: &str) -> &str {
 }
 
 // Presentation only: keep arbitrary precision quantities as text with thousands grouping.
-pub(super) fn quantity(value: &str) -> String {
+pub(crate) fn quantity(value: &str) -> String {
     let normalized = quantity_input(value);
     if normalized.is_empty() {
         return String::new();
