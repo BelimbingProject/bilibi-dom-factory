@@ -74,7 +74,19 @@ let transaction = importer.get_transaction(db, execution.inventory_transaction_i
 
 `Importer` also exposes `list_orders(limit)` for header recovery, `get_execution(id)` for retries, and `get_identity(id)` for output identity evidence. Each call rechecks the import grant and company; keeping an `Importer` after grant revocation grants nothing. The ordinary `create_order` and `complete_operation` methods each own their transaction. To join other work, call `create_order_in` and `complete_operation_in` with a caller-owned `MutationTransaction`; the caller commits or rolls back all the work. `complete_operation_in` returns the execution and a boolean that is false for an identical retry. Refusal decisions on this path are part of the caller’s transaction. Validation, exact revisions, ledger arithmetic, identity creation, company locks and completion atomicity are unchanged. Imports cannot use this facade to edit configuration or post ordinary receipts, transfers or corrections.
 
-### Upgrade notes for agents
+### History
+
+Pages declare History in `src/history.rs`. An order opens it to whoever may
+release, start, end, accept or record operations on it, and shows the time
+clocked on it to whoever may record or correct labour. A fault opens it to
+whoever may record faults. The shop floor shows the open order's corrections
+and clocked-out labour to whoever may record or correct them. The Faults page
+shows sensors and line technicians, and the three code lists their codes, to
+whoever may configure them. The orders list only adds orders, so it has none.
+A line technician change saves the company and the resource code, so History
+can find and name it.
+
+## Upgrade notes for agents
 
 Extension owners adopting import-only authorization should replace Factory `create_order` and header-recovery `list_orders` calls with the corresponding `Importer` methods. Replace result reads through Production Execution `get_execution` and Inventory `get_transaction` / `get_identity` with `Importer` methods too. Completion may use `Importer::complete_operation` or the existing `complete_operation(..., Source::Import, ...)`.
 

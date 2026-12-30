@@ -13,6 +13,7 @@ use store::Kind;
 mod agent_operations;
 mod contributions;
 mod error;
+mod history;
 mod model;
 mod paging;
 mod resources;

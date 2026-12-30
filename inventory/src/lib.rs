@@ -40,6 +40,7 @@ mod cost_basis;
 mod delivery;
 mod error;
 mod genealogy;
+mod history;
 mod import;
 mod items;
 mod landed_cost;

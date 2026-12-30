@@ -620,7 +620,13 @@ pub(crate) async fn update_with_tracking(
                     old: audited(&before),
                     new: audited(&material),
                 };
-                Ok((material, vec![item_change, change]))
+                // A save that changed one of the two records says nothing
+                // about the other, so History shows only the one that changed.
+                let mut changes = vec![item_change, change];
+                if changes.iter().any(|change| change.old != change.new) {
+                    changes.retain(|change| change.old != change.new);
+                }
+                Ok((material, changes))
             })
         })
         .await?)

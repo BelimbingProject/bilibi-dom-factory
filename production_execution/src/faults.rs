@@ -585,7 +585,15 @@ impl ProductionExecution {
                     .await
                     .is_ok()
             {
-                save_technician(tx, scope, company, resource, Some(technician)).await?;
+                save_technician(
+                    tx,
+                    scope,
+                    company,
+                    resource,
+                    &assigned.resource_code,
+                    Some(technician),
+                )
+                .await?;
                 remembered = true;
             }
         }
