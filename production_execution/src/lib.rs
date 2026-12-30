@@ -509,6 +509,8 @@ inventory::submit! { Module {
             Arc::new(traveller_pdf::TravellerDownload {
                 production: services.get(SERVICE)?,
                 artifacts: services.get("base/artifacts.store")?,
+                display: services.get("base/datetime.display")?,
+                locales: services.get("base/locale.locales")?,
             })
         )))
     } }, Service { id:fault_signals::WEBHOOK_SERVICE, factory: |services| {

@@ -49,13 +49,10 @@ const ROW: PrintFacts<'static> = &[
     ("operation", COLUMNS[1].sample),
     ("instructions", COLUMNS[2].sample),
 ];
-pub(crate) static CONTRACT: PrintContract = PrintContract {
-    key: KEY,
-    label: "Work order traveller",
-    version: "1",
-    base_language: "en",
-    states: &["order", "batch"],
-    fields: &[
+// Keep the required quantity block in published layouts, but give it the
+// meaning of the approved figure on an accepted order, including reprints.
+const fn fields(quantity: PrintField) -> [PrintField; 10] {
+    [
         field!(
             "number",
             "Order reference",
@@ -105,13 +102,7 @@ pub(crate) static CONTRACT: PrintContract = PrintContract {
             Text,
             PrintValue::Text("SO-0142")
         )),
-        optional(field!(
-            "quantity",
-            "Target quantity",
-            "Kuantiti sasaran",
-            Text,
-            PrintValue::Text("260 EA")
-        )),
+        quantity,
         optional(field!(
             "due_on",
             "Due date",
@@ -127,7 +118,22 @@ pub(crate) static CONTRACT: PrintContract = PrintContract {
             required_output: true,
             sample: PrintValue::Rows(&[ROW]),
         },
-    ],
+    ]
+}
+
+pub(crate) static CONTRACT: PrintContract = PrintContract {
+    key: KEY,
+    label: "Work order traveller",
+    version: "1",
+    base_language: "en",
+    states: &["order", "batch"],
+    fields: &fields(optional(field!(
+        "quantity",
+        "Target quantity",
+        "Kuantiti sasaran",
+        Text,
+        PrintValue::Text("260 EA")
+    ))),
     defaults: &[
         PrintDefault {
             language: "en",
@@ -141,6 +147,17 @@ pub(crate) static CONTRACT: PrintContract = PrintContract {
         },
     ],
 };
+pub(crate) static ACCEPTED: PrintContract = PrintContract {
+    fields: &fields(optional(field!(
+        "quantity",
+        "Approved remaining at acceptance",
+        "Baki diluluskan semasa penerimaan",
+        Text,
+        PrintValue::Text("60 EA")
+    ))),
+    ..CONTRACT
+};
+
 inventory::submit! { Contribution::new(PRINT_CATALOGUE, KEY, Provenance {
     module:"factory/production_execution",source:file!(),line:line!(),
 }, &CONTRACT) }
