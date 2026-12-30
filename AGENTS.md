@@ -131,6 +131,11 @@ confirmations verbatim.
   (`bilibi_company::work_companies`, as `inventory/src/access.rs` does), never
   one permission check per company: a tenant's companies include every customer
   and supplier.
+- A page that changes saved records declares them in the module's
+  `src/history.rs` with `bilibi_authz::page_history!`, and a page with none says
+  why there (`Shows::None`). Do not wire an audit panel on a page: the host
+  mounts History for whoever may edit (Platform `base/authz`, "History of a
+  page").
 - Lists are `FlexTable` with `ListColumns`, and a page composes Platform
   components only (`bilibi_ui`); a Domain owns no CSS or JavaScript, so a class
   the Platform stylesheet lacks is a Platform change.

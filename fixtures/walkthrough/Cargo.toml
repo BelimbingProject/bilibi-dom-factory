@@ -61,6 +61,11 @@ serde_json = "1"
 tokio = { version = "1", features = ["full"] }
 tokio-postgres = "0.7"
 
+# Who sees each editable page's History, run after production-execution and shop-floor on the same disposable DB.
+[[bin]]
+name = "history-pages"
+path = "src/history_pages.rs"
+
 # XP2 capture proof, run after production-execution on the same disposable DB.
 [[bin]]
 name = "shop-floor"

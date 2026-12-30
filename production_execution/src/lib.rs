@@ -27,6 +27,7 @@ mod fault_signals;
 mod fault_technicians;
 mod faults;
 mod formula_variance;
+mod history;
 mod import;
 mod labour;
 mod measurements;

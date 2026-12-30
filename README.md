@@ -160,6 +160,11 @@ the finished job's stock. It exits nonzero when a check fails.
 
 See the [page parity walkthrough](fixtures/walkthrough/README.md#page-parity) for the shared Inventory page and AI Connect writes.
 
+`BILIBI_FACTORY_FIXTURE=disposable cargo run --bin history-pages`, after
+`production-execution` and `shop-floor` on their database, checks who sees each
+page's History: an editor without the audit permission, a view-only person,
+another company and another tenant. It exits nonzero when a check fails.
+
 For XP1, use a separate freshly migrated disposable database and run
 `BILIBI_FACTORY_FIXTURE=disposable cargo run --bin production-execution` from
 the same fixture folder. It checks its runtime outcomes and exits nonzero on

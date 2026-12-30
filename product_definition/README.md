@@ -103,6 +103,11 @@ resource labels by id.
 An account with no company sees
 "Company not found" (Bilimbi's nil `company_id`).
 
+Resources and Resource types declare a History (`src/history.rs`) for whoever
+may manage definitions at the desk company. The Factory panel on the product
+page has no History, because every write there adds a definition or a
+revision that the panel lists.
+
 ## Operation contracts
 
 `factory/product_definition` contributes full read and reviewed safe-write contracts under `factory.product_definition.` (`definition.list/get/create`, `formula.list/get/publish`, `routing.list/get/publish`, `resource_type.list/get/create/update/retire`, `resource.list/get/create/update/retire`) plus the `factory.product_definition` guide. Every Product Definition page write calls its shared contract through `PageContracts` with `Pending::None`.

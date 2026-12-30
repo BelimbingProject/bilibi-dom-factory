@@ -87,9 +87,11 @@ pub(crate) async fn save_technician(
     scope: &Scope,
     company: i64,
     resource: i64,
+    code: &str,
     user: Option<i64>,
 ) -> Result<()> {
     let tenant = scope.tenant();
+    let code = code.to_owned();
     let old = resource_technician(tx.sql(), scope, company, resource).await?;
     if old == user {
         return Ok(());
@@ -113,8 +115,9 @@ pub(crate) async fn save_technician(
                     .await?;
                 }
             }
+            // History finds these by company and names the resource by code.
             let shown = |user: Option<i64>| match user {
-                Some(user) => json!({ "user_id": user }),
+                Some(user) => json!({ "company_id": company, "resource_code": code, "user_id": user }),
                 None => json!({}),
             };
             Ok((
@@ -218,13 +221,15 @@ impl ProductionExecution {
     ) -> Result<()> {
         let (user, _) = person(scope)?;
         capture::writable(tx.sql(), scope, company, MANAGE).await?;
-        self.product_definition
+        let code = self
+            .product_definition
             .floor_resource_on(tx.sql(), scope, company, resource)
-            .await?;
+            .await?
+            .code;
         if let Some(technician) = technician {
             require_technician(tx.sql(), scope, company, technician).await?;
         }
-        save_technician(tx, scope, company, resource, technician).await?;
+        save_technician(tx, scope, company, resource, &code, technician).await?;
         self.notify_faults_after_commit(tx, scope.tenant());
         let Some(technician) = technician else {
             return Ok(());

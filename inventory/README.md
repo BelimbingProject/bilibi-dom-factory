@@ -647,6 +647,17 @@ the person has a desk and the permission. When Movements is
 filtered to another company, switch your desk to that company before posting
 stock or adding a location.
 
+### History
+
+Every page declares a History in `src/history.rs`
+(`bilibi_authz::page_history!`); the host puts the control on the title row.
+It opens to whoever may make that page's changes at the desk company, without
+the audit permission. A view-only person, another company and another tenant
+are refused. Units, material types, materials, conversions, valuation,
+closings and Stock have it. Valuation, closings and cost fields also need the
+valuation permission. A movement or lot never changes and the Lots list only
+filters, so those three pages have none.
+
 ## Schema
 
 Migration `factory-inventory-001-units-locations`: `factory_inventory_units`
