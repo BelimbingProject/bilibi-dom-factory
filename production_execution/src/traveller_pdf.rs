@@ -3,7 +3,7 @@ use crate::{
     contributions::FLOOR_VIEW,
     orders,
     traveller::Traveller,
-    traveller_layout::{CONTRACT, KEY},
+    traveller_layout::{ACCEPTED, CONTRACT, KEY},
     NewOrder, OrderKind, ProductionExecution,
 };
 use bilibi_artifacts::Artifacts;
@@ -43,6 +43,7 @@ struct PrintOrder<'a> {
     formula_version: Option<i32>,
     routing_version: Option<i32>,
     demand_ref: Option<&'a str>,
+    acceptance: Option<crate::OrderAcceptance>,
     accent: bilibi_ui::Accent,
 }
 
@@ -96,6 +97,7 @@ impl TravellerLayouts {
             formula_version: new.formula_version,
             routing_version: new.routing_version,
             demand_ref: resolved_demand,
+            acceptance: None,
             accent: self.branding.accent(client).await?,
         };
         let limit = self.html_limit(client).await?;
@@ -156,7 +158,12 @@ impl TravellerLayouts {
             .templates
             .resolve_print(client, scope, KEY, Some(company), requested, None)
             .await?;
-        let layout = CONTRACT
+        let contract = if order.acceptance.is_some() {
+            &ACCEPTED
+        } else {
+            &CONTRACT
+        };
+        let layout = contract
             .compile(&selected.language, &selected.layout)
             .map_err(|_| Error::Invalid)?;
         match inline(&layout, order, plan, &selected.language) {
@@ -167,10 +174,10 @@ impl TravellerLayouts {
         if matches!(selected.origin, Origin::Packaged { .. }) {
             return Err(Error::Invalid);
         }
-        let packaged = CONTRACT
+        let packaged = contract
             .packaged(requested, None)
             .map_err(|_| Error::Invalid)?;
-        let layout = CONTRACT
+        let layout = contract
             .compile(&packaged.language, &packaged.layout)
             .map_err(|_| Error::Invalid)?;
         let document =
@@ -225,11 +232,28 @@ fn inline(
     if !rows.is_empty() {
         facts.push(("operations", PrintValue::Rows(&rows)));
     }
-    let quantity = plan
-        .quantity
-        .as_ref()
-        .zip(plan.unit.as_ref())
-        .map(|(quantity, unit)| format!("{quantity} {unit}"));
+    let quantity = if let Some(approval) = &order.acceptance {
+        let from = if malay {
+            "Kerja baharu mulai"
+        } else {
+            "New work from"
+        };
+        let at = jiff::Timestamp::try_from(approval.live_from).map_err(|_| Problem {
+            field: "quantity".into(),
+            message: "Invalid start time".into(),
+        })?;
+        Some(format!(
+            "{} {}\n{from} {}",
+            approval.remaining_quantity,
+            approval.unit_code,
+            layout.utc(at)
+        ))
+    } else {
+        plan.quantity
+            .as_ref()
+            .zip(plan.unit.as_ref())
+            .map(|(quantity, unit)| format!("{quantity} {unit}"))
+    };
     if let Some(quantity) = quantity.as_deref() {
         facts.push(("quantity", PrintValue::Text(quantity)));
     }
@@ -287,6 +311,9 @@ impl Download<Scope, Error> for TravellerDownload {
                 formula_version: order.formula_version,
                 routing_version: order.routing_version,
                 demand_ref: order.demand_ref.as_deref(),
+                acceptance: crate::order_acceptance::current(&**client, scope, &order)
+                    .await
+                    .map_err(download_error)?,
                 accent,
             };
             let limit = layouts.html_limit(&**client).await?;
