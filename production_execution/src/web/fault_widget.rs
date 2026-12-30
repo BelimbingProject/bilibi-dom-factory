@@ -29,6 +29,7 @@ struct Panel {
     args: PanelArgs,
     cache: PanelCache,
     revision: u64,
+    last_rows: usize,
     columns: ListColumns,
     framed: bool,
 }
@@ -50,6 +51,7 @@ impl Panel {
             args: PanelArgs::from_request(request)?,
             cache: PanelCache::default(),
             revision: widget.execution.fault_revision(),
+            last_rows: 0,
             // no table: faults come typed from the Production Execution facade, not as stored rows
             columns: ListColumns::mount(
                 "open-faults",
@@ -65,7 +67,68 @@ impl Panel {
         })
     }
 
-    async fn drawn(&mut self, db: &mut Db, scope: &Scope) -> Result<Html> {
+    async fn has_fault_or_production(
+        &self,
+        db: &mut Db,
+        scope: &Scope,
+        companies: &[i64],
+    ) -> Result<bool> {
+        if companies.is_empty() {
+            return Ok(false);
+        }
+        let history = FaultFilter {
+            status: FaultStatus::All,
+            limit: 1,
+            ..FaultFilter::default()
+        };
+        if matches!(
+            os::refusal(
+                self.widget
+                    .execution
+                    .list_faults(db, scope, companies, &history)
+                    .await
+            )?,
+            Ok(page) if page.total > 0
+        ) {
+            return Ok(true);
+        }
+        let pd = &self.widget.product_definition;
+        for &company in companies {
+            if matches!(
+                os::refusal(self.widget.execution.list_orders(db, scope, company, Some(1)).await)?,
+                Ok(orders) if !orders.is_empty()
+            ) {
+                return Ok(true);
+            }
+            if matches!(
+                os::refusal(
+                    pd.list_resources(db, scope, company, Some(1))
+                        .await
+                        .map_err(crate::Error::ProductDefinition)
+                )?,
+                Ok(rows) if !rows.is_empty()
+            ) || matches!(
+                os::refusal(
+                    pd.list_resource_types(db, scope, company, Some(1))
+                        .await
+                        .map_err(crate::Error::ProductDefinition)
+                )?,
+                Ok(rows) if !rows.is_empty()
+            ) || matches!(
+                os::refusal(
+                    pd.list_definitions(db, scope, company, Some(1))
+                        .await
+                        .map_err(crate::Error::ProductDefinition)
+                )?,
+                Ok(rows) if !rows.is_empty()
+            ) {
+                return Ok(true);
+            }
+        }
+        Ok(false)
+    }
+
+    async fn drawn(&mut self, db: &mut Db, scope: &Scope) -> Result<(Html, usize)> {
         let companies = s::companies(db, scope, caps::FLOOR_VIEW).await?;
         let filter = FaultFilter {
             status: FaultStatus::Open,
@@ -87,6 +150,19 @@ impl Panel {
                 Err(_) => return Err(Error::Internal),
             }
         };
+        if total == 0
+            && !self.args.editing
+            && !self.has_fault_or_production(db, scope, &companies).await?
+        {
+            let id = self.args.id();
+            return Ok((
+                s::render(Shell {
+                    id: &id,
+                    body: Html::EMPTY,
+                })?,
+                0,
+            ));
+        }
         let names = f::people(
             &self.widget.directory,
             db,
@@ -145,7 +221,7 @@ impl Panel {
         )?));
         body.push(&s::render(table)?);
         let id = self.args.id();
-        s::render(Shell { id: &id, body })
+        Ok((s::render(Shell { id: &id, body })?, 1))
     }
 }
 
@@ -203,16 +279,17 @@ impl LiveState<Scope, Error> for Panel {
                 if let Some(html) = self.cache.fresh(&self.args) {
                     return Ok(LiveBody {
                         html: html.to_owned(),
-                        rows: 1,
+                        rows: self.last_rows,
                         ..LiveBody::default()
                     });
                 }
             }
             self.revision = revision;
-            let html = self.drawn(request.db, request.scope).await?;
+            let (html, rows) = self.drawn(request.db, request.scope).await?;
+            self.last_rows = rows;
             Ok(LiveBody {
                 html: self.cache.store(html.to_string()),
-                rows: 1,
+                rows,
                 ..LiveBody::default()
             })
         })

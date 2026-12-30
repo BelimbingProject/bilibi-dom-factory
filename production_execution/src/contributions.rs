@@ -225,7 +225,7 @@ bilibi_user::declare_staff_assignment!(
     bilibi_user::StaffAssignment::new(MANAGE)
 );
 
-// Open faults on Home.
+// Open faults (on default Home; hidden while the company has no faults and no production set up).
 bilibi_dashboard::contribute!(
     "factory/production_execution",
     bilibi_dashboard::Widget::new(
@@ -233,10 +233,10 @@ bilibi_dashboard::contribute!(
         "Open faults",
         "factory/production_execution.open_faults"
     )
+    .on_default_home()
     .order(20)
     .requires(FLOOR_VIEW)
     .refresh(60_000)
-    .on_default_home()
 );
 inventory::submit! { Contribution::new(
     EMBEDS, "factory/production_execution.open_faults",
