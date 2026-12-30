@@ -19,6 +19,7 @@ pub(super) struct StockLineDraft {
     pub(super) item_id: String,
     pub(super) location_id: String,
     pub(super) quantity: String,
+    pub(super) formula: String,
     pub(super) observation: String,
     pub(super) identity_id: String,
     pub(super) output_role: String,
@@ -31,7 +32,8 @@ pub(super) struct StockLineDraft {
 #[derive(Clone, Debug, Default)]
 pub(super) struct ExecutionDraft {
     pub(super) open: bool,
-    pub(super) opened_at: Option<jiff::Timestamp>,
+    pub(super) location_id: String,
+    pub(super) progress: String,
     pub(super) request_id: String,
     pub(super) operation_code: String,
     pub(super) resource_id: String,
@@ -54,28 +56,23 @@ impl ExecutionDraft {
         traveller: Option<&Traveller>,
         locations: &[Location],
         materials: &[Material],
-        display: &DisplayContext,
+        progress: String,
     ) {
-        self.open = true;
-        self.request_id = format!("exec:{}", jiff::Timestamp::now().as_nanosecond());
-        let now = jiff::Timestamp::now();
-        let started = now.checked_sub(jiff::Span::new().minutes(5)).unwrap_or(now);
-        self.opened_at = Some(now);
-        self.started_at = time::input(display, started).unwrap_or_default();
-        self.completed_at = time::input(display, now).unwrap_or_default();
-        self.evidence.clear();
-        self.variance_evidence.clear();
-        self.variance_basis.clear();
-        self.hold_override_reason.clear();
+        *self = Self {
+            open: true,
+            request_id: format!("exec:{}", jiff::Timestamp::now().as_nanosecond()),
+            progress,
+            location_id: match locations {
+                [only] => only.id.to_string(),
+                _ => String::new(),
+            },
+            ..Self::default()
+        };
         self.clear_errors();
-        let default_loc = locations
-            .first()
-            .map(|l| l.id.to_string())
-            .unwrap_or_default();
         if let Some(sel) = selected {
             if let Some(first_op) = sel.routing.operations.first() {
                 self.operation_code = first_op.code.clone();
-                self.seed_for_operation(sel, &first_op.code, &default_loc, materials);
+                self.seed_for_operation(sel, &first_op.code, materials);
                 return;
             }
         }
@@ -85,7 +82,7 @@ impl ExecutionDraft {
             .unwrap_or_default();
         self.resource_id.clear();
         self.inputs = vec![StockLineDraft {
-            location_id: default_loc,
+            location_id: self.location_id.clone(),
             observation: "measured".into(),
             ..StockLineDraft::default()
         }];
@@ -109,7 +106,6 @@ impl ExecutionDraft {
         &mut self,
         selected: &SelectedRevisions,
         op_code: &str,
-        default_loc: &str,
         materials: &[Material],
     ) {
         self.clear_errors();
@@ -162,8 +158,8 @@ impl ExecutionDraft {
                 for (output_role, total) in totals {
                     drafts.push(StockLineDraft {
                         item_id: item_id.to_string(),
-                        location_id: default_loc.to_owned(),
-                        quantity: total.map(|q| q.normalize().to_string()).unwrap_or_default(),
+                        location_id: self.location_id.clone(),
+                        formula: total.map(|q| q.normalize().to_string()).unwrap_or_default(),
                         observation: "measured".into(),
                         output_role,
                         ..StockLineDraft::default()
@@ -181,13 +177,8 @@ impl ExecutionDraft {
         kind: &str,
         payload: &Value,
         selected: Option<&SelectedRevisions>,
-        locations: &[Location],
         materials: &[Material],
     ) -> Result<bool> {
-        let default_loc = locations
-            .first()
-            .map(|l| l.id.to_string())
-            .unwrap_or_default();
         match kind {
             "close_execution" => {
                 self.open = false;
@@ -195,6 +186,16 @@ impl ExecutionDraft {
             }
             "exec_change_head" => {
                 let posted = s::form(payload, "exec")?;
+                if let Some(location) = posted.get("location_id") {
+                    if location != &self.location_id {
+                        for line in self.inputs.iter_mut().chain(&mut self.outputs) {
+                            if line.location_id.is_empty() || line.location_id == self.location_id {
+                                line.location_id.clone_from(location);
+                            }
+                        }
+                        self.location_id.clone_from(location);
+                    }
+                }
                 let prev_op = self.operation_code.clone();
                 if let Some(v) = posted.get("operation_code") {
                     self.operation_code = v.strip_prefix("new:").unwrap_or(v).trim().to_owned();
@@ -212,13 +213,13 @@ impl ExecutionDraft {
                 if self.operation_code != prev_op {
                     if let Some(sel) = selected {
                         let code = self.operation_code.clone();
-                        self.seed_for_operation(sel, &code, &default_loc, materials);
+                        self.seed_for_operation(sel, &code, materials);
                     }
                 }
             }
             "exec_add_input" => {
                 self.inputs.push(StockLineDraft {
-                    location_id: default_loc,
+                    location_id: self.location_id.clone(),
                     observation: "measured".into(),
                     ..StockLineDraft::default()
                 });
@@ -240,6 +241,9 @@ impl ExecutionDraft {
                     .and_then(|v| v.parse::<usize>().ok())
                     .and_then(|idx| self.inputs.get_mut(idx))
                 {
+                    if line.item_id != s::get(&posted, "item_id") {
+                        line.formula.clear();
+                    }
                     line.item_id = s::get(&posted, "item_id").into();
                     line.location_id = s::get(&posted, "location_id").into();
                     line.quantity = s::get(&posted, "quantity").into();
@@ -254,7 +258,7 @@ impl ExecutionDraft {
             }
             "exec_add_output" => {
                 self.outputs.push(StockLineDraft {
-                    location_id: default_loc,
+                    location_id: self.location_id.clone(),
                     observation: "measured".into(),
                     ..StockLineDraft::default()
                 });
@@ -273,6 +277,9 @@ impl ExecutionDraft {
                 let posted = s::form(payload, "eout")?;
                 if let Some(idx) = posted.get("row").and_then(|v| v.parse::<usize>().ok()) {
                     if let Some(line) = self.outputs.get_mut(idx) {
+                        if line.item_id != s::get(&posted, "item_id") {
+                            line.formula.clear();
+                        }
                         line.item_id = s::get(&posted, "item_id").into();
                         line.location_id = s::get(&posted, "location_id").into();
                         line.quantity = s::get(&posted, "quantity").into();
@@ -354,16 +361,7 @@ impl ExecutionDraft {
                 "Enter a valid start date and time.",
             );
         }
-        let completed = if self
-            .opened_at
-            .and_then(|t| time::input(display, t))
-            .as_deref()
-            == Some(self.completed_at.trim())
-        {
-            self.opened_at
-        } else {
-            time::parse(display, self.completed_at.trim())
-        };
+        let completed = time::parse(display, self.completed_at.trim());
         if completed.is_none() {
             push_error(
                 &mut self.summary,
@@ -538,7 +536,7 @@ impl ExecutionDraft {
             }
         }
 
-        if inputs.is_empty() && outputs.is_empty() {
+        if inputs.is_empty() && outputs.is_empty() && self.summary.items.is_empty() {
             push_error(
                 &mut self.summary,
                 &mut self.errors,
@@ -601,91 +599,6 @@ impl ExecutionDraft {
             payload["hold_override"] = json!({"reason": reason});
         }
         Some(payload)
-    }
-
-    pub(super) fn apply_submit_error(&mut self, message: &str, can_override: bool) -> String {
-        let lower = message.to_lowercase();
-        if message.starts_with("No variance") {
-            let human = "Quantities already balance, so no variance is needed. Clear the variance fields and try again.".to_owned();
-            self.summary.push("exec-variance-evidence", &human);
-            self.errors
-                .entry("exec-variance-evidence".into())
-                .or_default()
-                .push("Clear variance evidence when quantities already balance.".into());
-            if !self.variance_basis.trim().is_empty() {
-                self.errors
-                    .entry("exec-variance-basis".into())
-                    .or_default()
-                    .push("Clear the variance reason when quantities already balance.".into());
-            }
-            return human;
-        }
-        if message.contains("Variance required") || lower.contains("variance") {
-            let human = "Input and output quantities differ. Enter variance evidence and a variance reason below.".to_owned();
-            self.summary.push("exec-variance-evidence", &human);
-            let missing_ev = self.variance_evidence.trim().is_empty();
-            let missing_basis = self.variance_basis.trim().is_empty();
-            if missing_ev {
-                self.errors
-                    .entry("exec-variance-evidence".into())
-                    .or_default()
-                    .push("Enter variance evidence for the quantity difference.".into());
-            }
-            if missing_basis {
-                self.errors
-                    .entry("exec-variance-basis".into())
-                    .or_default()
-                    .push("Enter a variance reason.".into());
-            }
-            if !missing_ev && !missing_basis {
-                self.errors
-                    .entry("exec-variance-evidence".into())
-                    .or_default()
-                    .push(human.clone());
-            }
-            return human;
-        }
-        if message.contains("Material held")
-            || lower.contains("hold override")
-            || lower.contains("override refused")
-        {
-            let human = if lower.contains("impersonation") {
-                "Material hold overrides cannot be recorded while impersonating another user."
-                    .to_owned()
-            } else if lower.contains("denied") {
-                bilibi_ui::forbidden("override a material hold")
-            } else if !can_override {
-                "This input lot is on material hold. Ask your administrator if you need access to draw it early."
-                    .to_owned()
-            } else if message.contains("Invalid hold override") {
-                "Enter a valid hold override reason to draw held material early.".to_owned()
-            } else {
-                "This input lot is on material hold. Enter a hold override reason below to draw it early."
-                    .to_owned()
-            };
-            if can_override {
-                push_error(
-                    &mut self.summary,
-                    &mut self.errors,
-                    "exec-hold-override-reason",
-                    human.clone(),
-                );
-            } else {
-                self.summary.push("exec-evidence", &human);
-            }
-            return human;
-        }
-        if message.starts_with("Start time") {
-            push_error(
-                &mut self.summary,
-                &mut self.errors,
-                "exec-started-at",
-                message,
-            );
-            return message.to_owned();
-        }
-        self.summary.push("exec-evidence", message);
-        message.to_owned()
     }
 
     pub(super) fn needs_variance(

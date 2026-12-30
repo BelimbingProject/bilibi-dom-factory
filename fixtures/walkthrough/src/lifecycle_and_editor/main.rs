@@ -27,6 +27,8 @@ use tokio_postgres::Transaction;
 mod core_products;
 mod fixes_49;
 mod orders;
+#[path = "../run_time.rs"]
+mod run_time;
 
 bilibi_walkthrough_fixture::walkthrough_vocabulary!();
 bilibi_walkthrough_fixture::walkthrough_module_roles!();
@@ -279,6 +281,18 @@ async fn main() -> Result<(), Error> {
             &NewLocation {
                 code: "WH-MAIN".into(),
                 name: "Main Warehouse".into(),
+                cost_center: None,
+            },
+        )
+        .await?;
+    let other = inventory
+        .create_location(
+            db,
+            &manager.scope,
+            1,
+            &NewLocation {
+                code: "ANNEX".into(),
+                name: "Annex".into(),
                 cost_center: None,
             },
         )
@@ -638,7 +652,9 @@ async fn main() -> Result<(), Error> {
         &manager,
         &orders::OrderProofIds {
             product_id,
-            unit_ea_id: unit_ea.id,
+            unit_kg_id: unit_kg.id,
+            raw_b_id: raw_b.id,
+            other_id: other.id,
             raw_a_id: raw_a.id,
             fg_item_id: fg_item.id,
             loc_main_id: loc_main.id,

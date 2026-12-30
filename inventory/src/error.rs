@@ -49,6 +49,16 @@ pub enum Error {
     RequestIdConflict,
     #[error("Insufficient stock")]
     InsufficientStock,
+    #[error(
+        "Input {line}: {reason}. Requested {requested}, available {available}, short {short}."
+    )]
+    ProductionShortage {
+        line: i64,
+        requested: String,
+        available: String,
+        short: String,
+        reason: String,
+    },
     #[error("Unregistered posting authority")]
     UnregisteredPostingAuthority,
     #[error("Variance required: {0}")]

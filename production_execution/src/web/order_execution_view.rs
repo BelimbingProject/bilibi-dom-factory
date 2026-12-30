@@ -130,6 +130,9 @@ impl ExecutionDraft {
             parts.push(s::render(self.summary.clone())?);
         }
 
+        if !self.progress.is_empty() {
+            parts.push(Html::text(&self.progress));
+        }
         let mut head = Html::EMPTY;
         let op_html = if is_custom && op_choices.is_empty() {
             let mut op_field = grid_field(
@@ -182,6 +185,19 @@ impl ExecutionDraft {
             parts: vec![op_html, s::render(res_box)?],
         })?);
 
+        if locations.len() != 1 {
+            head.push(&s::render(
+                grid_combobox(
+                    "exec-location".into(),
+                    "exec[location_id]".into(),
+                    "Work location",
+                    &self.location_id,
+                    "Choose for all lines…",
+                    loc_choices.clone(),
+                )
+                .hint("You can change the location on individual lines."),
+            )?);
+        }
         let zone = super::time::zone_name(display);
         let mut started = grid_field(
             "exec-started-at".into(),
@@ -257,6 +273,9 @@ impl ExecutionDraft {
                 &qty_label,
                 &line.quantity,
             );
+            if !line.formula.is_empty() {
+                qty = qty.hint(format!("Formula for one batch: {}", line.formula));
+            }
             qty.attrs.extra.push(("inputmode".into(), "decimal".into()));
             qty.errors = errors_for(&self.errors, &format!("{dom}-qty"));
             body.push(&s::render(Grid3 {
@@ -374,6 +393,9 @@ impl ExecutionDraft {
                 &qty_label,
                 &line.quantity,
             );
+            if !line.formula.is_empty() {
+                qty = qty.hint(format!("Formula for one batch: {}", line.formula));
+            }
             qty.attrs.extra.push(("inputmode".into(), "decimal".into()));
             qty.errors = errors_for(&self.errors, &format!("{dom}-qty"));
             body.push(&s::render(Grid3 {
@@ -582,8 +604,7 @@ impl ExecutionDraft {
         let mut actions = s::render(Button {
             id: "exec-submit-button",
             variant: ButtonVariant::Primary,
-            button_type: "button",
-            event: "save_execution",
+            button_type: "submit",
             body: Html::text("Record execution"),
             ..Button::default()
         })?;
@@ -594,7 +615,13 @@ impl ExecutionDraft {
             body: Html::text("Cancel"),
             ..Button::default()
         })?);
-        parts.push(s::render(ButtonRow { body: actions })?);
+        // A submit lets the shared live handler reveal the first error in the dialog.
+        parts.push(s::render(Form {
+            id: "exec-submit-form",
+            event: "save_execution",
+            body: s::render(ButtonRow { body: actions })?,
+            ..Form::default()
+        })?);
 
         s::render(Modal {
             id: "record-execution-modal",

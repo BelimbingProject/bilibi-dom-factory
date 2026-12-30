@@ -12,7 +12,9 @@ use std::{
 
 pub(crate) struct OrderProofIds {
     pub(crate) product_id: i64,
-    pub(crate) unit_ea_id: i64,
+    pub(crate) unit_kg_id: i64,
+    pub(crate) raw_b_id: i64,
+    pub(crate) other_id: i64,
     pub(crate) raw_a_id: i64,
     pub(crate) fg_item_id: i64,
     pub(crate) loc_main_id: i64,
@@ -80,8 +82,8 @@ pub(crate) async fn prove_orders(
             "order[formula_version]": "2",
             "order[routing_version]": "2",
             "order[demand_ref]": "SO-1001",
-            "order[target_quantity]": "5",
-            "order[target_unit_id]": ids.unit_ea_id.to_string(),
+            "order[target_quantity]": "20",
+            "order[target_unit_id]": ids.unit_kg_id.to_string(),
             "order[due_on]": "2026-12-15",
         }),
     )
@@ -102,8 +104,8 @@ pub(crate) async fn prove_orders(
     verify(
         "public get_order_traveller returns frozen plan and routing steps",
         traveller_order.id == order_id
-            && traveller.quantity.as_deref() == Some("5")
-            && traveller.unit.as_deref() == Some("ea")
+            && traveller.quantity.as_deref() == Some("20")
+            && traveller.unit.as_deref() == Some("kg")
             && traveller.due_on.as_deref() == Some("2026-12-15")
             && !traveller.operations.is_empty(),
     )?;
@@ -213,20 +215,42 @@ pub(crate) async fn prove_orders(
         "record execution modal opens on Started order",
         opened_exec.html.contains("Record operation execution"),
     )?;
-    let _ = fire_with_permit(
-        db,
-        app,
-        "factory/production_execution.pages",
-        &mut detail,
-        manager,
-        json!({
-            "type": "exec_change_head",
-            "exec[operation_code]": "FORM",
-            "exec[resource_id]": ids.resource_id.to_string(),
-            "exec[evidence]": "Shift A run #1",
-        }),
-    )
-    .await?;
+    let instant = crate::run_time::now(db, app, &manager.scope).await?;
+    let mut event = async |payload| {
+        fire_with_permit(
+            db,
+            app,
+            "factory/production_execution.pages",
+            &mut detail,
+            manager,
+            payload,
+        )
+        .await
+    };
+    event(json!({"type":"exec_change_head","exec[evidence]":"Shift A run #1"})).await?;
+    let blank = event(json!({"type":"save_execution"})).await?;
+    verify(
+        "a reference alone cannot post a batch",
+        blank.html.contains("Enter a valid start")
+            && blank.html.contains("Enter a valid completion")
+            && blank.html.contains("choose a stock location")
+            && blank.html.contains("quantity must be greater"),
+    )?;
+    event(json!({"type":"exec_change_head", "exec[started_at]":instant, "exec[completed_at]":instant, "exec[location_id]":ids.other_id.to_string()})).await?;
+    for (row, item, quantity) in [(0, ids.raw_a_id, "10"), (1, ids.raw_b_id, "2")] {
+        event(json!({"type":"exec_change_input","ein[row]":row.to_string(),"ein[item_id]":item.to_string(),"ein[quantity]":quantity,"ein[location_id]":ids.other_id.to_string()})).await?;
+    }
+    event(json!({"type":"exec_change_output","eout[row]":"0","eout[item_id]":ids.fg_item_id.to_string(),"eout[quantity]":"12","eout[location_id]":ids.other_id.to_string()})).await?;
+    let short = event(json!({"type":"save_execution"})).await?;
+    verify(
+        "shortage identifies draw, place and quantity",
+        short
+            .html
+            .contains("Input 1 · Base Compound (RM-BASE) at Annex (ANNEX) (kg)")
+            && short.html.contains("Requested 10, available 0, short 10."),
+    )?;
+    event(json!({"type":"exec_change_head","exec[location_id]":ids.loc_main_id.to_string()}))
+        .await?;
     let saved_exec = fire_with_permit(
         db,
         app,
@@ -246,6 +270,30 @@ pub(crate) async fn prove_orders(
                 == 1,
     )?;
 
+    let again = fire_with_permit(
+        db,
+        app,
+        "factory/production_execution.pages",
+        &mut detail,
+        manager,
+        json!({"type":"open_execution"}),
+    )
+    .await?;
+    verify(
+        "next run shows actual progress",
+        again
+            .html
+            .contains("Target 20 kg · Recorded 12 kg · Outstanding 8 kg"),
+    )?;
+    fire_with_permit(
+        db,
+        app,
+        "factory/production_execution.pages",
+        &mut detail,
+        manager,
+        json!({"type":"close_execution"}),
+    )
+    .await?;
     // End / Close order
     let req_end = fire_with_permit(
         db,
@@ -357,7 +405,8 @@ pub(crate) async fn prove_orders(
                 "product_id": ids.product_id,
                 "formula_version": 2,
                 "routing_version": 2,
-                "demand_ref": "BATCH-42"
+                "demand_ref": "BATCH-42",
+                "work_plan":{"target_quantity":"20","target_unit_id":ids.unit_kg_id}
             }),
         )],
     )

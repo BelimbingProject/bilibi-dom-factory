@@ -16,6 +16,7 @@ mod order_detail;
 mod order_detail_view;
 mod order_exec_page;
 mod order_execution;
+mod order_execution_error;
 mod order_execution_view;
 mod order_shared;
 mod order_spec_view;
