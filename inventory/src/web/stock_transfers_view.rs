@@ -109,12 +109,7 @@ pub(super) async fn render_tab(
         .map(|row| render_row(row, &display, catalog, framed, compact, rights))
         .collect::<Result<Vec<_>>>()?;
 
-    let empty = if transfers.company_id.is_none() {
-        EmptyState::missing(
-            "Select a company",
-            "Choose a desk to view warehouse transfer exceptions.",
-        )
-    } else if !list.search.trim().is_empty() || !status_filter.is_empty() {
+    let empty = if !list.search.trim().is_empty() || !status_filter.is_empty() {
         let mut empty = EmptyState::missing(
             "No matching warehouse transfers",
             "Clear the search or status filter to return to open exceptions.",

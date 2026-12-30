@@ -651,8 +651,8 @@ impl LiveState<Scope, Error> for Mounted {
     fn update<'a>(&'a mut self, request: LiveRequest<'a, Scope>) -> LiveFuture<'a, Error> {
         Box::pin(async move {
             let ctx = Ctx::new(&self.pages, request.scope);
-            if ctx.desk.is_none() && !screen_without_desk(&self.screen) {
-                return Err(Error::NotFound);
+            if ctx.desk.is_none() && !matches!(self.screen, Screen::Status(_)) {
+                return Err(Error::Unauthorized);
             }
             match request.input {
                 LiveInput::Refresh => self.screen.refresh(request.db, &ctx).await?,
@@ -711,8 +711,8 @@ impl Page<Scope, Error> for Pages {
                 return Err(Error::NotFound);
             }
             let ctx = Ctx::new(self, scope);
-            if ctx.desk.is_none() && !operation_without_desk(request.operation) {
-                return Err(Error::NotFound);
+            if ctx.desk.is_none() && !on_another_record(request.operation) {
+                return Err(Error::Unauthorized);
             }
             let mut screen = Screen::open(
                 self,
@@ -740,8 +740,8 @@ impl Page<Scope, Error> for Pages {
                 return Err(Error::NotFound);
             }
             let ctx = Ctx::new(self, scope);
-            if ctx.desk.is_none() && !operation_without_desk(request.operation) {
-                return Err(Error::NotFound);
+            if ctx.desk.is_none() && !on_another_record(request.operation) {
+                return Err(Error::Unauthorized);
             }
             let screen = Screen::open(
                 self,
@@ -762,23 +762,14 @@ impl Page<Scope, Error> for Pages {
     }
 }
 
-fn operation_without_desk(operation: &str) -> bool {
+/// The stock panels drawn on another module's record, whose own page decides who
+/// opens it. Every other operation is a page and needs a desk: without one a
+/// person works in no company, so an empty list would be untrue. `Unauthorized`
+/// makes the host say "No desk assigned yet" and who can assign one.
+fn on_another_record(operation: &str) -> bool {
     matches!(
         operation,
-        "stock"
-            | "lots"
-            | "materials"
-            | "order-stock"
-            | "delivery-stock"
-            | "receipt-stock"
-            | "return-stock"
-    )
-}
-
-fn screen_without_desk(screen: &Screen) -> bool {
-    matches!(
-        screen,
-        Screen::Status(_) | Screen::Stock(_) | Screen::Lots(_) | Screen::Materials(_)
+        "order-stock" | "delivery-stock" | "receipt-stock" | "return-stock"
     )
 }
 

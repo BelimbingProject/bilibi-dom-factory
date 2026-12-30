@@ -1200,11 +1200,28 @@ async fn main() -> Result<(), Error> {
         "Capture not authorized",
     )?;
     refusal(
+        "a company without a desk refuses the capture",
+        pe.record_wastage(db, &manager, 2, run, &waste("xp2-no-desk", "1"))
+            .await,
+        "Capture not authorized",
+    )?;
+    // With a desk there, company 002 still holds no run of company 001.
+    c.execute(
+        "INSERT INTO user_desks(tenant_id,user_id,company_id) VALUES(1,$1,2)",
+        &[&manager.user()],
+    )
+    .await?;
+    refusal(
         "wrong company isolates run",
         pe.record_wastage(db, &manager, 2, run, &waste("xp2-wrong-company", "1"))
             .await,
         "Execution not found",
     )?;
+    c.execute(
+        "DELETE FROM user_desks WHERE tenant_id=1 AND user_id=$1 AND company_id=2",
+        &[&manager.user()],
+    )
+    .await?;
     refusal(
         "other tenant cannot list captures",
         pe.list_measurements(db, &other, 1, run).await,

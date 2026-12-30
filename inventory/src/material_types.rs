@@ -94,7 +94,7 @@ pub(crate) async fn list(
 }
 
 /// Types in every positive `companies` id. An empty slice reads nothing.
-/// Company 0 is never queried. A desk is not required.
+/// Company 0 is never queried. Each company needs a desk.
 pub(crate) async fn list_in(
     client: &(impl GenericClient + Sync),
     scope: &Scope,

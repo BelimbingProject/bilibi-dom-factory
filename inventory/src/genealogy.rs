@@ -322,7 +322,7 @@ pub(crate) async fn list_identities(
 }
 
 /// Lots and units in every positive `companies` id. An empty slice reads
-/// nothing. Company 0 is never queried. A desk is not required.
+/// nothing. Company 0 is never queried. Each company needs a desk.
 pub(crate) async fn list_identities_in(
     client: &(impl GenericClient + Sync),
     scope: &Scope,

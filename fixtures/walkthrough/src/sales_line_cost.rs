@@ -289,26 +289,26 @@ async fn main() -> Result<(), Error> {
             .is_err(),
     )?;
     db.release();
-    // A desk is not a grant (Core Company's `authorize_work_target`): the right
-    // is tenant-wide, so it reaches another operating company, whose own stock
-    // answers and never this one's.
-    let desks: i64 = {
-        let client = db.get().await?;
-        client
-            .query_one(
-                "SELECT count(*) FROM user_desks WHERE user_id=$1 AND company_id=2",
-                &[&sales.actor().user()],
-            )
-            .await?
-            .get(0)
-    };
-    db.release();
+    // The margin right is tenant-wide, and a desk is still the gate for each
+    // company's work (Core Company's `authorize_work_target`). With a desk,
+    // company 002 answers from its own stock and never from this one's.
     let no_desk = ask(db, &ports, &sales, line(2, resale, "ea", february)).await?;
-    println!("company 002 without a desk: {no_desk:?}");
     check(
-        "a company the salesperson has no desk at never shows company 001's cost",
-        desks == 0
-            && matches!(&no_desk, Ok(answer) if *answer == json!({ "missing": "This product has no stock item in Factory." })),
+        "a company the salesperson has no desk at is refused",
+        refused(&no_desk, |e| matches!(e, bilibi_database::Error::Forbidden)),
+    )?;
+    db.get()
+        .await?
+        .execute(
+            "INSERT INTO user_desks(tenant_id,user_id,company_id) VALUES(1,$1,2)",
+            &[&sales.actor().user()],
+        )
+        .await?;
+    db.release();
+    let own_stock = ask(db, &ports, &sales, line(2, resale, "ea", february)).await?;
+    check(
+        "a company the salesperson has a desk at never shows company 001's cost",
+        matches!(&own_stock, Ok(answer) if *answer == json!({ "missing": "This product has no stock item in Factory." })),
     )?;
     let foreign = ask(db, &ports, &sales, line(100, resale, "ea", february)).await?;
     check(

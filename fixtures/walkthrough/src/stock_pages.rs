@@ -1093,6 +1093,7 @@ async fn main() -> Result<(), Error> {
         "do not have permission",
     )?;
 
+    // Desks decide which companies the lists show, whatever the role allows.
     db.get()
         .await?
         .execute(
@@ -1102,75 +1103,52 @@ async fn main() -> Result<(), Error> {
         .await?;
     let undesked = actor(db, &app, "manager@example.test").await?;
     verify(
-        "the manager can sign in with no current company",
+        "the manager can sign in with no desk",
         undesked.scope.current_company().is_none(),
     )?;
-    for (operation, marker, record) in [
-        ("lots", "lots-table", "LOT-A"),
-        ("materials", "materials-table", "RM-STOCK"),
-    ] {
-        let mut page = mount(db, &pages, &undesked, operation, HashMap::new()).await?;
-        let html = page
-            .update(LiveRequest {
-                db,
-                scope: &undesked.scope,
-                credential: &undesked.token,
-                input: LiveInput::Refresh,
-            })
-            .await?
-            .html;
-        has(
-            &format!("{operation} opens with no current company"),
-            &html,
-            marker,
-        )?;
-        has(
-            &format!("{operation} lists the record from an allowed company"),
-            &html,
-            record,
-        )?;
-        has(
-            &format!("{operation} offers the company filter"),
-            &html,
-            "Company",
-        )?;
+    for operation in ["stock", "lots", "materials", "units", "valuation"] {
+        let opened = mount(db, &pages, &undesked, operation, HashMap::new()).await;
         verify(
-            &format!("{operation} is not the workspace page-not-found"),
-            !html.contains("Page not found"),
+            &format!("{operation} without a desk answers the host's no-desk notice"),
+            matches!(
+                opened
+                    .err()
+                    .and_then(|e| e.downcast::<bilibi_database::Error>().ok())
+                    .as_deref(),
+                Some(bilibi_database::Error::Unauthorized)
+            ),
         )?;
     }
-
-    // The desk wording was picked in the interface copy review (Bilibi PR #1953).
-    let mut stock = mount(db, &pages, &undesked, "stock", HashMap::new()).await?;
-    for (tab, message) in [
-        ("exceptions", "Choose a desk to view receiving exceptions."),
+    for (desk, sql, listed) in [
         (
-            "transfer_exceptions",
-            "Choose a desk to view warehouse transfer exceptions.",
+            "a desk in company 002 only",
+            "INSERT INTO user_desks(tenant_id,user_id,company_id) VALUES(1,1,2)",
+            false,
         ),
         (
-            "return_exceptions",
-            "Choose a desk to view sales return exceptions.",
-        ),
-        (
-            "landed_cost_exceptions",
-            "Choose a desk to view landed cost exceptions.",
+            "All desks",
+            "UPDATE users SET all_desks=true WHERE tenant_id=1 AND id=1",
+            true,
         ),
     ] {
-        let html = stock
-            .update(LiveRequest {
-                db,
-                scope: &undesked.scope,
-                credential: &undesked.token,
-                input: LiveInput::Params(&HashMap::from([("tab".into(), tab.into())])),
-            })
-            .await?
-            .html;
-        has(
-            &format!("{tab} with no current company says to choose a desk"),
-            &html,
-            message,
-        )?;
+        db.get().await?.execute(sql, &[]).await?;
+        let who = actor(db, &app, "manager@example.test").await?;
+        for (operation, record) in [("lots", "LOT-A"), ("materials", "RM-STOCK")] {
+            let mut page = mount(db, &pages, &who, operation, HashMap::new()).await?;
+            let html = page
+                .update(LiveRequest {
+                    db,
+                    scope: &who.scope,
+                    credential: &who.token,
+                    input: LiveInput::Params(&HashMap::from([("company".into(), String::new())])),
+                })
+                .await?
+                .html;
+            verify(
+                &format!("{operation} for every company with {desk}: company 001 listed {listed}"),
+                html.contains(&format!("{operation}-table")) && html.contains(record) == listed,
+            )?;
+        }
     }
 
     println!("stock and lot pages: verified");

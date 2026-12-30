@@ -171,6 +171,18 @@ async fn saved_unit(
         && recorded_connection == Some(json!(connection)))
 }
 
+/// Saves `operations` under the request key their review gave, as a client must.
+fn commit(api: &str, token: &str, operations: &Value, review: &Value) -> Result<Value, Error> {
+    let mut body = operations.clone();
+    body["request_key"] = review["request_key"].clone();
+    curl(api, token, "POST", "/api/v1/plans/commit", Some(&body))
+}
+
+fn review_and_commit(api: &str, token: &str, operations: &Value) -> Result<Value, Error> {
+    let review = curl(api, token, "POST", "/api/v1/plans", Some(operations))?;
+    commit(api, token, operations, &review)
+}
+
 fn plan(code: &str, name: &str) -> Value {
     json!({"operations":[{"key":CREATE, "input":{"company_id":1, "code":code, "name":name}}]})
 }
@@ -254,13 +266,7 @@ async fn main() -> Result<(), Error> {
             && review["valid"] == true
             && count(db, "SELECT count(*) FROM factory_inventory_units").await? == 1,
     )?;
-    let committed = curl(
-        &origin,
-        &manager_token,
-        "POST",
-        "/api/v1/plans/commit",
-        Some(&operations),
-    )?;
+    let committed = commit(&origin, &manager_token, &operations, &review)?;
     verify(
         "the manager can commit with the device grant",
         committed["http_status"] == "200",
@@ -323,13 +329,7 @@ async fn main() -> Result<(), Error> {
             && review["results"][0]["error"]["code"] == "missing_capability"
             && review["plan_code"].is_null(),
     )?;
-    let committed = curl(
-        &origin,
-        &viewer_token,
-        "POST",
-        "/api/v1/plans/commit",
-        Some(&operations),
-    )?;
+    let committed = commit(&origin, &viewer_token, &operations, &review)?;
     verify(
         "the viewer commit is refused for missing manage permission",
         committed["error"] == "plan_rejected"
@@ -371,13 +371,7 @@ async fn main() -> Result<(), Error> {
             && settings_review["valid"] == true
             && settings_review["plan_code"].is_null(),
     )?;
-    let configured = curl(
-        &origin,
-        &manager_token,
-        "POST",
-        "/api/v1/plans/commit",
-        Some(&valid_settings),
-    )?;
+    let configured = commit(&origin, &manager_token, &valid_settings, &settings_review)?;
     verify(
         "the manager can save item setting overrides",
         configured["http_status"] == "200",
@@ -401,13 +395,7 @@ async fn main() -> Result<(), Error> {
                 .to_lowercase()
                 .contains("currency"),
     )?;
-    let invalid = curl(
-        &origin,
-        &manager_token,
-        "POST",
-        "/api/v1/plans/commit",
-        Some(&invalid_settings),
-    )?;
+    let invalid = commit(&origin, &manager_token, &invalid_settings, &invalid_review)?;
     verify(
         "empty currency is refused",
         invalid["http_status"] == "422"
@@ -466,13 +454,7 @@ async fn main() -> Result<(), Error> {
             "property_definitions": [{"key":"grade","label":"Grade","value_type":"string","required":true}]
         }
     }]});
-    let type_saved = curl(
-        &origin,
-        &manager_token,
-        "POST",
-        "/api/v1/plans/commit",
-        Some(&type_plan),
-    )?;
+    let type_saved = review_and_commit(&origin, &manager_token, &type_plan)?;
     verify(
         "material type created through AI Connect",
         type_saved["http_status"] == "200",
@@ -543,13 +525,7 @@ async fn main() -> Result<(), Error> {
             "properties": {"grade": "A36"}
         }
     }]});
-    let mat_saved = curl(
-        &origin,
-        &manager_token,
-        "POST",
-        "/api/v1/plans/commit",
-        Some(&mat_plan),
-    )?;
+    let mat_saved = review_and_commit(&origin, &manager_token, &mat_plan)?;
     verify(
         "material created through AI Connect",
         mat_saved["http_status"] == "200",
@@ -586,13 +562,7 @@ async fn main() -> Result<(), Error> {
         "key": "factory.inventory.item_settings.configure",
         "input": {"company_id": 1, "default_currency_code": "USD"}
     }]});
-    let cleared = curl(
-        &origin,
-        &manager_token,
-        "POST",
-        "/api/v1/plans/commit",
-        Some(&clear_statuses),
-    )?;
+    let cleared = review_and_commit(&origin, &manager_token, &clear_statuses)?;
     verify("item statuses cleared", cleared["http_status"] == "200")?;
     let default_mat = json!({"operations":[{
         "key": "factory.inventory.material.create",
@@ -605,13 +575,7 @@ async fn main() -> Result<(), Error> {
             "properties": {}
         }
     }]});
-    let default_saved = curl(
-        &origin,
-        &manager_token,
-        "POST",
-        "/api/v1/plans/commit",
-        Some(&default_mat),
-    )?;
+    let default_saved = review_and_commit(&origin, &manager_token, &default_mat)?;
     let default_item = default_saved["results"][0]["result"]["result"]["record"]["item_id"]
         .as_i64()
         .ok_or("default material item id")?;
@@ -632,13 +596,7 @@ async fn main() -> Result<(), Error> {
         "key": "factory.inventory.item_settings.configure",
         "input": {"company_id": 1, "statuses": ["Ready"], "default_currency_code": "USD"}
     }]});
-    let restored = curl(
-        &origin,
-        &manager_token,
-        "POST",
-        "/api/v1/plans/commit",
-        Some(&restore_statuses),
-    )?;
+    let restored = review_and_commit(&origin, &manager_token, &restore_statuses)?;
     verify("item statuses restored", restored["http_status"] == "200")?;
     let mat_update = json!({"operations":[{
         "key": "factory.inventory.material.update",
@@ -649,13 +607,7 @@ async fn main() -> Result<(), Error> {
             "properties": mat_detail["result"]["properties"]
         }
     }]});
-    let mat_updated = curl(
-        &origin,
-        &manager_token,
-        "POST",
-        "/api/v1/plans/commit",
-        Some(&mat_update),
-    )?;
+    let mat_updated = review_and_commit(&origin, &manager_token, &mat_update)?;
     verify(
         "material.update keeps recorded properties read from material.get",
         mat_updated["http_status"] == "200"
@@ -792,13 +744,7 @@ async fn main() -> Result<(), Error> {
             Some(Direct::Deny),
         )
         .await?;
-    let committed = curl(
-        &origin,
-        &manager_token,
-        "POST",
-        "/api/v1/plans/commit",
-        Some(&operations),
-    )?;
+    let committed = commit(&origin, &manager_token, &operations, &review)?;
     verify(
         "the same reviewed operations are refused after the grant is revoked",
         committed["http_status"] == "422"
