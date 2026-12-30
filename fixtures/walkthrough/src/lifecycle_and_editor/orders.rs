@@ -1,6 +1,7 @@
 use crate::{fire_with_permit, mount_page, op, plan_commit, verify, Actor, Error};
 use bilibi_agent_api::{plans::Plans, Registry};
 use bilibi_database::Error as DbError;
+use bilibi_factory_inventory::{Decimal, Inventory, Observation, PostingRequest, StockLine};
 use bilibi_factory_production_execution::{OrderKind, OrderStatus, ProductionExecution};
 use bilibi_tenancy::Scope;
 use bilibi_ui::page::PageService;
@@ -284,6 +285,236 @@ pub(crate) async fn prove_orders(
         again
             .html
             .contains("Target 20 kg · Recorded 12 kg · Outstanding 8 kg"),
+    )?;
+    fire_with_permit(
+        db,
+        app,
+        "factory/production_execution.pages",
+        &mut detail,
+        manager,
+        json!({"type":"close_execution"}),
+    )
+    .await?;
+
+    let inventory = app
+        .services
+        .get::<Inventory>(bilibi_factory_inventory::SERVICE)?;
+    let run = pe
+        .list_executions(db, &manager.scope, 1, order_id, None)
+        .await?
+        .into_iter()
+        .next()
+        .ok_or("recorded run missing")?;
+    let corr_down = inventory
+        .record_production_correction(
+            db,
+            &manager.scope,
+            1,
+            &PostingRequest {
+                request_id: "progress-corr-down".into(),
+                evidence: "Output weight recount".into(),
+                reason: Some("Recounted output".into()),
+                corrects_transaction_id: Some(run.inventory_transaction_id),
+                lines: vec![StockLine {
+                    item_id: ids.fg_item_id,
+                    location_id: Some(ids.loc_main_id),
+                    quantity: Decimal::from(-10),
+                    observation: Observation::Measured,
+                    extended_cost: Some(Decimal::ZERO),
+                    ..Default::default()
+                }],
+                ..Default::default()
+            },
+            &crate::AUTHORITY,
+        )
+        .await?;
+    let after_corr_down = fire_with_permit(
+        db,
+        app,
+        "factory/production_execution.pages",
+        &mut detail,
+        manager,
+        json!({"type":"open_execution"}),
+    )
+    .await?;
+    verify(
+        "progress nets signed output correction",
+        after_corr_down
+            .html
+            .contains("Target 20 kg · Recorded 2 kg · Outstanding 18 kg"),
+    )?;
+    fire_with_permit(
+        db,
+        app,
+        "factory/production_execution.pages",
+        &mut detail,
+        manager,
+        json!({"type":"close_execution"}),
+    )
+    .await?;
+
+    let _corr_chain = inventory
+        .record_production_correction(
+            db,
+            &manager.scope,
+            1,
+            &PostingRequest {
+                request_id: "progress-corr-chain".into(),
+                evidence: "Second recount on correction".into(),
+                reason: Some("Adjustment of previous correction".into()),
+                corrects_transaction_id: Some(corr_down.id),
+                lines: vec![
+                    StockLine {
+                        item_id: ids.fg_item_id,
+                        location_id: Some(ids.loc_main_id),
+                        quantity: Decimal::from(4),
+                        observation: Observation::Measured,
+                        extended_cost: Some(Decimal::ZERO),
+                        ..Default::default()
+                    },
+                    StockLine {
+                        item_id: ids.raw_a_id,
+                        location_id: Some(ids.loc_main_id),
+                        quantity: Decimal::from(1),
+                        observation: Observation::Measured,
+                        extended_cost: Some(Decimal::ZERO),
+                        ..Default::default()
+                    },
+                ],
+                ..Default::default()
+            },
+            &crate::AUTHORITY,
+        )
+        .await?;
+    let after_corr_chain = fire_with_permit(
+        db,
+        app,
+        "factory/production_execution.pages",
+        &mut detail,
+        manager,
+        json!({"type":"open_execution"}),
+    )
+    .await?;
+    verify(
+        "progress follows correction chains and ignores input corrections",
+        after_corr_chain
+            .html
+            .contains("Target 20 kg · Recorded 6 kg · Outstanding 14 kg"),
+    )?;
+    fire_with_permit(
+        db,
+        app,
+        "factory/production_execution.pages",
+        &mut detail,
+        manager,
+        json!({"type":"close_execution"}),
+    )
+    .await?;
+
+    let waste_reason = pe
+        .create_wastage_reason(
+            db,
+            &manager.scope,
+            1,
+            &json!({"code": "SCRAP-OUT", "label": "Scrap loss"}),
+        )
+        .await?;
+    let reason_id = waste_reason["id"].as_i64().ok_or("wastage reason id")?;
+    let run_tx = inventory
+        .get_transaction(db, &manager.scope, 1, run.inventory_transaction_id)
+        .await?;
+    let fg_entry_id = run_tx
+        .entries
+        .iter()
+        .find(|e| e.role == "stock" && e.item_id == Some(ids.fg_item_id))
+        .map(|e| e.id)
+        .ok_or("missing output stock entry")?;
+    let waste_out = pe
+        .record_wastage(
+            db,
+            &manager.scope,
+            1,
+            run.id,
+            &json!({
+                "request_id": "progress-waste-out",
+                "reason_id": reason_id,
+                "item_id": ids.fg_item_id,
+                "location_id": ids.loc_main_id,
+                "source_entry_id": fg_entry_id,
+                "quantity": "3",
+                "observation": "measured"
+            }),
+        )
+        .await?;
+    let after_waste = fire_with_permit(
+        db,
+        app,
+        "factory/production_execution.pages",
+        &mut detail,
+        manager,
+        json!({"type":"open_execution"}),
+    )
+    .await?;
+    verify(
+        "progress deducts output-side wastage",
+        after_waste
+            .html
+            .contains("Target 20 kg · Recorded 3 kg · Outstanding 17 kg"),
+    )?;
+    fire_with_permit(
+        db,
+        app,
+        "factory/production_execution.pages",
+        &mut detail,
+        manager,
+        json!({"type":"close_execution"}),
+    )
+    .await?;
+
+    let _waste_corr = pe
+        .correct_wastage(
+            db,
+            &manager.scope,
+            1,
+            waste_out["id"].as_i64().ok_or("wastage id")?,
+            &json!({
+                "request_id": "progress-waste-out-corr",
+                "quantity": "1",
+                "extended_cost": "0",
+                "correction_reason": "Reweighed scrap"
+            }),
+        )
+        .await?;
+    let _waste_in = pe
+        .record_wastage(
+            db,
+            &manager.scope,
+            1,
+            run.id,
+            &json!({
+                "request_id": "progress-waste-in",
+                "reason_id": reason_id,
+                "item_id": ids.raw_a_id,
+                "location_id": ids.loc_main_id,
+                "quantity": "1",
+                "observation": "measured"
+            }),
+        )
+        .await?;
+    let after_waste_corr = fire_with_permit(
+        db,
+        app,
+        "factory/production_execution.pages",
+        &mut detail,
+        manager,
+        json!({"type":"open_execution"}),
+    )
+    .await?;
+    verify(
+        "progress nets wastage corrections without double-counting and ignores input wastage",
+        after_waste_corr
+            .html
+            .contains("Target 20 kg · Recorded 5 kg · Outstanding 15 kg"),
     )?;
     fire_with_permit(
         db,

@@ -111,18 +111,11 @@ impl OrderDetail {
         };
         let output = self
             .pages
-            .inventory
-            .order_output(
-                db,
-                scope,
-                order.company_id,
-                (&order.code, order.product_id),
-                (target, unit),
-                &crate::AUTHORITY,
-            )
+            .execution
+            .order_output(db, scope, order.company_id, order, (target, unit))
             .await;
         let target = s::quantity(target);
-        Ok(match os::refusal(output.map_err(crate::Error::from))? {
+        Ok(match os::refusal(output)? {
             Ok((made, left)) => format!(
                 "Target {target} {unit} · Recorded {} {unit} · Outstanding {} {unit}",
                 s::quantity(&made),
