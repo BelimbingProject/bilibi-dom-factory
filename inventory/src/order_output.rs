@@ -117,10 +117,6 @@ impl Inventory {
     /// Recorded and outstanding quantities for an order target, net of signed
     /// correction chains and output-side wastage. Prefer the product's finished
     /// yield so intermediate outputs don't count as product.
-    #[expect(
-        clippy::too_many_arguments,
-        reason = "order progress takes tenant context, order target, wastage links, and posting authority"
-    )]
     pub async fn order_output(
         &self,
         db: &Db,
