@@ -1,8 +1,10 @@
 //! Mirrors Bilimbi ProductionExecution.Trace and ProductionExecution.Yield.
 //! Inventory owns all material reads; PostgreSQL sums facade-provided exact text.
-use crate::{orders, Execution, OrderKind, ProductionExecution, Result, Source};
+use crate::{orders, Execution, Order, OrderKind, ProductionExecution, Result, Source};
 use bilibi_database::Db;
-use bilibi_factory_inventory::{CrossUnitBalance, Identity, ProductionImport, Trace, Unit};
+use bilibi_factory_inventory::{
+    CrossUnitBalance, Identity, OrderOutputWastage, ProductionImport, Trace, Unit,
+};
 use bilibi_factory_product_definition::Resource;
 use bilibi_tenancy::Scope;
 use serde_json::{json, Value};
@@ -75,6 +77,56 @@ pub struct UnitYield {
 }
 
 impl ProductionExecution {
+    pub(crate) async fn order_output(
+        &self,
+        db: &Db,
+        scope: &Scope,
+        company: i64,
+        order: &Order,
+        target: (&str, &str),
+    ) -> Result<(String, String)> {
+        let wastage: Vec<OrderOutputWastage> = {
+            let client = self.read_client(db, scope, company).await?;
+            client
+                .query(
+                    "SELECT e.inventory_transaction_id, w.inventory_transaction_id, w.source_entry_id
+                     FROM factory_wastage_records w
+                     JOIN factory_operation_executions e
+                       ON e.tenant_id = w.tenant_id
+                      AND e.company_id = w.company_id
+                      AND e.id = w.execution_id
+                     WHERE w.tenant_id = $1
+                       AND w.company_id = $2
+                       AND w.order_id = $3
+                       AND w.corrects_id IS NULL
+                       AND w.inventory_transaction_id IS NOT NULL
+                     ORDER BY w.inventory_transaction_id",
+                    &[&scope.tenant(), &company, &order.id],
+                )
+                .await?
+                .iter()
+                .map(|row| OrderOutputWastage {
+                    execution_transaction_id: row.get(0),
+                    wastage_transaction_id: row.get(1),
+                    source_entry_id: row.get(2),
+                })
+                .collect()
+        };
+        Ok(self
+            .completer
+            .inventory
+            .order_output(
+                db,
+                scope,
+                company,
+                (&order.code, order.product_id),
+                target,
+                &wastage,
+                &crate::AUTHORITY,
+            )
+            .await?)
+    }
+
     // A run can draw the same stock repeatedly. Use one real entry as the
     // selection key, retaining its side and bin through wastage corrections.
     pub(crate) async fn run_sources(

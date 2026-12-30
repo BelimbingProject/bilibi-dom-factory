@@ -12,6 +12,7 @@
 //! Run on a freshly migrated disposable PostgreSQL 18 database; set
 //! `BILIBI_JOB_SHOP_SERVE=yes` to keep the composed app running for browser
 //! inspection.
+mod run_time;
 use bilibi_agent_api::{
     plans::{PlanAuthority, PlanIdentity, PlannedOperation, Plans},
     Registry,
@@ -896,6 +897,7 @@ async fn main() -> Result<(), Error> {
         json!({"type": "open_execution"}),
     )
     .await?;
+    let instant = run_time::now(db, app, &manager.scope).await?;
     let _ = fire(
         db,
         app,
@@ -904,6 +906,8 @@ async fn main() -> Result<(), Error> {
         json!({
             "type": "exec_change_head",
             "exec[operation_code]": "SAW",
+            "exec[started_at]": instant,
+            "exec[completed_at]": instant,
             "exec[resource_id]": "",
             "exec[evidence]": "Cut 12 blanks from BAR-EN24-01",
         }),

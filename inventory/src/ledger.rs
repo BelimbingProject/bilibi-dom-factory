@@ -18,7 +18,9 @@ use std::{collections::BTreeMap, time::SystemTime};
 use tokio_postgres::GenericClient;
 
 mod restoration;
+mod stock;
 use restoration::restore_source_entries;
+use stock::stock_suffices;
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct Entry {
@@ -545,7 +547,12 @@ pub(crate) async fn post(
         entry.position = position;
     }
     validate_identities(tx, tenant, company, kind, &entries).await?;
-    stock_suffices(tx, tenant, company, &entries, effective).await?;
+    let production_inputs = authority.is_some()
+        && matches!(
+            kind,
+            TransactionKind::Consumption | TransactionKind::Transform
+        );
+    stock_suffices(tx, tenant, company, &entries, effective, production_inputs).await?;
     let stock_plans: Vec<crate::posting_cost::StockEntryPlan<'_>> = entries
         .iter()
         .filter(|e| e.stock())
@@ -876,102 +883,6 @@ async fn validate_identities(
             return Err(invalid("code", "has already been taken"));
         }
         codes.push((entry.material_id, code));
-    }
-    Ok(())
-}
-
-/// Every position a posting draws down must hold, at `effective` and at every
-/// subsequent timestamp, all it draws there: the location's whole stock, then
-/// the cited identity's stock there, then the unidentified pool for an
-/// unidentified draw. The posting's own additions never cover its draws; the
-/// material locks make these reads current.
-async fn stock_suffices(
-    tx: &mut MutationTransaction<'_>,
-    tenant: i64,
-    company: i64,
-    entries: &[Planned],
-    effective: SystemTime,
-) -> Result<(), Error> {
-    if !entries
-        .iter()
-        .any(|entry| entry.stock() && entry.negative())
-    {
-        return Ok(());
-    }
-    let stock_rows = Value::Array(
-        entries
-            .iter()
-            .filter(|entry| entry.stock())
-            .map(|entry| {
-                json!({
-                    "material_id": entry.material_id,
-                    "location_id": entry.location_id,
-                    "identity_id": entry.identity_id,
-                    "native_quantity": entry.native_quantity,
-                    "creates_identity": entry.new_identity.is_some(),
-                })
-            })
-            .collect(),
-    );
-    let checks = [
-        (
-            "p.material_id,p.location_id",
-            "e.material_id=p.material_id AND e.location_id=p.location_id",
-            "",
-            Error::InsufficientStock,
-        ),
-        (
-            "p.identity_id,p.location_id",
-            "e.identity_id=p.identity_id AND e.location_id=p.location_id",
-            "AND p.identity_id IS NOT NULL",
-            Error::InsufficientIdentityStock,
-        ),
-        (
-            "p.material_id,p.location_id",
-            "e.material_id=p.material_id AND e.location_id=p.location_id AND e.identity_id IS NULL",
-            "AND p.identity_id IS NULL AND NOT p.creates_identity",
-            Error::InsufficientUnidentifiedStock,
-        ),
-    ];
-    for (group, matched, filter, error) in checks {
-        let sql = format!(
-            "WITH pos AS (
-               SELECT {group}, sum(CASE WHEN p.native_quantity<0 THEN p.native_quantity ELSE 0 END) AS draw_delta, sum(p.native_quantity) AS net_delta
-               FROM jsonb_to_recordset($3) AS p(material_id bigint,location_id bigint,identity_id bigint,native_quantity numeric,creates_identity boolean)
-               WHERE true {filter} GROUP BY {group}
-               HAVING sum(CASE WHEN p.native_quantity<0 THEN p.native_quantity ELSE 0 END)<0
-             )
-             SELECT NOT EXISTS (
-               SELECT 1 FROM pos p CROSS JOIN LATERAL (
-                 WITH base AS (
-                   SELECT COALESCE(sum(e.native_quantity),0) AS qty
-                   FROM factory_inventory_transaction_entries e JOIN factory_inventory_transactions t ON t.company_id=e.company_id AND t.id=e.transaction_id
-                   WHERE e.tenant_id=$1 AND e.company_id=$2 AND e.role='stock' AND {matched} AND t.effective_at<=$4
-                 ), later_tx AS (
-                   SELECT t.effective_at, t.id AS tx_id,
-                          sum(CASE WHEN e.native_quantity<0 THEN e.native_quantity ELSE 0 END) AS tx_draw,
-                          sum(e.native_quantity) AS tx_net
-                   FROM factory_inventory_transaction_entries e JOIN factory_inventory_transactions t ON t.company_id=e.company_id AND t.id=e.transaction_id
-                   WHERE e.tenant_id=$1 AND e.company_id=$2 AND e.role='stock' AND {matched} AND t.effective_at>$4
-                   GROUP BY t.effective_at, t.id
-                 ), running AS (
-                   SELECT (SELECT qty FROM base)+p.draw_delta AS bal
-                   UNION ALL
-                   SELECT (SELECT qty FROM base)+p.net_delta+COALESCE(sum(tx_net) OVER (ORDER BY effective_at,tx_id ROWS BETWEEN UNBOUNDED PRECEDING AND 1 PRECEDING),0)+tx_draw AS bal
-                   FROM later_tx
-                 )
-                 SELECT 1 FROM running WHERE bal<0 LIMIT 1
-               ) bad
-             )"
-        );
-        let sufficient: bool = tx
-            .sql()
-            .query_one(&sql, &[&tenant, &company, &stock_rows, &effective])
-            .await?
-            .get(0);
-        if !sufficient {
-            return Err(error);
-        }
     }
     Ok(())
 }

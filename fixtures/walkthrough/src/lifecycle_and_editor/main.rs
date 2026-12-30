@@ -12,13 +12,13 @@ use bilibi_authz::{
 };
 use bilibi_database::Error as DbError;
 use bilibi_factory_inventory::{
-    Decimal, Inventory, MaterialTyping, NewItem, NewLocation, NewUnit, Observation, PostingRequest,
-    StockLine,
+    Decimal, Inventory, MaterialTyping, NewItem, NewLocation, NewUnit, Observation,
+    PostingAuthority, PostingRequest, StockLine, POSTING_AUTHORITIES,
 };
 use bilibi_factory_production_execution::ProductionExecution;
 use bilibi_tenancy::{ProofFuture, Scope};
 use bilibi_ui::page::{LiveBody, LiveInput, LiveRequest, LiveState, PageRequest, PageService};
-use bilibi_walkthrough_fixture::registry::{Contribution, Provenance};
+use bilibi_walkthrough_fixture::registry::{Contribution, Layer, Module, Provenance};
 use serde_json::{json, Value};
 use std::collections::HashMap;
 use tokio_postgres::Transaction;
@@ -27,6 +27,8 @@ use tokio_postgres::Transaction;
 mod core_products;
 mod fixes_49;
 mod orders;
+#[path = "../run_time.rs"]
+mod run_time;
 
 bilibi_walkthrough_fixture::walkthrough_vocabulary!();
 bilibi_walkthrough_fixture::walkthrough_module_roles!();
@@ -47,6 +49,7 @@ bilibi_walkthrough_fixture::inventory::submit! { Contribution::new(VOCABULARY, "
                 "factory.product-definition.configuration.view", "factory.product-definition.configuration.manage",
                 "factory.production-execution.floor.view", "factory.production-execution.configuration.view",
                 "factory.production-execution.configuration.manage",
+                "factory.production-execution.wastage.record", "factory.production-execution.wastage.correct",
             ],
         },
         RoleDefinition {
@@ -61,6 +64,11 @@ bilibi_walkthrough_fixture::inventory::submit! { Contribution::new(VOCABULARY, "
         },
     ],
 }) }
+
+const MODULE: &str = "factory/walkthrough";
+bilibi_walkthrough_fixture::inventory::submit! { Module { id: MODULE, layer: Layer::Domains, dependencies: &["factory/inventory"], migrations: &[], services: &[] } }
+pub(crate) static AUTHORITY: PostingAuthority = PostingAuthority::declare(MODULE);
+bilibi_walkthrough_fixture::inventory::submit! { Contribution::new(POSTING_AUTHORITIES, MODULE, Provenance { module: MODULE, source: file!(), line: line!() }, &AUTHORITY) }
 
 pub(crate) type Error = Box<dyn std::error::Error>;
 pub(crate) type State = Box<dyn LiveState<Scope, DbError>>;
@@ -279,6 +287,18 @@ async fn main() -> Result<(), Error> {
             &NewLocation {
                 code: "WH-MAIN".into(),
                 name: "Main Warehouse".into(),
+                cost_center: None,
+            },
+        )
+        .await?;
+    let other = inventory
+        .create_location(
+            db,
+            &manager.scope,
+            1,
+            &NewLocation {
+                code: "ANNEX".into(),
+                name: "Annex".into(),
                 cost_center: None,
             },
         )
@@ -638,7 +658,9 @@ async fn main() -> Result<(), Error> {
         &manager,
         &orders::OrderProofIds {
             product_id,
-            unit_ea_id: unit_ea.id,
+            unit_kg_id: unit_kg.id,
+            raw_b_id: raw_b.id,
+            other_id: other.id,
             raw_a_id: raw_a.id,
             fg_item_id: fg_item.id,
             loc_main_id: loc_main.id,
