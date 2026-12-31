@@ -352,7 +352,7 @@ impl Download<Scope, Error> for TravellerDownload {
                 .artifacts
                 .print_document(request.db, document)
                 .await
-                .map_err(artifact_error)?;
+                .map_err(bilibi_artifacts::Error::into_print_error)?;
             Ok(FileBody::inline(
                 pdf,
                 "application/pdf",
@@ -366,13 +366,6 @@ fn download_error(error: crate::Error) -> Error {
     match error {
         crate::Error::Access(error) => error,
         crate::Error::OrderNotFound => Error::NotFound,
-        _ => Error::Internal,
-    }
-}
-
-fn artifact_error(error: bilibi_artifacts::Error) -> Error {
-    match error {
-        bilibi_artifacts::Error::Database(error) => error,
         _ => Error::Internal,
     }
 }
