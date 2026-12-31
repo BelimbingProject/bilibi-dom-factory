@@ -138,7 +138,7 @@ pub(super) fn posting_modal(
         )?);
     }
     if form.action == PostAction::Count {
-        fields.push(&count_fields(form, catalog, item_id)?);
+        fields.push(&count_fields(form, catalog, item_id, enters_costs)?);
     } else {
         let unit = item_id
             .and_then(|id| {
@@ -247,7 +247,12 @@ pub(super) fn posting_modal(
     })
 }
 
-fn count_fields(form: &PostForm, catalog: &Catalog, item_id: Option<i64>) -> Result<Html> {
+fn count_fields(
+    form: &PostForm,
+    catalog: &Catalog,
+    item_id: Option<i64>,
+    enters_costs: bool,
+) -> Result<Html> {
     let book = if form.book_quantity.is_empty() {
         "Not loaded yet".into()
     } else {
@@ -291,14 +296,16 @@ fn count_fields(form: &PostForm, catalog: &Catalog, item_id: Option<i64>) -> Res
             .required()
             .errors(form.errors.field_errors("reason", "Reason")),
     )?);
-    body.push(&super::render(
-        Field::in_form("posting", "unit_cost")
-            .label("Unit cost")
-            .value(&form.unit_cost)
-            .attr("inputmode", "decimal")
-            .hint("Leave blank to use the current average cost.")
-            .errors(form.errors.field_errors("unit_cost", "Unit cost")),
-    )?);
+    if enters_costs {
+        body.push(&super::render(
+            Field::in_form("posting", "unit_cost")
+                .label("Unit cost")
+                .value(&form.unit_cost)
+                .attr("inputmode", "decimal")
+                .hint("Leave blank to use the current average cost.")
+                .errors(form.errors.field_errors("unit_cost", "Unit cost")),
+        )?);
+    }
     Ok(body)
 }
 
