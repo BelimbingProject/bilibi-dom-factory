@@ -5675,7 +5675,7 @@ async fn main() -> Result<(), BoxError> {
         )
         .await?;
     check(
-        "cost_basis.record plan preview and commit succeed with valuation.view and configuration.manage",
+        "cost_basis.record plan preview and commit succeed with valuation.view and valuation.manage",
         manage_only_review["valid"] == true
             && manage_only_review["results"][0]["valid"] == true
             && eq_dec(
