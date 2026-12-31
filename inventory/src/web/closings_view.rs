@@ -26,7 +26,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 impl Closings {
     pub(super) async fn render(&mut self, db: &Db, ctx: &Ctx<'_>) -> Result<String> {
-        let manage = ctx.can_manage(db).await?;
+        let manage = ctx.can_enter_costs(db).await?;
         let display = display_context(ctx.pages, db, ctx.scope).await?;
 
         let mut content = render(BackLink {

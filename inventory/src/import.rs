@@ -18,7 +18,7 @@ impl ProductionImport<'_> {
             client,
             self.scope(),
             self.company(),
-            crate::contributions::CONFIGURATION_MANAGE,
+            crate::contributions::VALUATION_MANAGE,
         )
         .await
     }

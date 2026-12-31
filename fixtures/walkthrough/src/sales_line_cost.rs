@@ -41,7 +41,7 @@ bilibi_walkthrough_fixture::inventory::submit! { bilibi_walkthrough_fixture::reg
 bilibi_walkthrough_fixture::inventory::submit! { bilibi_walkthrough_fixture::registry::Contribution::new(VOCABULARY,"factory.sales-line-cost.roles",bilibi_walkthrough_fixture::registry::Provenance {module:"base/authz",source:file!(),line:line!()}, &VocabularyContribution {
     domains:&[],verbs:&[],capabilities:&[] as &[CapabilityDefinition],system_principals:&[],
     roles:&[RoleDefinition {code:"manager",name:"manager",description:"Walkthrough fixture role",grant_all:false,capabilities:&[
-        "factory.inventory.configuration.view","factory.inventory.configuration.manage",
+        "factory.inventory.configuration.view","factory.inventory.configuration.manage", "factory.inventory.valuation.manage",
         "factory.inventory.catalog.manage",
         "factory.inventory.stock.post",
         "factory.inventory.valuation.view",

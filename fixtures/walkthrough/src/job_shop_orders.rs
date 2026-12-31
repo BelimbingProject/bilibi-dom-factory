@@ -112,7 +112,7 @@ bilibi_walkthrough_fixture::inventory::submit! {
                         "commerce.inventory.item.list",
                         "commerce.inventory.item.view",
                         "factory.inventory.configuration.view",
-                        "factory.inventory.configuration.manage",
+                        "factory.inventory.configuration.manage", "factory.inventory.valuation.manage",
                         "factory.inventory.catalog.manage",
                         "factory.inventory.stock.post",
                         "factory.inventory.valuation.view",

@@ -495,7 +495,7 @@ impl Closings {
                 self.modal = None;
             }
             "open_close_modal" => {
-                if !ctx.can_manage(db).await? {
+                if !ctx.can_enter_costs(db).await? {
                     self.notice.denied("record period closings");
                     return Ok(());
                 }
@@ -546,7 +546,7 @@ impl Closings {
         credential: &str,
         value: &Value,
     ) -> Result<()> {
-        if !ctx.can_manage(db).await? {
+        if !ctx.can_enter_costs(db).await? {
             self.modal = None;
             self.notice.denied("record period closings");
             return Ok(());

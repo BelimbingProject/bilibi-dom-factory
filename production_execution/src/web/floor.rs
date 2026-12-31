@@ -216,6 +216,7 @@ impl Floor {
             caps::LABOUR_RECORD,
             caps::LABOUR_MANAGE,
             caps::FAULT_RECORD,
+            caps::ENTER_COSTS,
         ] {
             if s::can(db, scope, cap).await? {
                 self.allowed.insert(cap);

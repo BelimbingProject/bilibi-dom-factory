@@ -188,7 +188,9 @@ impl LandedCostExceptions {
             _ => {}
         }
 
-        if !ctx.can_manage(db).await? || !ctx.can(db, crate::contributions::VALUATION_VIEW).await? {
+        if !ctx.can_enter_costs(db).await?
+            || !ctx.can(db, crate::contributions::VALUATION_VIEW).await?
+        {
             self.acknowledge_modal = None;
             notice.denied("resolve landed cost exceptions");
             return Ok(false);

@@ -180,6 +180,11 @@ impl ProductionExecution {
             } else {
                 None
             };
+            if extended_cost.is_some() {
+                bilibi_company::authorize_work_target(tx.sql(), scope, company, crate::contributions::ENTER_COSTS)
+                    .await
+                    .map_err(|_| Error::Capture("Not allowed to enter costs"))?;
+            }
             row["quantity"]=json!(quantity.to_string());row["request_id"]=json!(request);
             row["correction_reason"]=if correction.is_some(){capture::text(attrs,"correction_reason",true,"Correction reason required")?}else{Value::Null};
             let mut command=capture::intent(&row,&["request_id","order_id","execution_id","reason_id","item_id","location_id","identity_id","quantity","unit_id","observation","note","correction_reason"])?;

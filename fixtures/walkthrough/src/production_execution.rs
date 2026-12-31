@@ -36,7 +36,7 @@ bilibi_walkthrough_fixture::walkthrough_module_roles!();
 bilibi_walkthrough_fixture::inventory::submit! { bilibi_walkthrough_fixture::registry::Contribution::new(VOCABULARY,"factory.xp1.roles",bilibi_walkthrough_fixture::registry::Provenance {module:"base/authz",source:file!(),line:line!()}, &VocabularyContribution {
     domains:&[],verbs:&[],capabilities:&[] as &[CapabilityDefinition],system_principals:&[SystemPrincipalDefinition {name:"factory-import-fixture",capabilities:&["factory.production-execution.import"]}],
     roles:&[
-        RoleDefinition {code:"manager",name:"manager",description:"Walkthrough fixture role",grant_all:false,capabilities:&["factory.production-execution.floor.view","factory.production-execution.configuration.view","factory.production-execution.configuration.manage","factory.product-definition.configuration.view","factory.product-definition.configuration.manage","products.view","factory.inventory.configuration.view","factory.inventory.configuration.manage", "factory.inventory.catalog.manage", "factory.inventory.stock.post", "factory.inventory.valuation.view", "factory.inventory.production.post", "factory.production-execution.operation.complete","commerce.inventory.item.create","commerce.inventory.item.view"]},
+        RoleDefinition {code:"manager",name:"manager",description:"Walkthrough fixture role",grant_all:false,capabilities:&["factory.production-execution.floor.view","factory.production-execution.configuration.view","factory.production-execution.configuration.manage","factory.product-definition.configuration.view","factory.product-definition.configuration.manage","products.view","factory.inventory.configuration.view","factory.inventory.configuration.manage", "factory.inventory.valuation.manage", "factory.inventory.catalog.manage", "factory.inventory.stock.post", "factory.inventory.valuation.view", "factory.inventory.production.post", "factory.production-execution.operation.complete","commerce.inventory.item.create","commerce.inventory.item.view"]},
         RoleDefinition {code:"viewer",name:"viewer",description:"Walkthrough fixture role",grant_all:false,capabilities:&["factory.production-execution.floor.view"]},
     ],
 }) }
@@ -1899,19 +1899,19 @@ async fn main() -> Result<(), Error> {
             db,
             &admin,
             manager.user(),
-            "factory.inventory.configuration.manage",
+            "factory.inventory.valuation.manage",
             Some(bilibi_authz::grants::Direct::Deny),
         )
         .await?;
     refusal(
-        "priced import retry rechecks Inventory manage",
+        "priced import retry rechecks the permission to enter costs",
         valuation_importer
             .complete_operation(db, header.id, &priced_output)
             .await,
         "Access denied",
     )?;
     for capability in [
-        "factory.inventory.configuration.manage",
+        "factory.inventory.valuation.manage",
         "factory.production-execution.import",
     ] {
         grants

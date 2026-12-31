@@ -206,7 +206,7 @@ impl OrderDetail {
         self.can_manage = s::can(db, scope, caps::MANAGE).await?;
         self.can_complete = s::can(db, scope, caps::COMPLETE).await?
             && s::can(db, scope, "factory.inventory.production.post").await?;
-        self.can_cost = s::can(db, scope, "factory.inventory.configuration.manage").await?;
+        self.can_cost = s::can(db, scope, caps::ENTER_COSTS).await?;
         self.can_override = s::can(db, scope, caps::HOLD_OVERRIDE).await?;
         if !self.can_manage {
             self.pending_transition = None;

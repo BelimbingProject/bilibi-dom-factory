@@ -4,7 +4,7 @@
 use crate::{
     contributions::{
         CATALOG_MANAGE, CONFIGURATION_MANAGE, CONFIGURATION_VIEW, DELIVERY_LOCATION_KEY, ITEM_LIST,
-        RECEIVING_LOCATION_KEY, RETURN_LOCATION_KEY, STOCK_POST, VALUATION_VIEW,
+        RECEIVING_LOCATION_KEY, RETURN_LOCATION_KEY, STOCK_POST, VALUATION_MANAGE, VALUATION_VIEW,
     },
     web::SERVICE,
 };
@@ -243,7 +243,7 @@ impl Editor<'_> {
     async fn may_edit_costs(&self) -> Result<bool> {
         Ok(holds_any(self.db, self.scope, &[VALUATION_VIEW]).await?
             && self
-                .may_edit(&[VALUATION_VIEW, CONFIGURATION_MANAGE])
+                .may_edit(&[VALUATION_VIEW, VALUATION_MANAGE])
                 .await?)
     }
 
@@ -316,11 +316,13 @@ impl Editor<'_> {
             .await?;
         let post = self.may_edit(&[CONFIGURATION_VIEW, STOCK_POST]).await?;
         let see_costs = holds_any(self.db, self.scope, &[VALUATION_VIEW]).await?;
-        // The return and landed cost tabs open to valuation alone.
+        // Landed costs are settled by who enters costs; a priced receipt or
+        // return also changes stock records.
         let settle_costs = see_costs
             && self
-                .may_edit(&[CONFIGURATION_VIEW, VALUATION_VIEW, CONFIGURATION_MANAGE])
+                .may_edit(&[CONFIGURATION_VIEW, VALUATION_VIEW, VALUATION_MANAGE])
                 .await?;
+        let settle_priced = settle_costs && self.may_edit(&[CONFIGURATION_MANAGE]).await?;
 
         let mut sets = Vec::new();
         if manage {
@@ -361,7 +363,7 @@ impl Editor<'_> {
                 .await?,
             );
         }
-        if post || settle_costs {
+        if post || settle_priced {
             sets.extend(
                 self.records(
                     "SELECT id,'Purchase receipt ' || receipt_number || ' · line ' || line_number
@@ -373,7 +375,7 @@ impl Editor<'_> {
                 .await?,
             );
         }
-        if settle_costs {
+        if settle_priced {
             sets.extend(
                 self.records(
                     "SELECT id,'Sales return ' || return_number || ' · line ' || line_number
@@ -384,6 +386,8 @@ impl Editor<'_> {
                 )
                 .await?,
             );
+        }
+        if settle_costs {
             sets.extend(
                 self.records(
                     "SELECT id,'Landed cost ' || landed_cost_number

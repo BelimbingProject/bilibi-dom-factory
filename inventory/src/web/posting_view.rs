@@ -46,7 +46,11 @@ pub(super) fn shell(
     Ok(html.as_str().to_owned())
 }
 
-pub(super) fn posting_modal(form: &PostForm, catalog: &Catalog, manage: bool) -> Result<Html> {
+pub(super) fn posting_modal(
+    form: &PostForm,
+    catalog: &Catalog,
+    enters_costs: bool,
+) -> Result<Html> {
     let item_id = form.item_id.parse::<i64>().ok();
     let mut fields =
         form.errors
@@ -174,7 +178,7 @@ pub(super) fn posting_modal(form: &PostForm, catalog: &Catalog, manage: bool) ->
             .hint("The document or note this movement comes from.")
             .errors(form.errors.field_errors("evidence", "Source reference")),
     )?);
-    if manage && form.action == PostAction::Receipt {
+    if enters_costs && form.action == PostAction::Receipt {
         fields.push(&super::render(
             Field::in_form("posting", "unit_cost")
                 .label("Unit cost")

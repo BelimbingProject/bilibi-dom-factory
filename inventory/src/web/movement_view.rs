@@ -14,6 +14,7 @@ use bilibi_ui::{
 
 pub(super) async fn render(page: &Movement, db: &Db, ctx: &Ctx<'_>) -> Result<String> {
     let manage = ctx.can_manage(db).await?;
+    let enters_costs = ctx.can_enter_costs(db).await?;
     let post = ctx.can(db, crate::contributions::STOCK_POST).await?;
     let display = super::valuation_shared::display_context(&page.pages, db, ctx.scope).await?;
     let back = super::render(BackLink {
@@ -171,7 +172,7 @@ pub(super) async fn render(page: &Movement, db: &Db, ctx: &Ctx<'_>) -> Result<St
         })?);
     }
     if let Some(form) = &page.posting {
-        facts.push(&posting_view::posting_modal(form, &page.catalog, manage)?);
+        facts.push(&posting_view::posting_modal(form, &page.catalog, enters_costs)?);
     }
     if let Some(form) = &page.location {
         facts.push(&posting_view::location_modal(form)?);

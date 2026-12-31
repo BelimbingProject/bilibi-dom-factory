@@ -386,7 +386,7 @@ impl Completer {
                     client,
                     scope,
                     company,
-                    "factory.inventory.configuration.manage",
+                    crate::contributions::ENTER_COSTS,
                 )
                 .await?;
             }

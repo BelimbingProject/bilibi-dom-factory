@@ -435,13 +435,15 @@ pub(crate) async fn post(
         )
         .await?;
         // Production Execution checks operator-supplied costs before adding
-        // its own derived WIP rates. Ordinary receipts have no such authority.
-        if kind == TransactionKind::Receipt
+        // its own derived WIP rates. Ordinary receipts and corrections have
+        // no such authority.
+        if (kind == TransactionKind::Receipt
+            || (kind == TransactionKind::Correction && authority.is_none()))
             && request
                 .all_lines()
                 .any(|line| line.unit_cost.is_some() || line.extended_cost.is_some())
         {
-            access::writable(tx.sql(), scope, company).await?;
+            access::cost_input(tx.sql(), scope, company).await?;
         }
     }
     let show_costs = access::show_costs(tx.sql(), scope).await?;
