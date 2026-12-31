@@ -221,6 +221,18 @@ impl Panel {
             return Err(Error::Invalid);
         }
         let id = super::record_id(value).ok_or(Error::Invalid)?;
+        if !ctx
+            .can_in(db, Some(self.company), contributions::STOCK_POST)
+            .await?
+            || !ctx
+                .can_in(db, Some(self.company), contributions::CONFIGURATION_VIEW)
+                .await?
+        {
+            return Ok((
+                StatusKind::Error,
+                bilibi_ui::forbidden("retry stock posting"),
+            ));
+        }
         // Panel paths are host-owned. Never accept a row from another receipt.
         if !self.issues(db, ctx).await?.iter().any(|line| line.id == id) {
             return Ok((StatusKind::Error, bilibi_ui::stale_record().into()));

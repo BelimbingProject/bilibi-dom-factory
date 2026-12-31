@@ -130,17 +130,18 @@ impl Materials {
         if page.requested_sku.is_some()
             && !page.list.search.is_empty()
             && query.get("company").and_then(|id| id.parse().ok()) == Some(ctx.company())
+            && page.companies.iter().any(|(id, _)| *id == ctx.company())
             && ctx.can(db, crate::contributions::CATALOG_MANAGE).await?
             && ctx.can(db, crate::contributions::ITEM_CREATE).await?
-            && ctx
-                .inventory()
-                .get_material_by_sku(db, ctx.scope, ctx.company(), &page.list.search)
-                .await
-                .map_err(|_| Error::Internal)?
-                .is_none()
         {
-            page.edit = Edit::New;
-            page.form.sku.clone_from(&page.list.search);
+            if let Some(None) = page.notice.take(
+                ctx.inventory()
+                    .get_material_by_sku(db, ctx.scope, ctx.company(), &page.list.search)
+                    .await,
+            )? {
+                page.edit = Edit::New;
+                page.form.sku.clone_from(&page.list.search);
+            }
         }
         Ok(page)
     }

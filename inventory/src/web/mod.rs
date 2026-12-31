@@ -655,7 +655,7 @@ impl LiveState<Scope, Error> for Mounted {
     fn subscriptions(&mut self) -> Vec<bilibi_ui::page::Subscription> {
         match &self.screen {
             Screen::Status(panel) if panel.record.purchase() => (),
-            Screen::Stock(page) if page.is_exceptions_tab() => (),
+            Screen::Stock(_) => (),
             _ => return Vec::new(),
         }
         vec![bilibi_ui::page::Subscription {

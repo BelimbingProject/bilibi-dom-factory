@@ -119,6 +119,8 @@ pub(super) async fn render_tab(
         .iter()
         .map(|row| render_row(row, &display, catalog, framed, compact, rights))
         .collect::<Result<Vec<_>>>()?;
+    let has_actions =
+        can_dismiss || rights.post || rows.iter().any(|row| !row.actions.as_str().is_empty());
 
     let empty = if !list.search.trim().is_empty() || !status_filter.is_empty() {
         let mut empty = EmptyState::missing(
@@ -152,7 +154,7 @@ pub(super) async fn render_tab(
     table.suggestions = exceptions.columns.flex_suggestions();
     table.caption = "Purchase receiving log";
     table.framed = false;
-    table.actions = can_dismiss || rights.post;
+    table.actions = has_actions;
     if exceptions.rows.is_empty() {
         table.empty = Some(TableEmpty::State(empty));
     }
