@@ -46,6 +46,7 @@ mod posting;
 mod posting_catalog;
 mod posting_location;
 mod posting_view;
+mod receipt_stock;
 mod stock;
 mod stock_exceptions;
 mod stock_exceptions_view;
@@ -504,17 +505,19 @@ impl Screen {
                 .ok_or(Error::NotFound)
         };
         Ok(match operation {
-            "order-stock" | "delivery-stock" | "receipt-stock" | "return-stock" => {
+            "order-stock" | "delivery-stock" | "receipt-stock" | "receipt-warning"
+            | "return-stock" => {
                 use crate::stock_status::StockRecord;
                 Self::Status(stock_status::Panel {
                     record: match operation {
-                        "receipt-stock" => StockRecord::Receipt,
+                        "receipt-stock" | "receipt-warning" => StockRecord::Receipt,
                         "return-stock" => StockRecord::Return,
                         "delivery-stock" => StockRecord::Delivery,
                         _ => StockRecord::Order,
                     },
                     company: record("company_id")?,
                     id: record("id")?,
+                    header: operation == "receipt-warning",
                     anchor: path.get("panel").cloned().ok_or(Error::NotFound)?,
                 })
             }
@@ -597,7 +600,7 @@ impl Screen {
         ctx: &Ctx<'_>,
         credential: &str,
         value: &Value,
-    ) -> Result<()> {
+    ) -> Result<Option<(StatusKind, String)>> {
         match self {
             Self::Units(page) => page.event(db, ctx, credential, value).await,
             Self::MaterialTypes(page) => page.event(db, ctx, credential, value).await,
@@ -605,12 +608,13 @@ impl Screen {
             Self::Conversions(page) => page.event(db, ctx, credential, value).await,
             Self::Valuation(page) => page.event(db, ctx, credential, value).await,
             Self::Closings(page) => page.event(db, ctx, credential, value).await,
-            Self::Status(_) => Ok(()),
+            Self::Status(panel) => return panel.retry(db, ctx, credential, value).await.map(Some),
             Self::Stock(page) => page.event(db, ctx, credential, value).await,
             Self::Movement(page) => page.event(db, ctx, credential, value).await,
             Self::Lots(page) => page.event(db, ctx, credential, value).await,
             Self::Lot(page) => page.event(db, ctx, credential, value).await,
-        }
+        }?;
+        Ok(None)
     }
 
     async fn render(&mut self, db: &bilibi_database::Db, ctx: &Ctx<'_>) -> Result<String> {
@@ -648,25 +652,39 @@ struct Mounted {
 }
 
 impl LiveState<Scope, Error> for Mounted {
+    fn subscriptions(&mut self) -> Vec<bilibi_ui::page::Subscription> {
+        match &self.screen {
+            Screen::Status(panel) if panel.record.purchase() => (),
+            Screen::Stock(_) => (),
+            _ => return Vec::new(),
+        }
+        vec![bilibi_ui::page::Subscription {
+            receiver: self.pages.inventory.receipt_updates.subscribe(),
+        }]
+    }
+
     fn update<'a>(&'a mut self, request: LiveRequest<'a, Scope>) -> LiveFuture<'a, Error> {
         Box::pin(async move {
             let ctx = Ctx::new(&self.pages, request.scope);
             if ctx.desk.is_none() && !matches!(self.screen, Screen::Status(_)) {
                 return Err(Error::Unauthorized);
             }
+            let mut notice = None;
             match request.input {
                 LiveInput::Refresh => self.screen.refresh(request.db, &ctx).await?,
                 LiveInput::Params(query) => self.screen.params(request.db, &ctx, query).await?,
                 LiveInput::Event(value) => {
-                    self.screen
+                    notice = self
+                        .screen
                         .event(request.db, &ctx, request.credential, value)
-                        .await?
+                        .await?;
                 }
             }
             let html = self.screen.render(request.db, &ctx).await?;
             Ok(LiveBody {
                 html,
                 query: self.screen.query(),
+                notice,
                 ..LiveBody::default()
             })
         })
@@ -682,9 +700,8 @@ impl Page<Scope, Error> for Pages {
             "conversions" => "Conversions",
             "valuation" => "Inventory valuation",
             "closings" => "Period closings",
-            "stock" | "order-stock" | "delivery-stock" | "receipt-stock" | "return-stock" => {
-                "Stock"
-            }
+            "stock" | "order-stock" | "delivery-stock" | "receipt-stock" | "receipt-warning"
+            | "return-stock" => "Stock",
             "movement" => "Stock movement",
             "lots" => "Lots",
             "lot" => "Lot or unit",
@@ -769,7 +786,7 @@ impl Page<Scope, Error> for Pages {
 fn on_another_record(operation: &str) -> bool {
     matches!(
         operation,
-        "order-stock" | "delivery-stock" | "receipt-stock" | "return-stock"
+        "order-stock" | "delivery-stock" | "receipt-stock" | "receipt-warning" | "return-stock"
     )
 }
 

@@ -445,11 +445,26 @@ async fn receipt_rows(
             row.reason = None;
             row.rejection_reason = None;
             row.exception_message = (row.status == PurchaseReceiptStatus::Exception).then(|| {
-                receipt_action(row.exception_code.as_deref().unwrap_or_default()).to_owned()
+                receipt_reason(
+                    row.exception_code.as_deref().unwrap_or_default(),
+                    row.event_item_ref.as_deref(),
+                )
             });
         }
     }
     Ok((rows, total.max(0) as u64))
+}
+
+/// For readers without valuation access, name the order code without quoting
+/// the raw error. The catalogue may have changed since the last attempt.
+pub(crate) fn receipt_reason(code: &str, sku: Option<&str>) -> String {
+    match (code, sku) {
+        ("item_unresolved", Some(sku)) => format!("No material matched SKU {sku}."),
+        ("item_unresolved", None) => "No material matched the order line.".into(),
+        ("material_not_found", Some(sku)) => format!("Item {sku} was not a stocked material."),
+        ("material_retired", Some(sku)) => format!("Material {sku} was retired."),
+        _ => receipt_action(code).to_owned(),
+    }
 }
 
 pub(crate) fn receipt_action(code: &str) -> &'static str {

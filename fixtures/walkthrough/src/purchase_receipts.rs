@@ -1552,7 +1552,25 @@ async fn main() -> Result<(), Error> {
         "stock exceptions tab renders open exceptions",
         stock_html.contains("receiving-exceptions-table")
             && stock_html.contains("PENDING-MAP-SKU")
+            && stock_html.contains("search=PENDING-MAP-SKU")
+            && stock_html.contains("Retry stock posting")
             && stock_html.contains("Purchase return #2"),
+    )?;
+    let receipt = HashMap::from([
+        ("company_id".into(), "1".into()),
+        ("id".into(), "10".into()),
+        ("panel".into(), "receipt-panel".into()),
+    ]);
+    let warning = open_page(db, &pages, &manager, "receipt-warning", &receipt, &none).await?;
+    let details = open_page(db, &pages, &manager, "receipt-stock", &receipt, &none).await?;
+    check(
+        "the receipt points to the failed line and offers the missing material and a retry",
+        warning.contains("Line 1 not added to stock")
+            && warning.contains("#receipt-stock-details")
+            && details.contains("No material matched SKU PENDING-MAP-SKU.")
+            && details.contains("search=PENDING-MAP-SKU")
+            && details.contains("Retry stock posting")
+            && details.contains(&format!("retry-exception-{}", r10.id)),
     )?;
     // The panel on Purchasing's return page: posted, held, and a return that
     // Inventory never heard of.

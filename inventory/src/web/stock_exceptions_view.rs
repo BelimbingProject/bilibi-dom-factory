@@ -119,6 +119,8 @@ pub(super) async fn render_tab(
         .iter()
         .map(|row| render_row(row, &display, catalog, framed, compact, rights))
         .collect::<Result<Vec<_>>>()?;
+    let has_actions =
+        can_dismiss || rights.post || rows.iter().any(|row| !row.actions.as_str().is_empty());
 
     let empty = if !list.search.trim().is_empty() || !status_filter.is_empty() {
         let mut empty = EmptyState::missing(
@@ -152,7 +154,7 @@ pub(super) async fn render_tab(
     table.suggestions = exceptions.columns.flex_suggestions();
     table.caption = "Purchase receiving log";
     table.framed = false;
-    table.actions = can_dismiss || rights.post;
+    table.actions = has_actions;
     if exceptions.rows.is_empty() {
         table.empty = Some(TableEmpty::State(empty));
     }
@@ -260,26 +262,28 @@ fn render_row(
             can_dismiss
         };
         let mut row_actions = Vec::new();
+        if let Some(link) = super::receipt_stock::material_link(
+            row.company_id,
+            row.exception_code.as_deref().unwrap_or_default(),
+            row.event_item_ref.as_deref(),
+        )? {
+            row_actions.push(link);
+        }
         let auto_retry = rights.post && row.kind == PurchaseReceiptKind::Receipt;
         if can_retry || auto_retry {
-            row_actions.push(render(IconButton {
-                id: &format!("retry-exception-{id_str}"),
-                event: if can_retry {
+            row_actions.push(super::receipt_stock::retry_button(
+                row.id,
+                if can_retry {
                     "retry_purchase_receipt"
                 } else {
                     "retry_stock_line"
                 },
-                name: "id",
-                value: &id_str,
-                ..IconButton::new(
-                    "arrow-path",
-                    if row.kind == PurchaseReceiptKind::Return {
-                        "Retry purchase return"
-                    } else {
-                        "Retry receipt"
-                    },
-                )
-            })?);
+                if row.kind == PurchaseReceiptKind::Return {
+                    "Retry purchase return"
+                } else {
+                    "Retry stock posting"
+                },
+            )?);
         }
         if can_post_retry && row.moves_stock() {
             row_actions.push(render(IconButton {
@@ -300,7 +304,7 @@ fn render_row(
             })?);
         }
         if !row_actions.is_empty() {
-            flex.actions = buttons(row_actions)?;
+            flex.actions = render(bilibi_ui::Cluster { parts: row_actions })?;
         }
     }
 

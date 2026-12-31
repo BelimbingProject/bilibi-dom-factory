@@ -88,3 +88,61 @@ impl Inventory {
         })
     }
 }
+
+/// Only facts safe for the receiving desk. In particular, never carry a
+/// worker's free-form error, which may quote a price or a private note.
+pub(crate) struct ReceiptIssue {
+    pub id: i64,
+    pub receipt_number: i64,
+    pub line: i32,
+    pub description: String,
+    pub quantity: String,
+    pub unit: String,
+    pub code: String,
+    pub sku: Option<String>,
+    pub matched: bool,
+}
+
+impl Inventory {
+    pub(crate) async fn receipt_issues(
+        &self,
+        client: &(impl GenericClient + Sync),
+        scope: &Scope,
+        company: i64,
+        receipt: i64,
+    ) -> Result<Vec<ReceiptIssue>, Error> {
+        access::readable(client, scope, company).await?;
+        let rows = client
+            .query(
+                "SELECT id,receipt_number,line_number,description,received_quantity::text,
+                    unit_code,exception_code,event_item_ref,
+                    exception_code='item_unresolved' AND event_item_id IS NULL AND EXISTS (
+                        SELECT 1 FROM commerce_inventory_items i
+                        JOIN factory_inventory_materials m ON m.tenant_id=i.tenant_id
+                            AND m.company_id=i.company_id AND m.item_id=i.id
+                        WHERE i.tenant_id=$1 AND i.company_id=$2
+                            AND i.sku=upper(btrim(r.event_item_ref)) AND m.retired_at IS NULL
+                    )
+             FROM factory_inventory_purchase_receipts r
+             WHERE tenant_id=$1 AND company_id=$2 AND receipt_id=$3
+               AND kind='receipt' AND status='exception' AND received_quantity>0
+             ORDER BY line_number",
+                &[&scope.tenant(), &company, &receipt],
+            )
+            .await?;
+        Ok(rows
+            .into_iter()
+            .map(|row| ReceiptIssue {
+                id: row.get(0),
+                receipt_number: row.get(1),
+                line: row.get(2),
+                description: row.get(3),
+                quantity: row.get(4),
+                unit: row.get(5),
+                code: row.get(6),
+                sku: row.get(7),
+                matched: row.get(8),
+            })
+            .collect())
+    }
+}

@@ -110,7 +110,14 @@ impl Handler for ReceivingWorker {
 
             match resolve::settle_in_worker(&mut tx, &self.0, scope, &row).await {
                 resolve::WorkerOutcome::Settled => match tx.commit().await {
-                    Ok(()) => Outcome::Completed,
+                    Ok(()) => {
+                        // Wake the receipt and Stock only after the new outcome is visible.
+                        let _ = self
+                            .0
+                            .receipt_updates
+                            .send(bilibi_ui::page::Change { tenant, user: None });
+                        Outcome::Completed
+                    }
                     Err(_) => Outcome::Retry("receiving_posting_unavailable"),
                 },
                 resolve::WorkerOutcome::Retry(reason) => {

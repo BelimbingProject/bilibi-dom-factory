@@ -147,6 +147,7 @@ pub struct Inventory {
     pub(crate) currencies: Arc<bilibi_currency::Currencies>,
     pub(crate) ports: Arc<bilibi_ports::Ports>,
     pub(crate) events: accounting_events::CostOutbox,
+    receipt_updates: tokio::sync::broadcast::Sender<bilibi_ui::page::Change>,
     /// The production posting authorities contributed at link time.
     pub(crate) authorities: Vec<&'static PostingAuthority>,
 }
@@ -305,6 +306,7 @@ inventory::submit! {
                     products: services.get(bilibi_product::SERVICE)?,
                     currencies: services.get(bilibi_currency::SERVICE)?,
                     ports: services.get(bilibi_ports::SERVICE)?,
+                    receipt_updates: tokio::sync::broadcast::channel(64).0,
                     events: accounting_events::CostOutbox {
                         events: services.get(bilibi_events::SERVICE)?,
                         queue: services.get(bilibi_queue::SERVICE)?,

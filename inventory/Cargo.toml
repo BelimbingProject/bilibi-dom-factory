@@ -31,6 +31,7 @@ rust_decimal.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 thiserror.workspace = true
+tokio.workspace = true
 tokio-postgres.workspace = true
 
 [dev-dependencies]
@@ -38,4 +39,3 @@ axum.workspace = true
 bilibi-database-pool.workspace = true
 bilibi-walkthrough-fixture = { path = "../../../../fixtures/walkthrough" }
 bilibi-web.workspace = true
-tokio.workspace = true
