@@ -260,26 +260,28 @@ fn render_row(
             can_dismiss
         };
         let mut row_actions = Vec::new();
+        if let Some(link) = super::receipt_stock::material_link(
+            row.company_id,
+            row.exception_code.as_deref().unwrap_or_default(),
+            row.event_item_ref.as_deref(),
+        )? {
+            row_actions.push(link);
+        }
         let auto_retry = rights.post && row.kind == PurchaseReceiptKind::Receipt;
         if can_retry || auto_retry {
-            row_actions.push(render(IconButton {
-                id: &format!("retry-exception-{id_str}"),
-                event: if can_retry {
+            row_actions.push(super::receipt_stock::retry_button(
+                row.id,
+                if can_retry {
                     "retry_purchase_receipt"
                 } else {
                     "retry_stock_line"
                 },
-                name: "id",
-                value: &id_str,
-                ..IconButton::new(
-                    "arrow-path",
-                    if row.kind == PurchaseReceiptKind::Return {
-                        "Retry purchase return"
-                    } else {
-                        "Retry receipt"
-                    },
-                )
-            })?);
+                if row.kind == PurchaseReceiptKind::Return {
+                    "Retry purchase return"
+                } else {
+                    "Retry stock posting"
+                },
+            )?);
         }
         if can_post_retry && row.moves_stock() {
             row_actions.push(render(IconButton {
@@ -300,7 +302,7 @@ fn render_row(
             })?);
         }
         if !row_actions.is_empty() {
-            flex.actions = buttons(row_actions)?;
+            flex.actions = render(bilibi_ui::Cluster { parts: row_actions })?;
         }
     }
 

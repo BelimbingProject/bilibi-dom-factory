@@ -1,9 +1,16 @@
-//! A read-only record panel. The actions live on the shared Stock tabs.
-use super::{link, render, text, Ctx};
+//! Stock summaries on the source records, with line-level recovery on receipts.
+use super::{link, receipt_stock, render, text, Ctx};
 use crate::{contributions, stock_status::StockRecord};
 use askama::Template;
 use bilibi_database::{Db, Error, Result};
-use bilibi_ui::Card;
+use bilibi_ui::{Button, Card, Html, StatusKind};
+
+#[derive(Template)]
+#[template(path = "receipt_stock.html")]
+struct ReceiptStock<'a> {
+    anchor: &'a str,
+    parts: Vec<Html>,
+}
 
 /// What the panel shows when it has nothing to say.
 #[derive(Template)]
@@ -14,6 +21,7 @@ struct Empty<'a> {
 
 pub(super) struct Panel {
     pub record: StockRecord,
+    pub header: bool,
     pub company: i64,
     pub id: i64,
     /// The host's element for this panel. Every render, empty or not, keeps
@@ -44,6 +52,73 @@ impl Panel {
         };
         if status.posted + status.waiting == 0 {
             return self.empty();
+        }
+        if self.header {
+            if status.reversed || status.action.is_none() {
+                return self.empty();
+            }
+            return Button {
+                id: &self.anchor,
+                href: "#receipt-stock-details",
+                body: text("Stock not added"),
+                ..Button::default()
+            }
+            .render()
+            .map_err(|_| Error::Internal);
+        }
+        if matches!(self.record, StockRecord::Receipt) && !status.reversed && status.waiting > 0 {
+            let issues = self.issues(db, ctx).await?;
+            let post = ctx
+                .can_in(db, Some(self.company), contributions::STOCK_POST)
+                .await?;
+            let mut parts = Vec::new();
+            if !issues.is_empty() {
+                let count = issues.len();
+                let unit = if count == 1 { "line" } else { "lines" };
+                parts.push(bilibi_ui::status_badge(
+                    bilibi_ui::BadgeKind::Danger,
+                    &format!("{count} {unit} not added to stock"),
+                ));
+                let can_create = ctx.desk == Some(self.company)
+                    && ctx.can(db, contributions::CATALOG_MANAGE).await?
+                    && ctx.can(db, contributions::ITEM_CREATE).await?;
+                for line in &issues {
+                    parts.push(receipt_stock::issue(
+                        line,
+                        self.company,
+                        post,
+                        ctx.desk.is_some(),
+                        can_create,
+                    )?);
+                }
+                if !post {
+                    parts.push(text("Ask Warehouse to retry the receipt."));
+                }
+                if ctx.desk.is_some()
+                    && (post || ctx.can(db, contributions::VALUATION_VIEW).await?)
+                {
+                    parts.push(link(
+                        "Receiving exceptions",
+                        &format!(
+                            "/factory/stock?company={}&tab=exceptions&search={}",
+                            self.company, issues[0].receipt_number
+                        ),
+                    )?);
+                }
+            }
+            if status.waiting > issues.len() as i64 {
+                parts.push(text("Stock posting in progress."));
+            }
+            if status.posted > 0 {
+                let unit = if status.posted == 1 { "line" } else { "lines" };
+                parts.push(text(&format!("{} {unit} added to stock", status.posted)));
+            }
+            return ReceiptStock {
+                anchor: &self.anchor,
+                parts,
+            }
+            .render()
+            .map_err(|_| Error::Internal);
         }
         let mut summary = Vec::new();
         if status.posted > 0 {
@@ -99,6 +174,39 @@ impl Panel {
             ..Card::default()
         })?;
         Ok(html.as_str().to_owned())
+    }
+
+    async fn issues(
+        &self,
+        db: &Db,
+        ctx: &Ctx<'_>,
+    ) -> Result<Vec<crate::stock_status::ReceiptIssue>> {
+        let client = db.get().await?;
+        ctx.inventory()
+            .receipt_issues(&**client, ctx.scope, self.company, self.id)
+            .await
+            .map_err(|_| Error::Internal)
+    }
+
+    pub(super) async fn retry(
+        &self,
+        db: &mut Db,
+        ctx: &Ctx<'_>,
+        credential: &str,
+        value: &serde_json::Value,
+    ) -> Result<(StatusKind, String)> {
+        if self.header
+            || !matches!(self.record, StockRecord::Receipt)
+            || super::event(value)? != "retry_stock_line"
+        {
+            return Err(Error::Invalid);
+        }
+        let id = super::record_id(value).ok_or(Error::Invalid)?;
+        // Panel paths are host-owned. Never accept a row from another receipt.
+        if !self.issues(db, ctx).await?.iter().any(|line| line.id == id) {
+            return Ok((StatusKind::Error, bilibi_ui::stale_record().into()));
+        }
+        receipt_stock::retry(db, ctx, credential, self.company, "receipt", id).await
     }
 
     fn empty(&self) -> Result<String> {

@@ -120,6 +120,23 @@ impl Materials {
             .map_err(|_| Error::Internal)?,
         };
         page.load(db, ctx).await?;
+        // A receipt can point straight at a missing SKU. Only open the
+        // creator at this desk, and never offer a duplicate after a fix.
+        if query.get("new").is_some_and(|new| new == "1")
+            && !page.list.search.is_empty()
+            && query.get("company").and_then(|id| id.parse().ok()) == Some(ctx.company())
+            && ctx.can(db, crate::contributions::CATALOG_MANAGE).await?
+            && ctx.can(db, crate::contributions::ITEM_CREATE).await?
+            && ctx
+                .inventory()
+                .get_material_by_sku(db, ctx.scope, ctx.company(), &page.list.search)
+                .await
+                .map_err(|_| Error::Internal)?
+                .is_none()
+        {
+            page.edit = Edit::New;
+            page.form.sku.clone_from(&page.list.search);
+        }
         Ok(page)
     }
 

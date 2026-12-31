@@ -1,0 +1,6 @@
+{% import "components.html" as ui %}
+<div id="{{ anchor }}" data-target="{{ anchor }}">
+{% call ui::card(id="receipt-stock-details",title="Stock") %}
+{% call ui::stack(parts=parts) %}{% endcall %}
+{% endcall %}
+</div>

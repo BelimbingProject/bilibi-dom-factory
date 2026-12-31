@@ -254,6 +254,15 @@ stock_panel!(
     "receipt-stock",
     Access::Capability(CONFIGURATION_VIEW)
 );
+// The receipt places its detail panels below history. Keep a jump to
+// unposted lines beside the receipt number, including on a phone.
+inventory::submit! { Contribution::new(EMBEDS, "factory/inventory.receipt_warning", provenance!(), &Embed {
+    slot: "record.receiving_receipt.actions",
+    context: EmbedContext::Record {kind:"supply_chain/receiving.receipt"},
+    service: crate::web::SERVICE,
+    operation: "receipt-warning",
+    access: Access::Capability(CONFIGURATION_VIEW),
+}) }
 stock_panel!(
     "factory/inventory.return_stock",
     "supply_chain/purchasing.return",

@@ -739,13 +739,6 @@ impl Stock {
             "retry_stock_line" => {
                 let company = self.active_company(ctx.desk).ok_or(Error::Invalid)?;
                 let id = super::record_id(value).ok_or(Error::Invalid)?;
-                if !ctx
-                    .can_in(db, Some(company), crate::contributions::STOCK_POST)
-                    .await?
-                {
-                    self.notice.denied("retry stock posting");
-                    return Ok(());
-                }
                 let kind = if self.is_shortages_tab() {
                     "delivery"
                 } else if self.is_exceptions_tab() {
@@ -753,19 +746,12 @@ impl Stock {
                 } else {
                     return Err(Error::Invalid);
                 };
-                let input = serde_json::json!({"company_id":company,"kind":kind,"id":id});
-                match super::submit(
-                    ctx,
-                    db,
-                    credential,
-                    "retry_stock_line",
-                    crate::agent_receiving::RETRY_STOCK_LINE,
-                    &input,
-                )
-                .await?
-                {
-                    Ok(_) => self.notice.saved("Stock posting queued."),
-                    Err(message) => self.notice.say(&message),
+                let (status, message) =
+                    super::receipt_stock::retry(db, ctx, credential, company, kind, id).await?;
+                if status == bilibi_ui::StatusKind::Error {
+                    self.notice.say(&message);
+                } else {
+                    self.notice.saved(&message);
                 }
                 self.load(db, ctx).await?;
             }
