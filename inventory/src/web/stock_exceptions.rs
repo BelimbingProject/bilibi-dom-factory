@@ -315,7 +315,10 @@ impl ReceivingExceptions {
             notice.say("Select a company to manage receiving exceptions.");
             return Ok(false);
         };
-        if !is_location_event && !ctx.can(db, crate::contributions::VALUATION_VIEW).await? {
+        if !is_location_event
+            && (!ctx.can(db, crate::contributions::VALUATION_VIEW).await?
+                || !ctx.can_enter_costs(db).await?)
+        {
             self.resolve_modal = None;
             self.acknowledge_modal = None;
             notice.denied(

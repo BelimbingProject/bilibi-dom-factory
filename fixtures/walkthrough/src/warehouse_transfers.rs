@@ -25,6 +25,8 @@ use serde_json::{json, Value};
 use std::{collections::HashMap, str::FromStr, sync::Arc, time::Duration};
 use tokio_postgres::Transaction;
 
+mod desks;
+
 bilibi_walkthrough_fixture::inventory::submit! {
     bilibi_walkthrough_fixture::registry::Module {
         id: "supply_chain/warehouse",
@@ -87,23 +89,37 @@ bilibi_walkthrough_fixture::inventory::submit! {
             verbs: &[],
             capabilities: &[] as &[CapabilityDefinition],
             system_principals: &[],
-            roles: &[RoleDefinition {
-                code: "manager",
-                name: "manager",
-                description: "Walkthrough fixture role",
-                grant_all: false,
-                capabilities: &[
-                    "factory.inventory.configuration.view",
-                    "factory.inventory.configuration.manage",
-                    "factory.inventory.catalog.manage",
-                    "factory.inventory.stock.post",
-                    "factory.inventory.valuation.view",
-                    "commerce.inventory.item.create",
-                    "commerce.inventory.item.update",
-                    "commerce.inventory.item.view",
-                    "commerce.inventory.item.list",
-                ],
-            }],
+            roles: &[
+                RoleDefinition {
+                    code: "manager",
+                    name: "manager",
+                    description: "Walkthrough fixture role",
+                    grant_all: false,
+                    capabilities: &[
+                        "factory.inventory.configuration.view",
+                        "factory.inventory.configuration.manage",
+                        "factory.inventory.valuation.manage",
+                        "factory.inventory.catalog.manage",
+                        "factory.inventory.stock.post",
+                        "factory.inventory.valuation.view",
+                        "commerce.inventory.item.create",
+                        "commerce.inventory.item.update",
+                        "commerce.inventory.item.view",
+                        "commerce.inventory.item.list",
+                    ],
+                },
+                RoleDefinition {
+                    code: "viewer",
+                    name: "viewer",
+                    description: "Transfer operator without valuation.manage",
+                    grant_all: false,
+                    capabilities: &[
+                        "factory.inventory.configuration.view",
+                        "factory.inventory.configuration.manage",
+                        "factory.inventory.stock.post",
+                    ],
+                },
+            ],
         },
     )
 }
@@ -479,6 +495,7 @@ async fn main() -> Result<(), Error> {
     let mut unit = pool.open();
     let db = &mut unit;
     bilibi_walkthrough_fixture::install(db).await?;
+    desks::assign_viewer_and_manager(db, &[]).await?;
     let origin = std::env::var("APP_ORIGIN").unwrap_or_else(|_| "http://localhost:35594".into());
     let app: &'static bilibi_web::App = Box::leak(Box::new(bilibi_web::App::new(&pool, &origin)?));
     app.step_up.set_enforced(false);
@@ -513,6 +530,7 @@ async fn main() -> Result<(), Error> {
 
     let manager_actor = login_actor(db, app, "manager@example.test").await?;
     let manager = manager_actor.scope.clone();
+    let transfer_operator = login_actor(db, app, "viewer@example.test").await?;
     let admin = login(db, app, "admin@example.test").await?;
 
     // Grant domain-events and factory-inventory system principals in tenant 1.
@@ -1524,10 +1542,41 @@ async fn main() -> Result<(), Error> {
         "late shipment posts into transit",
         late_ship.status == WarehouseTransferStatus::Posted,
     )?;
+    let typed_cost_refused = inventory
+        .record_correction(
+            db,
+            &transfer_operator.scope,
+            1,
+            &PostingRequest {
+                request_id: "wt-operator-typed-cost".into(),
+                evidence: "Typed cost without valuation.manage".into(),
+                reason: Some("Count variance".into()),
+                corrects_transaction_id: late_ship.transaction_id,
+                lines: vec![StockLine {
+                    item_id: mat_bulk.item_id,
+                    location_id: Some(loc_transit),
+                    quantity: dec("-1"),
+                    observation: Observation::Counted,
+                    unit_cost: Some(dec("15.00")),
+                    ..StockLine::default()
+                }],
+                ..PostingRequest::default()
+            },
+        )
+        .await;
+    check(
+        "transfer operator without valuation.manage cannot type a correction cost",
+        matches!(
+            typed_cost_refused,
+            Err(bilibi_factory_inventory::Error::Access(
+                bilibi_database::Error::Forbidden
+            ))
+        ),
+    )?;
     let retried_close = review_and_commit(
         plans,
         db,
-        &manager_actor,
+        &transfer_operator,
         "factory.inventory.warehouse_transfer.retry",
         json!({
             "company_id": 1,
@@ -1536,7 +1585,7 @@ async fn main() -> Result<(), Error> {
     )
     .await?;
     check(
-        "held close posts on retry after shipment arrives",
+        "held close posts on retry without valuation.manage after shipment arrives",
         retried_close["record"]["status"] == "posted",
     )?;
     let ev_retried_close = cost_events_since(db, 1, cursor_held_close).await?;

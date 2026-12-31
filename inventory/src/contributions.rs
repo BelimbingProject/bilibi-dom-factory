@@ -27,6 +27,8 @@ pub(crate) const DELIVERY_VIEW: &str = "factory.inventory.delivery.view";
 pub(crate) const STOCK_POST: &str = "factory.inventory.stock.post";
 pub(crate) const PRODUCTION_POST: &str = "factory.inventory.production.post";
 pub(crate) const VALUATION_VIEW: &str = "factory.inventory.valuation.view";
+/// Type a cost, settle a cost basis, post landed costs and close a period.
+pub(crate) const VALUATION_MANAGE: &str = "factory.inventory.valuation.manage";
 
 const CAPABILITIES: &[&str] = &[
     ITEM_CREATE,
@@ -41,6 +43,7 @@ const CAPABILITIES: &[&str] = &[
     STOCK_POST,
     PRODUCTION_POST,
     VALUATION_VIEW,
+    VALUATION_MANAGE,
 ];
 
 /// The settings naming a company's item status vocabulary and default item
@@ -73,9 +76,11 @@ inventory::submit! { Contribution::new(VOCABULARY, "factory/inventory", provenan
     verbs: &["post"],
     capabilities: &[
         C::tenant(ITEM_CREATE), C::company(ITEM_LIST), C::tenant(ITEM_UPDATE),
-        C::company(ITEM_VIEW), C::tenant(MANAGE_ALL), C::company(CONFIGURATION_VIEW),
+        C::company(ITEM_VIEW), C::tenant(MANAGE_ALL), C::company(CONFIGURATION_VIEW).describe("See materials and stock quantities"),
         C::tenant(CONFIGURATION_MANAGE), C::tenant(CATALOG_MANAGE),
-        C::company(DELIVERY_VIEW), C::company(STOCK_POST), C::tenant(PRODUCTION_POST), C::tenant(VALUATION_VIEW),
+        C::company(DELIVERY_VIEW), C::company(STOCK_POST).describe("Record stock movements"),
+        C::tenant(PRODUCTION_POST).describe("Record production stock"), C::tenant(VALUATION_VIEW).describe("See stock costs and value"),
+        C::tenant(VALUATION_MANAGE).describe("Enter stock costs and close costing periods"),
     ],
     roles: &[
         RoleDefinition::extension("tenant_owner", CAPABILITIES),
@@ -99,11 +104,12 @@ inventory::submit! { Contribution::new(VOCABULARY, "factory/inventory", provenan
                 ITEM_LIST,
                 ITEM_VIEW,
                 VALUATION_VIEW,
+                VALUATION_MANAGE,
                 CONFIGURATION_MANAGE,
             ],
         },
     ],
-    system_principals: &[SystemPrincipalDefinition { name: DELIVERY_PRINCIPAL, capabilities: &[CONFIGURATION_MANAGE, STOCK_POST, bilibi_product::VIEW] }],
+    system_principals: &[SystemPrincipalDefinition { name: DELIVERY_PRINCIPAL, capabilities: &[CONFIGURATION_MANAGE, VALUATION_MANAGE, STOCK_POST, bilibi_product::VIEW] }],
 }) }
 // Ordinary business jobs: an administrator may maintain these accounts. Finance
 // stays unmarked, so an account holding it keeps the Owner's checks.

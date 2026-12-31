@@ -377,7 +377,7 @@ impl Valuation {
                 self.modal = None;
             }
             "open_cost_basis" => {
-                if !ctx.can_manage(db).await? {
+                if !ctx.can_enter_costs(db).await? {
                     self.notice.denied("settle cost basis");
                     return Ok(());
                 }
@@ -414,7 +414,7 @@ impl Valuation {
         credential: &str,
         value: &Value,
     ) -> Result<()> {
-        if !ctx.can_manage(db).await? {
+        if !ctx.can_enter_costs(db).await? {
             self.modal = None;
             self.notice.denied("settle cost basis");
             return Ok(());

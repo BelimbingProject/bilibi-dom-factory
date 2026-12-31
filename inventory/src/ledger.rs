@@ -393,6 +393,7 @@ pub(crate) enum PostingOrigin<'a> {
         source_entries: &'a [i64],
         override_amounts: Option<&'a [String]>,
     },
+    TransferClose,
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -417,6 +418,7 @@ pub(crate) async fn post(
         _ => (None, &[][..], None),
     };
     let custom_job = matches!(origin, Some(PostingOrigin::CustomJob));
+    let derived_cost = matches!(origin, Some(PostingOrigin::TransferClose));
     if let Some(PostingOrigin::Import(import)) = origin {
         import.authorize_on(tx.sql()).await?;
         if request
@@ -435,13 +437,16 @@ pub(crate) async fn post(
         )
         .await?;
         // Production Execution checks operator-supplied costs before adding
-        // its own derived WIP rates. Ordinary receipts have no such authority.
-        if kind == TransactionKind::Receipt
+        // its own derived WIP rates. Ordinary receipts and corrections have
+        // no such authority.
+        if !derived_cost
+            && (kind == TransactionKind::Receipt
+                || (kind == TransactionKind::Correction && authority.is_none()))
             && request
                 .all_lines()
                 .any(|line| line.unit_cost.is_some() || line.extended_cost.is_some())
         {
-            access::writable(tx.sql(), scope, company).await?;
+            access::cost_input(tx.sql(), scope, company).await?;
         }
     }
     let show_costs = access::show_costs(tx.sql(), scope).await?;

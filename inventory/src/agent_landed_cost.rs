@@ -3,7 +3,7 @@
 use crate::{
     agent_operations::{integer, inventory, limit, refuse},
     agent_valuation::instant,
-    contributions::{CONFIGURATION_MANAGE, VALUATION_VIEW},
+    contributions::{VALUATION_MANAGE, VALUATION_VIEW},
     landed_cost::{LandedCostEvent, LandedCostEventStatus},
 };
 use bilibi_agent_api::{
@@ -319,7 +319,7 @@ macro_rules! write {
             title: $title,
             summary: $summary,
             keywords: &["landed", "cost", "freight", "receipt", "exception", "wacd"],
-            capability: CONFIGURATION_MANAGE,
+            capability: VALUATION_MANAGE,
             input: $input,
             output: $output,
             handler: Handler::SafeWrite(&$handler),

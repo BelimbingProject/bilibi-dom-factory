@@ -50,7 +50,7 @@ bilibi_walkthrough_fixture::inventory::submit! {
                 grant_all: false,
                 capabilities: &[
                     "factory.inventory.configuration.view",
-                    "factory.inventory.configuration.manage",
+                    "factory.inventory.configuration.manage", "factory.inventory.valuation.manage",
                     "factory.inventory.catalog.manage",
                     "factory.inventory.stock.post",
                     "factory.inventory.production.post",

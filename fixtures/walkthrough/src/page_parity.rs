@@ -21,7 +21,7 @@ bilibi_walkthrough_fixture::inventory::submit! { Contribution::new(VOCABULARY, "
     roles: &[
         RoleDefinition {
             code: "manager", name: "manager", description: "Walkthrough fixture role", grant_all: false,
-            capabilities: &["factory.inventory.configuration.view", "factory.inventory.configuration.manage", "factory.inventory.catalog.manage", "factory.inventory.stock.post", "factory.inventory.valuation.view"],
+            capabilities: &["factory.inventory.configuration.view", "factory.inventory.configuration.manage", "factory.inventory.valuation.manage", "factory.inventory.catalog.manage", "factory.inventory.stock.post", "factory.inventory.valuation.view"],
         },
         RoleDefinition {
             code: "viewer", name: "viewer", description: "Walkthrough fixture role", grant_all: false,

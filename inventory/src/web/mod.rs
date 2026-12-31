@@ -151,6 +151,11 @@ impl<'a> Ctx<'a> {
     async fn can_manage(&self, db: &bilibi_database::Db) -> Result<bool> {
         self.can(db, CONFIGURATION_MANAGE).await
     }
+
+    /// May type a cost, settle one, or close a period.
+    async fn can_enter_costs(&self, db: &bilibi_database::Db) -> Result<bool> {
+        self.can(db, crate::contributions::VALUATION_MANAGE).await
+    }
 }
 
 /// The page write and the agent write. The contract rechecks the capability

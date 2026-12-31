@@ -15,6 +15,8 @@ pub(crate) const VIEW: &str = "factory.production-execution.configuration.view";
 pub(crate) const COMPLETE: &str = "factory.production-execution.operation.complete";
 /// Creating orders and controlling their lifecycle.
 pub(crate) const MANAGE: &str = "factory.production-execution.configuration.manage";
+/// Inventory's permission to type a cost; production never posts one without it.
+pub(crate) const ENTER_COSTS: &str = "factory.inventory.valuation.manage";
 /// Completing an operation from a historical source.
 pub(crate) const IMPORT: &str = "factory.production-execution.import";
 /// Accepting an imported order as local work, or withdrawing that.

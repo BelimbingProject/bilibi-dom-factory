@@ -1,6 +1,7 @@
 //! Authorize the explicit operating company before reading or locking it.
 //! Catalog maintenance, stock movements and production postings have separate
-//! grants. Inventory configuration retains adjustments and financial writes.
+//! grants, and so do seeing costs and entering them. Inventory configuration
+//! retains adjustments, settings and exception queues.
 use crate::{
     contributions::{CONFIGURATION_MANAGE, CONFIGURATION_VIEW},
     error::{company, Error},
@@ -110,12 +111,39 @@ pub(crate) async fn valuation(
     .await
 }
 
+/// Type a cost the ledger will book.
+pub(crate) async fn cost_input(
+    client: &(impl GenericClient + Sync),
+    scope: &Scope,
+    company_id: i64,
+) -> Result<(), Error> {
+    writable_for(
+        client,
+        scope,
+        company_id,
+        crate::contributions::VALUATION_MANAGE,
+    )
+    .await
+}
+
+/// Settle costs and close periods, which needs their figures in view.
 pub(crate) async fn valuation_writable(
     client: &(impl GenericClient + Sync),
     scope: &Scope,
     company_id: i64,
 ) -> Result<(), Error> {
     valuation(client, scope, company_id).await?;
+    cost_input(client, scope, company_id).await
+}
+
+/// Resolve or dismiss a priced exception: it books (or drops) a cost and
+/// changes stock records, so it needs both.
+pub(crate) async fn priced_exception_writable(
+    client: &(impl GenericClient + Sync),
+    scope: &Scope,
+    company_id: i64,
+) -> Result<(), Error> {
+    valuation_writable(client, scope, company_id).await?;
     writable(client, scope, company_id).await
 }
 

@@ -60,7 +60,7 @@ bilibi_walkthrough_fixture::inventory::submit! {
                     grant_all: false,
                     capabilities: &[
                         "factory.inventory.configuration.view",
-                        "factory.inventory.configuration.manage",
+                        "factory.inventory.configuration.manage", "factory.inventory.valuation.manage",
                         "factory.inventory.catalog.manage",
                         "factory.inventory.stock.post",
                         "factory.inventory.production.post",
@@ -5675,7 +5675,7 @@ async fn main() -> Result<(), BoxError> {
         )
         .await?;
     check(
-        "cost_basis.record plan preview and commit succeed with valuation.view and configuration.manage",
+        "cost_basis.record plan preview and commit succeed with valuation.view and valuation.manage",
         manage_only_review["valid"] == true
             && manage_only_review["results"][0]["valid"] == true
             && eq_dec(

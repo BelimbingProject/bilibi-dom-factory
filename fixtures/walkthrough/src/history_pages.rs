@@ -44,6 +44,7 @@ const WRITES: &[&str] = &[
     "factory.inventory.catalog.manage",
     "factory.inventory.stock.post",
     "factory.inventory.valuation.view",
+    "factory.inventory.valuation.manage",
     "factory.inventory.production.post",
     "commerce.inventory.item.create",
     "commerce.inventory.item.update",

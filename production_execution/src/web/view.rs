@@ -367,6 +367,19 @@ impl Floor {
     }
     fn waste_correction(&self) -> Result<Html> {
         let d = &self.correction_draft;
+        let cost = if self.allowed.contains(caps::ENTER_COSTS) {
+            numeric(
+                s::field(
+                    "correction",
+                    "extended_cost",
+                    "Total cost if quantity changes",
+                    d,
+                ),
+                "decimal",
+            )
+        } else {
+            hidden("correction", "extended_cost", d)
+        };
         let form = s::render(s::FormView {
             id: "wastage-correction-form",
             event: "save_wastage_correction",
@@ -383,15 +396,7 @@ impl Floor {
                     .required(),
                     "decimal",
                 ),
-                numeric(
-                    s::field(
-                        "correction",
-                        "extended_cost",
-                        "Total cost if quantity changes",
-                        d,
-                    ),
-                    "decimal",
-                ),
+                cost,
                 s::select(
                     "correction",
                     "reason_id",

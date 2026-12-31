@@ -18,16 +18,17 @@ use std::collections::HashMap;
 pub(super) struct ExceptionRights {
     pub(super) manage: bool,
     pub(super) costs: bool,
+    pub(super) enters_costs: bool,
     pub(super) post: bool,
 }
 
 impl ExceptionRights {
     pub(super) fn can_dismiss_priced(self) -> bool {
-        self.manage && self.costs
+        self.manage && self.costs && self.enters_costs
     }
 
     pub(super) fn can_post_priced(self) -> bool {
-        self.manage && self.costs && self.post
+        self.can_dismiss_priced() && self.post
     }
 
     pub(super) fn can_post_transfer(self) -> bool {
@@ -39,6 +40,7 @@ pub(super) async fn render(page: &mut Stock, db: &Db, ctx: &Ctx<'_>) -> Result<S
     let manage = ctx.can_manage(db).await?;
     let post = ctx.can(db, crate::contributions::STOCK_POST).await?;
     let costs = ctx.can(db, crate::contributions::VALUATION_VIEW).await?;
+    let enters_costs = ctx.can_enter_costs(db).await?;
     let stock_post = ctx
         .can_in(
             db,
@@ -163,6 +165,7 @@ pub(super) async fn render(page: &mut Stock, db: &Db, ctx: &Ctx<'_>) -> Result<S
         let rights = ExceptionRights {
             manage,
             costs,
+            enters_costs,
             post: ctx
                 .can_in(
                     db,
@@ -210,6 +213,7 @@ pub(super) async fn render(page: &mut Stock, db: &Db, ctx: &Ctx<'_>) -> Result<S
         let rights = ExceptionRights {
             manage,
             costs,
+            enters_costs,
             post: ctx
                 .can_in(
                     db,
@@ -247,6 +251,7 @@ pub(super) async fn render(page: &mut Stock, db: &Db, ctx: &Ctx<'_>) -> Result<S
         let rights = ExceptionRights {
             manage,
             costs,
+            enters_costs,
             post: ctx
                 .can_in(
                     db,
@@ -299,7 +304,7 @@ pub(super) async fn render(page: &mut Stock, db: &Db, ctx: &Ctx<'_>) -> Result<S
                 ctx,
                 &page.list,
                 page.framed,
-                manage && costs,
+                costs && enters_costs,
             )
             .await?,
         );
@@ -373,7 +378,11 @@ pub(super) async fn render(page: &mut Stock, db: &Db, ctx: &Ctx<'_>) -> Result<S
     body.push(&movements(page, db, ctx, can_post, &allowed).await?);
     if can_post {
         if let Some(form) = &page.posting {
-            body.push(&posting_view::posting_modal(form, &page.catalog, manage)?);
+            body.push(&posting_view::posting_modal(
+                form,
+                &page.catalog,
+                enters_costs,
+            )?);
         }
         if let Some(form) = &page.location {
             body.push(&posting_view::location_modal(form)?);

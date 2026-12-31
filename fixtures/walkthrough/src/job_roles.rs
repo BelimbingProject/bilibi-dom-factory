@@ -612,6 +612,63 @@ async fn main() -> Result<(), Error> {
         .set_direct(
             db,
             &admin,
+            finance.user(),
+            "factory.inventory.valuation.manage",
+            Some(Direct::Deny),
+        )
+        .await?;
+    stock
+        .get_material_valuation(db, &finance, 1, raw, None)
+        .await?;
+    denied(
+        "settling a cost basis with only the view of costs",
+        stock.record_cost_basis(db, &finance, 1, &basis).await,
+    );
+    denied(
+        "closing a period with only the view of costs",
+        stock
+            .close_period(
+                db,
+                &finance,
+                1,
+                &ClosePeriodRequest {
+                    request_id: "month".into(),
+                    period_year: 2026,
+                    period_month: 1,
+                    ..Default::default()
+                },
+            )
+            .await,
+    );
+    denied(
+        "typing a cost on a stock count without the permission to enter costs",
+        stock
+            .record_correction(
+                db,
+                &finance,
+                1,
+                &PostingRequest {
+                    request_id: "priced-count".into(),
+                    corrects_transaction_id: Some(received.id),
+                    reason: Some("Count".into()),
+                    ..receipt.clone()
+                },
+            )
+            .await,
+    );
+    grants
+        .set_direct(
+            db,
+            &admin,
+            finance.user(),
+            "factory.inventory.valuation.manage",
+            None,
+        )
+        .await?;
+    grants
+        .set_direct(
+            db,
+            &admin,
             warehouse.user(),
             "factory.inventory.stock.post",
             Some(Direct::Deny),

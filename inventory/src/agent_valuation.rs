@@ -7,7 +7,7 @@ use crate::{
         company_schema, id_schema, integer, inventory, limit, limit_schema, location_json, object,
         one, optional, refuse, unit_json,
     },
-    contributions::{CONFIGURATION_MANAGE, VALUATION_VIEW},
+    contributions::{VALUATION_MANAGE, VALUATION_VIEW},
     ClosePeriodRequest, ClosingLine, ClosingPreview, ClosingPreviewLine, CostBasisRequest,
     CostEntry, CostEntryFilter, CostEntryKind, Decimal, LocationValuation, MaterialValuation,
     MaterialValuationDetail, PeriodClosing, PeriodClosingSummary, PlannedCostAdjustment,
@@ -700,7 +700,7 @@ macro_rules! read {
 }
 macro_rules! write {
     ($key:literal, $title:literal, $summary:literal, [$($keyword:literal),*], $input:ident, $output:ident, $handler:expr) => {
-        Operation { key:$key, title:$title, summary:$summary, keywords:&[$($keyword),*], capability:CONFIGURATION_MANAGE, input:$input, output:$output, handler:Handler::SafeWrite(&$handler), channels:Channels::Every, step_up:&[] }
+        Operation { key:$key, title:$title, summary:$summary, keywords:&[$($keyword),*], capability:VALUATION_MANAGE, input:$input, output:$output, handler:Handler::SafeWrite(&$handler), channels:Channels::Every, step_up:&[] }
     };
 }
 

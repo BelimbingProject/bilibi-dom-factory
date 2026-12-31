@@ -26,7 +26,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 impl Closings {
     pub(super) async fn render(&mut self, db: &Db, ctx: &Ctx<'_>) -> Result<String> {
-        let manage = ctx.can_manage(db).await?;
+        let manage = ctx.can_enter_costs(db).await?;
         let display = display_context(ctx.pages, db, ctx.scope).await?;
 
         let mut content = render(BackLink {
@@ -209,7 +209,8 @@ impl Closings {
             status_badge(BadgeKind::Neutral, "Open")
         };
 
-        let heading_actions = if manage && !preview.already_current {
+        let can_close = manage && !preview.already_current;
+        let heading_actions = if can_close {
             primary(
                 "open-close-period",
                 if preview.next_run_number > 1 {
@@ -271,7 +272,11 @@ impl Closings {
         if preview.lines.is_empty() {
             line_table.empty = Some(TableEmpty::State(EmptyState::missing(
                 "No stock activity in this period",
-                "Select a completed month with stock balances or movements, or close this empty month to advance the calendar.",
+                if can_close {
+                    "Select a completed month with stock balances or movements, or close this empty month to advance the calendar."
+                } else {
+                    "Select a completed month with stock balances or movements."
+                },
             )));
         }
         out.push(&render(Card {
