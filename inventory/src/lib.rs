@@ -8,11 +8,12 @@
 //!
 //! Every operation checks its capability for the explicit operating company.
 //! Inventory separates catalog maintenance, movement and production posting,
-//! valuation reads and financial control. Writes run in one audited
-//! `MutationBoundary` transaction. A record of another company is reported as
-//! not found. Explicit production imports use their registered authority's
-//! import grant for completion postings and immutable evidence reads instead
-//! of configuration grants; see [`ProductionImport`].
+//! valuation reads, cost entry and closing, and configuration management.
+//! Writes run in one audited `MutationBoundary` transaction. A record of
+//! another company is reported as not found. Explicit production imports use
+//! their registered authority's import grant for completion postings and
+//! immutable evidence reads instead of configuration grants; see
+//! [`ProductionImport`].
 use bilibi_database::MutationBoundary;
 use bilibi_module_registry::{Layer, Module, Service};
 use bilibi_settings::Settings;
