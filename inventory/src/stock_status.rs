@@ -100,6 +100,7 @@ pub(crate) struct ReceiptIssue {
     pub unit: String,
     pub code: String,
     pub sku: Option<String>,
+    pub matched: bool,
 }
 
 impl Inventory {
@@ -114,8 +115,15 @@ impl Inventory {
         let rows = client
             .query(
                 "SELECT id,receipt_number,line_number,description,received_quantity::text,
-                    unit_code,exception_code,event_item_ref
-             FROM factory_inventory_purchase_receipts
+                    unit_code,exception_code,event_item_ref,
+                    exception_code='item_unresolved' AND event_item_id IS NULL AND EXISTS (
+                        SELECT 1 FROM commerce_inventory_items i
+                        JOIN factory_inventory_materials m ON m.tenant_id=i.tenant_id
+                            AND m.company_id=i.company_id AND m.item_id=i.id
+                        WHERE i.tenant_id=$1 AND i.company_id=$2
+                            AND i.sku=upper(btrim(r.event_item_ref)) AND m.retired_at IS NULL
+                    )
+             FROM factory_inventory_purchase_receipts r
              WHERE tenant_id=$1 AND company_id=$2 AND receipt_id=$3
                AND kind='receipt' AND status='exception' AND received_quantity>0
              ORDER BY line_number",
@@ -133,6 +141,7 @@ impl Inventory {
                 unit: row.get(5),
                 code: row.get(6),
                 sku: row.get(7),
+                matched: row.get(8),
             })
             .collect())
     }

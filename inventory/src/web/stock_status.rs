@@ -43,6 +43,23 @@ impl Panel {
         {
             return self.empty();
         }
+        if self.header {
+            let issues = self.issues(db, ctx).await?;
+            let label = match issues.as_slice() {
+                [] => return self.empty(),
+                [line] => format!("Line {} not added to stock", line.line),
+                lines => format!("{} lines not added to stock", lines.len()),
+            };
+            return Button {
+                id: &self.anchor,
+                href: "#receipt-stock-details",
+                variant: bilibi_ui::ButtonVariant::Danger,
+                body: text(&label),
+                ..Button::default()
+            }
+            .render()
+            .map_err(|_| Error::Internal);
+        }
         let status = {
             let client = db.get().await?;
             ctx.inventory()
@@ -53,32 +70,37 @@ impl Panel {
         if status.posted + status.waiting == 0 {
             return self.empty();
         }
-        if self.header {
-            if status.reversed || status.action.is_none() {
-                return self.empty();
-            }
-            return Button {
-                id: &self.anchor,
-                href: "#receipt-stock-details",
-                body: text("Stock not added"),
-                ..Button::default()
-            }
-            .render()
-            .map_err(|_| Error::Internal);
-        }
         if matches!(self.record, StockRecord::Receipt) && !status.reversed && status.waiting > 0 {
             let issues = self.issues(db, ctx).await?;
             let post = ctx
                 .can_in(db, Some(self.company), contributions::STOCK_POST)
                 .await?;
             let mut parts = Vec::new();
+            let mut summary = Vec::new();
             if !issues.is_empty() {
                 let count = issues.len();
                 let unit = if count == 1 { "line" } else { "lines" };
-                parts.push(bilibi_ui::status_badge(
+                summary.push(bilibi_ui::status_badge(
                     bilibi_ui::BadgeKind::Danger,
                     &format!("{count} {unit} not added to stock"),
                 ));
+            }
+            if status.posted > 0 {
+                let unit = if status.posted == 1 { "line" } else { "lines" };
+                let place = status
+                    .locations
+                    .map(|codes| format!(" at {codes}"))
+                    .unwrap_or_default();
+                summary.push(text(&format!(
+                    "{} {unit} added to stock{place}",
+                    status.posted
+                )));
+            }
+            if status.waiting > issues.len() as i64 {
+                summary.push(text("Stock posting in progress."));
+            }
+            parts.push(render(bilibi_ui::Cluster { parts: summary })?);
+            if let Some(first) = issues.first() {
                 let can_create = ctx.desk == Some(self.company)
                     && ctx.can(db, contributions::CATALOG_MANAGE).await?
                     && ctx.can(db, contributions::ITEM_CREATE).await?;
@@ -91,27 +113,24 @@ impl Panel {
                         can_create,
                     )?);
                 }
+                let mut actions = Vec::new();
                 if !post {
-                    parts.push(text("Ask Warehouse to retry the receipt."));
+                    actions.push(text("Ask Warehouse to retry the receipt."));
                 }
                 if ctx.desk.is_some()
                     && (post || ctx.can(db, contributions::VALUATION_VIEW).await?)
                 {
-                    parts.push(link(
+                    actions.push(link(
                         "Receiving exceptions",
                         &format!(
                             "/factory/stock?company={}&tab=exceptions&search={}",
-                            self.company, issues[0].receipt_number
+                            self.company, first.receipt_number
                         ),
                     )?);
                 }
-            }
-            if status.waiting > issues.len() as i64 {
-                parts.push(text("Stock posting in progress."));
-            }
-            if status.posted > 0 {
-                let unit = if status.posted == 1 { "line" } else { "lines" };
-                parts.push(text(&format!("{} {unit} added to stock", status.posted)));
+                if !actions.is_empty() {
+                    parts.push(render(bilibi_ui::Cluster { parts: actions })?);
+                }
             }
             return ReceiptStock {
                 anchor: &self.anchor,

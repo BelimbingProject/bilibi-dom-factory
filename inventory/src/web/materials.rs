@@ -59,6 +59,7 @@ impl Default for Form {
 
 pub(super) struct Materials {
     notice: Notice,
+    requested_sku: Option<String>,
     edit: Edit,
     form: Form,
     confirming: Option<i64>,
@@ -92,6 +93,10 @@ impl Materials {
     ) -> Result<Self> {
         let mut page = Self {
             notice: Notice::default(),
+            requested_sku: query
+                .get("search")
+                .filter(|_| query.get("new").is_some_and(|v| v == "1"))
+                .cloned(),
             edit: Edit::Closed,
             form: Form::default(),
             confirming: None,
@@ -122,7 +127,7 @@ impl Materials {
         page.load(db, ctx).await?;
         // A receipt can point straight at a missing SKU. Only open the
         // creator at this desk, and never offer a duplicate after a fix.
-        if query.get("new").is_some_and(|new| new == "1")
+        if page.requested_sku.is_some()
             && !page.list.search.is_empty()
             && query.get("company").and_then(|id| id.parse().ok()) == Some(ctx.company())
             && ctx.can(db, crate::contributions::CATALOG_MANAGE).await?
@@ -721,28 +726,38 @@ impl Materials {
                 ],
             )
         })?);
-        let empty = if searching {
-            let mut empty = EmptyState::missing(
-                "No materials match",
-                "Clear the search to see every material.",
-            );
-            empty.action = action(
-                "materials-clear-filters",
-                "Clear search",
-                "clear_filters",
-                None,
-            )?;
-            empty
-        } else {
-            EmptyState::missing(
-                "No materials",
-                if manage {
-                    "Create a unit and a material to begin."
-                } else {
-                    ""
-                },
-            )
-        };
+        let empty =
+            if searching && !manage && self.requested_sku.as_ref() == Some(&self.list.search) {
+                let mut empty =
+                    EmptyState::missing("No materials match", "Ask Engineering to add this SKU.");
+                empty.action = render(bilibi_ui::CopyButton {
+                    id: "copy-requested-sku",
+                    text: &self.list.search,
+                    label: "Copy SKU",
+                })?;
+                empty
+            } else if searching {
+                let mut empty = EmptyState::missing(
+                    "No materials match",
+                    "Clear the search to see every material.",
+                );
+                empty.action = action(
+                    "materials-clear-filters",
+                    "Clear search",
+                    "clear_filters",
+                    None,
+                )?;
+                empty
+            } else {
+                EmptyState::missing(
+                    "No materials",
+                    if manage {
+                        "Create a unit and a material to begin."
+                    } else {
+                        ""
+                    },
+                )
+            };
         let none = rows.is_empty();
         let mut table = FlexTable::new("materials-table", self.columns.flex_columns(), rows)
             .phone_columns(&["sku", "name", "state", "native_unit"])

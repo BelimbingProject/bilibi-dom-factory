@@ -52,14 +52,35 @@ pub(super) fn issue(
     can_create: bool,
 ) -> Result<Html> {
     let quantity = super::valuation_shared::format_quantity(&line.quantity);
-    let reason = receiving::receipt_reason(&line.code, line.sku.as_deref());
-    let mut parts = vec![text(&format!(
-        "Line {} · {} · {quantity} {}. {reason}",
-        line.line, line.description, line.unit
-    ))];
-    if line.code == "item_unresolved" && line.sku.is_some() && !can_create {
-        parts.push(text("Ask Engineering to add the material."));
+    let mut reason = receiving::receipt_reason(&line.code, line.sku.as_deref());
+    let mut parts = Vec::new();
+    if let Some(sku) = line
+        .sku
+        .as_deref()
+        .filter(|_| line.code == "item_unresolved")
+    {
+        if line.matched {
+            reason = format!("Material {sku} is now available.");
+        } else if !can_create {
+            reason.push_str(" Ask Engineering to add the material.");
+            let request = format!(
+                "Please add {} with SKU {sku} and unit {} for goods receipt #{} (line {}).",
+                line.description, line.unit, line.receipt_number, line.line
+            );
+            parts.push(render(bilibi_ui::CopyButton {
+                id: &format!("copy-material-request-{}", line.id),
+                text: &request,
+                label: "Copy request for Engineering",
+            })?);
+        }
     }
+    parts.insert(
+        0,
+        text(&format!(
+            "Line {} · {} · {quantity} {}. {reason}",
+            line.line, line.description, line.unit
+        )),
+    );
     if can_open_materials {
         if let Some(link) = material_link(company, &line.code, line.sku.as_deref())? {
             parts.push(link);
