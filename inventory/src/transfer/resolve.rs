@@ -492,7 +492,7 @@ async fn execute_close(
             TransactionKind::Correction,
             &request,
             None,
-            None,
+            Some(ledger::PostingOrigin::TransferClose),
         )
         .await
     } else {
