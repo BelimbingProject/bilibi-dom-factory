@@ -242,9 +242,7 @@ impl Editor<'_> {
     /// audit permission alone included.
     async fn may_edit_costs(&self) -> Result<bool> {
         Ok(holds_any(self.db, self.scope, &[VALUATION_VIEW]).await?
-            && self
-                .may_edit(&[VALUATION_VIEW, VALUATION_MANAGE])
-                .await?)
+            && self.may_edit(&[VALUATION_VIEW, VALUATION_MANAGE]).await?)
     }
 
     async fn cost_bases(&self) -> Result<Option<Trail>> {

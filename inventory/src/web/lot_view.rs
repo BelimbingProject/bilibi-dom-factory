@@ -123,7 +123,11 @@ pub(super) async fn render(page: &Lot, db: &Db, ctx: &Ctx<'_>) -> Result<String>
         identity,
     )?);
     if let Some(form) = &page.posting {
-        facts.push(&posting_view::posting_modal(form, &page.catalog, enters_costs)?);
+        facts.push(&posting_view::posting_modal(
+            form,
+            &page.catalog,
+            enters_costs,
+        )?);
     }
     if let Some(form) = &page.location {
         facts.push(&posting_view::location_modal(form)?);

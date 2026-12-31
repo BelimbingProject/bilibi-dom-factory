@@ -378,7 +378,11 @@ pub(super) async fn render(page: &mut Stock, db: &Db, ctx: &Ctx<'_>) -> Result<S
     body.push(&movements(page, db, ctx, can_post, &allowed).await?);
     if can_post {
         if let Some(form) = &page.posting {
-            body.push(&posting_view::posting_modal(form, &page.catalog, enters_costs)?);
+            body.push(&posting_view::posting_modal(
+                form,
+                &page.catalog,
+                enters_costs,
+            )?);
         }
         if let Some(form) = &page.location {
             body.push(&posting_view::location_modal(form)?);
