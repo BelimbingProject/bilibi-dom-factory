@@ -409,6 +409,7 @@ impl Closings {
                     .iter()
                     .flat_map(|r| r.totals.iter().map(|t| &t.currency_code)),
             )
+            .chain(self.run_values.iter().map(|(_, code, _)| code))
             .chain(inspected.flat_map(|c| {
                 let lines = c.lines.iter().map(|l| &l.line.currency_code);
                 lines.chain(c.adjustments.iter().map(|a| &a.currency_code))

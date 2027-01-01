@@ -182,6 +182,8 @@ async fn main() -> Result<(), Error> {
          INSERT INTO user_desks(tenant_id,user_id,company_id) SELECT 1,id,1 FROM users WHERE tenant_id=1 AND id=2 ON CONFLICT DO NOTHING;",
     ).await?;
     let app = bilibi_web::App::new(&pool, &origin)?;
+    let modules = bilibi_web::modules()?;
+    bilibi_database::seeds::run(db, &modules, app.services.catalog()?, &app.services).await?;
     app.step_up.set_enforced(false);
     app.services
         .get::<Grants>("base/authz.grants")?
@@ -1168,6 +1170,35 @@ async fn main() -> Result<(), Error> {
             && !movement_html.contains("STORE · STORE")
             && !movement_html.contains("movement-entries-table-customize"),
     )?;
+    // Add a second receipt at a distinct rate so the weighted average unit cost
+    // has a repeating decimal and location splits have fractional cents.
+    let _ = fire(
+        db,
+        &app,
+        &mut stock,
+        &manager,
+        json!({"type": "open_receipt"}),
+    )
+    .await?;
+    let _ = fire(
+        db,
+        &app,
+        &mut stock,
+        &manager,
+        form(
+            "record_receipt",
+            "posting",
+            &[
+                ("item_id", item_id.as_str()),
+                ("location_id", &store_id.to_string()),
+                ("quantity", "6"),
+                ("evidence", "PO-FRAC"),
+                ("observation", "measured"),
+                ("unit_cost", "7"),
+            ],
+        ),
+    )
+    .await?;
     let mut val_page = mount(db, &pages, &manager, "valuation", HashMap::new()).await?;
     let val_html = val_page
         .update(LiveRequest {
@@ -1182,6 +1213,33 @@ async fn main() -> Result<(), Error> {
         "valuation phone cards keep on-hand quantity and total value visible",
         val_html.contains("data-phone-label=\"On hand\"")
             && val_html.contains("data-phone-label=\"Total value\""),
+    )?;
+    let val_detail_html = fire(
+        db,
+        &app,
+        &mut val_page,
+        &manager,
+        json!({"type": "inspect_material", "id": item.id.to_string()}),
+    )
+    .await?;
+    let myr_parts: Vec<&str> = val_detail_html.split(" MYR").collect();
+    let bad_money_decimals = myr_parts.windows(2).any(|pair| {
+        let token = pair[0]
+            .rsplit(|c: char| !c.is_ascii_digit() && c != '.' && c != ',')
+            .next()
+            .unwrap_or("");
+        let is_unit_cost = pair[1].starts_with(" / ");
+        match token.split_once('.') {
+            Some((_, frac)) if is_unit_cost => frac.len() < 2 || frac.len() > 4,
+            Some((_, frac)) => frac.len() != 2,
+            None => !token.is_empty(),
+        }
+    });
+    verify(
+        "valuation detail formats money at currency places and caps unit cost to 4 decimals",
+        val_detail_html.contains(" MYR / kg")
+            && val_detail_html.contains(".00 MYR")
+            && !bad_money_decimals,
     )?;
 
     let mut viewer_stock = mount(db, &pages, &viewer, "stock", HashMap::new()).await?;
