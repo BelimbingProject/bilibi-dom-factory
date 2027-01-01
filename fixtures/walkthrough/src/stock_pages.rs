@@ -1180,7 +1180,7 @@ async fn main() -> Result<(), Error> {
         json!({"type": "open_receipt"}),
     )
     .await?;
-    let _ = fire(
+    let frac_receipt = fire(
         db,
         &app,
         &mut stock,
@@ -1191,7 +1191,7 @@ async fn main() -> Result<(), Error> {
             &[
                 ("item_id", item_id.as_str()),
                 ("location_id", &store_id.to_string()),
-                ("quantity", "6"),
+                ("quantity", "5"),
                 ("evidence", "PO-FRAC"),
                 ("observation", "measured"),
                 ("unit_cost", "7"),
@@ -1199,6 +1199,11 @@ async fn main() -> Result<(), Error> {
         ),
     )
     .await?;
+    has(
+        "second receipt recorded from the stock page",
+        &frac_receipt,
+        "Receipt recorded.",
+    )?;
     let mut val_page = mount(db, &pages, &manager, "valuation", HashMap::new()).await?;
     let val_html = val_page
         .update(LiveRequest {
@@ -1237,7 +1242,9 @@ async fn main() -> Result<(), Error> {
     });
     verify(
         "valuation detail formats money at currency places and caps unit cost to 4 decimals",
-        val_detail_html.contains(" MYR / kg")
+        val_detail_html.contains("2.1739 MYR / kg")
+            && val_detail_html.contains("32.61 MYR")
+            && val_detail_html.contains("17.39 MYR")
             && val_detail_html.contains(".00 MYR")
             && !bad_money_decimals,
     )?;
