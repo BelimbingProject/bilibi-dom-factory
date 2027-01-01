@@ -151,6 +151,7 @@ pub(super) async fn render_tab(
         returns.columns.flex_columns(),
         rows,
     )
+    .phone_columns(&["item", "status", "return_doc", "when", "detail"])
     .pagination(Pagination::new(
         "return-exceptions-pagination",
         PageCounts::new(list.page, list.page_size, returns.total),

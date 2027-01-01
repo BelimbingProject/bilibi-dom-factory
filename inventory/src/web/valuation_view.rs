@@ -1,7 +1,9 @@
 //! HTML rendering for `/factory/valuation` (`Valuation`): company-wide WACD
 //! balances, location breakdowns, cost ledger and the Settle cost basis modal.
 use super::{
-    action, buttons, link, render, text,
+    action, buttons, link,
+    movement_display::{format_location, format_material, signed_quantity_with_unit},
+    render, text,
     valuation::{CostBasisDraft, Valuation, COST_BASIS_FIELDS, DESCRIPTION, PAGE_SIZES},
     valuation_shared::{
         cost_source_label, date_cell, display_context, entry_kind_badge, format_date, format_money,
@@ -123,9 +125,14 @@ impl Valuation {
             .valuations
             .iter()
             .map(|v| {
+                let title = if v.title.trim().is_empty() {
+                    &v.sku
+                } else {
+                    &v.title
+                };
                 let mut row = FlexRow::new(v.item_id.to_string())
                     .cell("sku", Cell::text(&v.sku))
-                    .cell("title", Cell::text(&v.title))
+                    .cell("title", Cell::text(title))
                     .cell(
                         "on_hand",
                         Cell::text(quantity_with_unit(&v.on_hand_quantity, &v.native_unit.code)),
@@ -196,6 +203,14 @@ impl Valuation {
             self.balance_columns.flex_columns(),
             rows,
         )
+        .phone_columns(&[
+            "title",
+            "status",
+            "sku",
+            "on_hand",
+            "unit_cost",
+            "total_value",
+        ])
         .pagination(Pagination::new(
             "valuation-balances-pagination",
             counts,
@@ -232,9 +247,10 @@ impl Valuation {
         manage: bool,
     ) -> Result<Html> {
         let s = &detail.summary;
+        let detail_title = format_material(&s.sku, &s.title);
         let mut out = render(SectionHeading {
             id: "valuation-detail-heading",
-            title: &format!("{} · {}", s.sku, s.title),
+            title: &detail_title,
             class: "mt-6",
             actions: action(
                 "valuation-close-detail",
@@ -277,8 +293,10 @@ impl Valuation {
             .iter()
             .map(|loc| {
                 let mut row = FlexRow::new(loc.location.id.to_string())
-                    .cell("code", Cell::text(&loc.location.code))
-                    .cell("name", Cell::text(&loc.location.name))
+                    .cell(
+                        "location",
+                        Cell::text(format_location(&loc.location.code, &loc.location.name)),
+                    )
                     .cell(
                         "on_hand",
                         Cell::text(quantity_with_unit(
@@ -303,7 +321,8 @@ impl Valuation {
             "valuation-locations-table",
             self.location_columns.flex_columns(),
             loc_rows,
-        );
+        )
+        .phone_columns(&["location", "on_hand", "total_value"]);
         loc_table.event = "location_grid";
         loc_table.zoom = self.location_columns.zoom;
         loc_table.suggestions = self.location_columns.flex_suggestions();
@@ -336,7 +355,15 @@ impl Valuation {
             "valuation-detail-entries-table",
             self.detail_entry_columns.flex_columns(),
             entry_rows,
-        );
+        )
+        .phone_columns(&[
+            "sku",
+            "entry_kind",
+            "quantity",
+            "extended_cost",
+            "location",
+            "effective_date",
+        ]);
         entry_table.event = "detail_entry_grid";
         entry_table.zoom = self.detail_entry_columns.zoom;
         entry_table.suggestions = self.detail_entry_columns.flex_suggestions();
@@ -405,6 +432,14 @@ impl Valuation {
             self.ledger_columns.flex_columns(),
             rows,
         )
+        .phone_columns(&[
+            "sku",
+            "entry_kind",
+            "quantity",
+            "extended_cost",
+            "location",
+            "effective_date",
+        ])
         .pagination(Pagination::new(
             "valuation-ledger-pagination",
             counts,
@@ -456,20 +491,25 @@ impl Valuation {
         prefix: &str,
     ) -> Result<FlexRow> {
         let reference = e.evidence.as_deref().or(e.reason.as_deref()).unwrap_or("—");
-        let source = format!(
-            "{} · {}",
-            tx_kind_label(&e.transaction_kind),
-            cost_source_label(e.cost_source)
-        );
+        let tx_label = tx_kind_label(&e.transaction_kind);
+        let source_label = cost_source_label(e.cost_source);
+        let source = if tx_label.eq_ignore_ascii_case(source_label) {
+            tx_label.to_owned()
+        } else {
+            format!("{tx_label} · {source_label}")
+        };
         let mut row = FlexRow::new(e.id.to_string())
             .cell("effective_date", date_cell(display, &e.effective_date))
-            .cell("sku", Cell::text(&e.sku))
+            .cell("sku", Cell::text(format_material(&e.sku, &e.title)))
             .cell("location", Cell::text(&e.location_code))
             .slot("entry_kind", entry_kind_badge(e.entry_kind))
             .cell("cost_source", Cell::text(source))
             .cell(
                 "quantity",
-                Cell::text(quantity_with_unit(&e.native_quantity, &e.native_unit.code)),
+                Cell::text(signed_quantity_with_unit(
+                    &e.native_quantity,
+                    &e.native_unit.code,
+                )),
             )
             .cell(
                 "unit_cost",

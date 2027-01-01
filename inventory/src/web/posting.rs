@@ -9,7 +9,7 @@ use bilibi_database::{Db, Error, Result};
 use bilibi_ui::{choices, params, Choice};
 use serde_json::{json, Map, Value};
 
-pub(super) use super::posting_catalog::{kind_label, movement_label, movement_summary, Catalog};
+pub(super) use super::posting_catalog::{kind_label, movement_label, Catalog};
 use super::posting_location::commit_location;
 pub(super) use super::posting_location::{LocationForm, LOCATION_FIELDS};
 

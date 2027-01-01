@@ -143,7 +143,7 @@ pub(super) async fn render_tab(
         exceptions.columns.flex_columns(),
         rows,
     )
-    .phone_columns(&["receipt", "status", "when", "item", "detail"])
+    .phone_columns(&["item", "status", "receipt", "when", "detail"])
     .pagination(Pagination::new(
         "exceptions-pagination",
         PageCounts::new(list.page, list.page_size, exceptions.total),

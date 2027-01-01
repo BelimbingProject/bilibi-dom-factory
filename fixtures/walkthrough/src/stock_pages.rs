@@ -1065,6 +1065,125 @@ async fn main() -> Result<(), Error> {
                 .await?,
     )?;
 
+    // Phone card checks: item leads, quantities/totals stay visible, matching location code/name never repeats.
+    fire(
+        db,
+        &app,
+        &mut stock,
+        &manager,
+        json!({"type": "open_location"}),
+    )
+    .await?;
+    fire(
+        db,
+        &app,
+        &mut stock,
+        &manager,
+        form(
+            "create_location",
+            "location",
+            &[("code", "STORE"), ("name", "STORE")],
+        ),
+    )
+    .await?;
+    let store_id = inventory
+        .list_locations(db, &manager.scope, company, None)
+        .await?
+        .into_iter()
+        .find(|row| row.code == "STORE")
+        .ok_or("STORE location")?
+        .id;
+    fire(
+        db,
+        &app,
+        &mut stock,
+        &manager,
+        json!({"type": "open_receipt"}),
+    )
+    .await?;
+    let stock_cards_html = fire(
+        db,
+        &app,
+        &mut stock,
+        &manager,
+        form(
+            "record_receipt",
+            "posting",
+            &[
+                ("item_id", item_id.as_str()),
+                ("location_id", &store_id.to_string()),
+                ("quantity", "3"),
+                ("evidence", "PO-STORE"),
+                ("observation", "measured"),
+                ("unit_cost", "5"),
+            ],
+        ),
+    )
+    .await?;
+    verify(
+        "stock phone cards lead with item, show quantity and direction, and do not repeat STORE",
+        stock_cards_html.contains("id=\"stock-table-head-item\"")
+            && stock_cards_html.contains("data-phone-role=\"name\"")
+            && stock_cards_html.contains("+3 kg")
+            && stock_cards_html.contains("To STORE")
+            && !stock_cards_html.contains("STORE · STORE")
+            && stock_cards_html.contains("BIN-A · Bin A → BIN-B · Bin B")
+            && stock_cards_html.contains("From BIN-B · Bin B"),
+    )?;
+    let store_tx_id = inventory
+        .list_transactions(
+            db,
+            &manager.scope,
+            company,
+            Some(item.id),
+            Some("receipt"),
+            None,
+        )
+        .await?
+        .into_iter()
+        .next()
+        .ok_or("store receipt")?
+        .id;
+    let mut store_movement = mount(
+        db,
+        &pages,
+        &manager,
+        "movement",
+        HashMap::from([("id".into(), store_tx_id.to_string())]),
+    )
+    .await?;
+    let movement_html = store_movement
+        .update(LiveRequest {
+            db,
+            scope: &manager.scope,
+            credential: &manager.token,
+            input: LiveInput::Refresh,
+        })
+        .await?
+        .html;
+    verify(
+        "movement detail phone cards lead with material, keep quantity, and omit dead customize notch",
+        movement_html.contains("data-phone-label=\"Quantity\"")
+            && movement_html.contains("+3 kg")
+            && !movement_html.contains("STORE · STORE")
+            && !movement_html.contains("movement-entries-table-customize"),
+    )?;
+    let mut val_page = mount(db, &pages, &manager, "valuation", HashMap::new()).await?;
+    let val_html = val_page
+        .update(LiveRequest {
+            db,
+            scope: &manager.scope,
+            credential: &manager.token,
+            input: LiveInput::Refresh,
+        })
+        .await?
+        .html;
+    verify(
+        "valuation phone cards keep on-hand quantity and total value visible",
+        val_html.contains("data-phone-label=\"On hand\"")
+            && val_html.contains("data-phone-label=\"Total value\""),
+    )?;
+
     let mut viewer_stock = mount(db, &pages, &viewer, "stock", HashMap::new()).await?;
     let viewer_html = viewer_stock
         .update(LiveRequest {

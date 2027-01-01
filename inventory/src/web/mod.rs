@@ -41,6 +41,7 @@ mod lots_view;
 mod material_types;
 mod materials;
 mod movement;
+mod movement_display;
 mod movement_view;
 mod posting;
 mod posting_catalog;

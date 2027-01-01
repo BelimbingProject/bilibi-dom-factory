@@ -129,6 +129,14 @@ pub(super) async fn render_tab(
         landed_costs.columns.flex_columns(),
         rows,
     )
+    .phone_columns(&[
+        "landed_cost",
+        "status",
+        "amount",
+        "receipt",
+        "when",
+        "detail",
+    ])
     .pagination(Pagination::new(
         "landed-cost-exceptions-pagination",
         PageCounts::new(list.page, list.page_size, landed_costs.total),

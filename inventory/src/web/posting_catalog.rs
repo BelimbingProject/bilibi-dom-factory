@@ -1,5 +1,8 @@
 //! Choices and labels shared by the stock and lot pages.
-use super::{valuation_shared::quantity_with_unit, Ctx, Notice};
+use super::{
+    movement_display::{format_location, format_material},
+    Ctx, Notice,
+};
 use crate::{ledger_request::Observation, IdentityKind, Location, MaterialTransaction, Unit};
 use bilibi_database::{Db, Error, Result};
 use bilibi_ui::Choice;
@@ -136,7 +139,7 @@ impl LocationChoices {
     pub(super) fn id_choices(&self) -> Vec<Choice> {
         self.hits
             .iter()
-            .map(|loc| Choice::new(&loc.name, loc.id.to_string()).detail(&loc.code))
+            .map(|loc| location_choice(loc, loc.id.to_string()))
             .collect()
     }
 
@@ -146,17 +149,13 @@ impl LocationChoices {
             .iter()
             .chain(self.selected.iter())
             .find(|loc| loc.id == id)
-            .map(|loc| {
-                Choice::new(&loc.name, loc.id.to_string())
-                    .detail(&loc.code)
-                    .text()
-            })
+            .map(|loc| location_choice(loc, loc.id.to_string()).text())
     }
 
     pub(super) fn code_choices(&self) -> Vec<Choice> {
         self.hits
             .iter()
-            .map(|loc| Choice::new(&loc.name, &loc.code).detail(&loc.code))
+            .map(|loc| location_choice(loc, &loc.code))
             .collect()
     }
 
@@ -169,7 +168,7 @@ impl LocationChoices {
             .iter()
             .chain(self.selected.iter())
             .find(|loc| loc.code == code)
-            .map(|loc| Choice::new(&loc.name, &loc.code).detail(&loc.code).text())
+            .map(|loc| location_choice(loc, &loc.code).text())
             .or(Some(code))
     }
 }
@@ -378,7 +377,7 @@ impl MaterialChoice {
 
     fn to_choice(&self) -> Choice {
         Choice::new(
-            format!("{} · {}", self.sku, self.title),
+            format_material(&self.sku, &self.title),
             self.item_id.to_string(),
         )
         .detail(&self.unit_code)
@@ -575,6 +574,18 @@ impl Catalog {
             .unwrap_or_else(|| format!("Item {item_id}"))
     }
 
+    pub(super) fn material_label(&self, item_id: i64) -> String {
+        self.material_labels
+            .get(&item_id)
+            .or_else(|| {
+                self.materials
+                    .iter()
+                    .find(|material| material.item_id == item_id)
+            })
+            .map(|material| format_material(&material.sku, &material.title))
+            .unwrap_or_else(|| format!("Item {item_id}"))
+    }
+
     pub(super) fn unit_code(&self, item_id: i64) -> String {
         self.material_labels
             .get(&item_id)
@@ -604,29 +615,21 @@ impl Catalog {
         self.locations
             .iter()
             .find(|location| location.id == id)
-            .map(|location| format!("{} · {}", location.code, location.name))
+            .map(|location| format_location(&location.code, &location.name))
             .unwrap_or_else(|| format!("Location {id}"))
     }
 
     pub(super) fn material_choices(&self) -> Vec<Choice> {
         self.materials
             .iter()
-            .map(|material| {
-                Choice::new(
-                    format!("{} · {}", material.sku, material.title),
-                    material.item_id.to_string(),
-                )
-                .detail(&material.unit_code)
-            })
+            .map(MaterialChoice::to_choice)
             .collect()
     }
 
     pub(super) fn location_choices(&self) -> Vec<Choice> {
         self.locations
             .iter()
-            .map(|location| {
-                Choice::new(&location.name, location.id.to_string()).detail(&location.code)
-            })
+            .map(|location| location_choice(location, location.id.to_string()))
             .collect()
     }
 
@@ -667,6 +670,20 @@ impl Catalog {
     }
 }
 
+fn location_choice(location: &Location, value: impl Into<String>) -> Choice {
+    let label = if location.name.trim().is_empty() {
+        location.code.trim()
+    } else {
+        location.name.trim()
+    };
+    let choice = Choice::new(label, value);
+    if location.code.trim().is_empty() || location.code.trim().eq_ignore_ascii_case(label) {
+        choice
+    } else {
+        choice.detail(location.code.trim())
+    }
+}
+
 pub(super) fn kind_label(kind: IdentityKind) -> &'static str {
     match kind {
         IdentityKind::Lot => "Lot",
@@ -686,33 +703,5 @@ pub(super) fn movement_label(transaction: &MaterialTransaction) -> &'static str 
         "Issue"
     } else {
         super::valuation_shared::tx_kind_label(&transaction.kind)
-    }
-}
-
-pub(super) fn movement_summary(transaction: &MaterialTransaction, catalog: &Catalog) -> String {
-    let mut parts = Vec::new();
-    for entry in transaction
-        .entries
-        .iter()
-        .filter(|entry| entry.role == "stock")
-    {
-        let Some(item_id) = entry.item_id else {
-            continue;
-        };
-        let place = entry
-            .location_id
-            .map(|id| catalog.location_label(id))
-            .unwrap_or_else(|| "—".into());
-        parts.push(format!(
-            "{} {} at {}",
-            catalog.sku(item_id),
-            quantity_with_unit(&entry.native_quantity, &catalog.unit_code(item_id)),
-            place
-        ));
-    }
-    if parts.is_empty() {
-        transaction.evidence.clone()
-    } else {
-        parts.join("; ")
     }
 }

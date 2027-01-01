@@ -3,6 +3,7 @@ use super::posting_view;
 use super::{
     action, link,
     lots::{page_sizes, Lots, DESCRIPTION},
+    movement_display::format_material,
     posting::kind_label,
     text, Ctx,
 };
@@ -44,11 +45,7 @@ pub(super) async fn render(page: &mut Lots, db: &Db, _ctx: &Ctx<'_>) -> Result<S
                 .cell("kind", Cell::text(kind_label(row.identity.kind)))
                 .cell(
                     "material",
-                    Cell::text(if row.title.is_empty() {
-                        row.sku.clone()
-                    } else {
-                        format!("{} — {}", row.sku, row.title)
-                    }),
+                    Cell::text(format_material(&row.sku, &row.title)),
                 )
                 .cell(
                     "on_hand",
@@ -142,7 +139,7 @@ pub(super) async fn render(page: &mut Lots, db: &Db, _ctx: &Ctx<'_>) -> Result<S
     } else {
         let mut empty = EmptyState::missing(
             "No lots or units yet",
-            "A receipt on Stock can name a lot or unit. Its status follows the stock that remains.",
+            "A receipt on Stock can name a lot or unit. Status follows the stock that remains.",
         );
         empty.action = link("Open stock", "/factory/stock")?;
         empty

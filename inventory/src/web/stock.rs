@@ -10,7 +10,7 @@ use super::{
 };
 use crate::MaterialTransaction;
 use bilibi_database::{Db, Error, Result};
-use bilibi_ui::{params, BuiltinColumn, ColumnType, Filter, ListColumns, ListSpec, ListState};
+use bilibi_ui::{params, BuiltinColumn, Filter, ListColumns, ListSpec, ListState};
 use serde_json::Value;
 use std::{
     collections::{BTreeMap, HashMap},
@@ -134,18 +134,7 @@ impl Stock {
             list: ListState::parse(query, SPEC.clone()).map_err(|_| Error::Internal)?,
             columns: ListColumns::mount(
                 "stock-movements",
-                vec![
-                    BuiltinColumn::new("company", "Company"),
-                    BuiltinColumn::new("movement", "Movement"),
-                    {
-                        let mut column = BuiltinColumn::new("when", "When");
-                        column.kind = ColumnType::Date;
-                        column
-                    },
-                    BuiltinColumn::new("kind", "Kind"),
-                    BuiltinColumn::new("summary", "Stock"),
-                    BuiltinColumn::new("evidence", "Source"),
-                ],
+                super::movement_display::movement_columns(),
             )
             .map_err(|_| Error::Internal)?,
             shortages: Vec::new(),
