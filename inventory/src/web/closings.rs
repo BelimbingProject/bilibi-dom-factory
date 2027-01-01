@@ -3,9 +3,10 @@
 //! `factory.inventory.closing.record` via `PageContracts`). Rendering lives in
 //! `closings_view.rs`.
 use super::{
-    closings_view::shown_totals,
     event, grid,
-    valuation_shared::{contract_call, display_context, next_request_id, ModalErrors},
+    valuation_shared::{
+        contract_call, display_context, next_request_id, shown_totals, ModalErrors,
+    },
     Ctx, Notice,
 };
 use crate::{
@@ -408,6 +409,7 @@ impl Closings {
                     .iter()
                     .flat_map(|r| r.totals.iter().map(|t| &t.currency_code)),
             )
+            .chain(self.run_values.iter().map(|(_, code, _)| code))
             .chain(inspected.flat_map(|c| {
                 let lines = c.lines.iter().map(|l| &l.line.currency_code);
                 lines.chain(c.adjustments.iter().map(|a| &a.currency_code))

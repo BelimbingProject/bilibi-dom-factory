@@ -147,7 +147,7 @@ fn date_column(id: &str, label: &str) -> BuiltinColumn {
 fn ledger_builtin_columns() -> Vec<BuiltinColumn> {
     vec![
         date_column("effective_date", "Effective date"),
-        BuiltinColumn::new("sku", "SKU"),
+        BuiltinColumn::new("sku", "Material"),
         BuiltinColumn::new("location", "Location"),
         BuiltinColumn::new("entry_kind", "Entry kind"),
         BuiltinColumn::new("cost_source", "Cost source"),
@@ -183,8 +183,7 @@ impl Valuation {
             location_columns: ListColumns::mount(
                 "valuation-locations",
                 vec![
-                    BuiltinColumn::new("code", "Location code"),
-                    BuiltinColumn::new("name", "Location"),
+                    BuiltinColumn::new("location", "Location"),
                     decimal_column("on_hand", "On hand"),
                     decimal_column("total_value", "Total value"),
                 ],

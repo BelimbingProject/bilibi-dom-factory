@@ -2,14 +2,15 @@
 use super::{
     action,
     movement::{Movement, DESCRIPTION},
+    movement_display::signed_quantity_with_unit,
     posting_view, text,
-    valuation_shared::{instant_view, quantity_with_unit},
+    valuation_shared::{format_quantity, instant_view},
     Ctx,
 };
 use bilibi_database::{Db, Result};
 use bilibi_ui::{
-    BackLink, BuiltinColumn, Card, Cell, EmptyState, Fact, Facts, FlexRow, FlexTable, Html,
-    ListColumns, PageVariant, RecordLink, TableEmpty,
+    status_badge, BackLink, BadgeKind, BuiltinColumn, Card, Cell, EmptyState, Fact, Facts, FlexRow,
+    FlexTable, Html, ListColumns, PageVariant, RecordLink, TableEmpty,
 };
 
 pub(super) async fn render(page: &Movement, db: &Db, ctx: &Ctx<'_>) -> Result<String> {
@@ -95,19 +96,19 @@ pub(super) async fn render(page: &Movement, db: &Db, ctx: &Ctx<'_>) -> Result<St
             };
             let item = entry
                 .item_id
-                .map(|id| page.catalog.sku(id))
+                .map(|id| page.catalog.material_label(id))
                 .unwrap_or_else(|| "—".into());
             let location = entry
                 .location_id
                 .map(|id| page.catalog.location_label(id))
                 .unwrap_or_else(|| "—".into());
             Ok(FlexRow::new(entry.id.to_string())
-                .cell("role", Cell::text(&entry.role))
+                .slot("role", entry_role_badge(&entry.role))
                 .cell("material", Cell::text(item))
                 .cell("location", Cell::text(location))
                 .cell(
                     "quantity",
-                    Cell::text(quantity_with_unit(
+                    Cell::text(signed_quantity_with_unit(
                         &entry.native_quantity,
                         &entry
                             .item_id
@@ -118,7 +119,9 @@ pub(super) async fn render(page: &Movement, db: &Db, ctx: &Ctx<'_>) -> Result<St
                 .slot("lot", lot))
         })
         .collect::<Result<Vec<_>>>()?;
-    let mut table = FlexTable::new("movement-entries-table", columns.flex_columns(), rows);
+    let mut table = FlexTable::new("movement-entries-table", columns.flex_columns(), rows)
+        .phone_columns(&["material", "role", "quantity", "location", "lot"]);
+    table.event = "";
     table.caption = "Entries";
     table.framed = false;
     if transaction.entries.is_empty() {
@@ -141,7 +144,10 @@ pub(super) async fn render(page: &Movement, db: &Db, ctx: &Ctx<'_>) -> Result<St
             .map(|group| {
                 format!(
                     "{} in: {} out: {} difference: {}",
-                    group.unit.code, group.input, group.output, group.difference
+                    group.unit.code,
+                    format_quantity(&group.input),
+                    format_quantity(&group.output),
+                    format_quantity(&group.difference),
                 )
             })
             .collect::<Vec<_>>()
@@ -209,4 +215,13 @@ pub(super) async fn render(page: &Movement, db: &Db, ctx: &Ctx<'_>) -> Result<St
         &page.notice,
         facts,
     )
+}
+
+fn entry_role_badge(role: &str) -> Html {
+    match role {
+        "stock" => status_badge(BadgeKind::Success, "Stock"),
+        "boundary" => status_badge(BadgeKind::Neutral, "Boundary"),
+        "variance" => status_badge(BadgeKind::Warning, "Variance"),
+        other => status_badge(BadgeKind::Neutral, other),
+    }
 }

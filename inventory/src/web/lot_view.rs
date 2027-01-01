@@ -2,6 +2,7 @@
 use super::{
     action,
     lot::{Lot, DESCRIPTION},
+    movement_display::format_location,
     posting::kind_label,
     posting_view, text,
     valuation_shared::quantity_with_unit,
@@ -173,9 +174,9 @@ fn positions_card(page: &Lot) -> Result<Html> {
             Ok(FlexRow::new(position.location.id.to_string())
                 .cell(
                     "location",
-                    Cell::text(format!(
-                        "{} · {}",
-                        position.location.code, position.location.name
+                    Cell::text(format_location(
+                        &position.location.code,
+                        &position.location.name,
                     )),
                 )
                 .cell(
@@ -184,7 +185,9 @@ fn positions_card(page: &Lot) -> Result<Html> {
                 ))
         })
         .collect::<Result<Vec<_>>>()?;
-    let mut table = FlexTable::new("lot-positions-table", columns.flex_columns(), rows);
+    let mut table = FlexTable::new("lot-positions-table", columns.flex_columns(), rows)
+        .phone_columns(&["location", "quantity"]);
+    table.event = "";
     table.caption = "Positions";
     table.framed = false;
     if page.positions.is_empty() {

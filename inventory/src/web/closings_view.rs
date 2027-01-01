@@ -9,12 +9,12 @@ use super::{
     primary, render, text,
     valuation_shared::{
         date_cell, display_context, format_money, format_unit_cost, format_value, instant_cell,
-        instant_view, month_label, period_label, quantity_with_unit,
+        instant_view, month_label, period_label, quantity_with_unit, shown_totals,
     },
     Ctx,
 };
-use crate::{money::StockMoney, ClosingPreviewLine, Decimal, PeriodClosing};
-use bilibi_database::{Db, Error, Result};
+use crate::{money::StockMoney, ClosingPreviewLine, PeriodClosing};
+use bilibi_database::{Db, Result};
 use bilibi_datetime::DisplayContext;
 use bilibi_ui::{
     choices, list_state::PageCounts, status_badge, Alert, BackLink, BadgeKind, Button,
@@ -22,7 +22,7 @@ use bilibi_ui::{
     Form, Header, Html, IconButton, InputKind, Modal, ModalWidth, PageVariant, Pagination,
     SectionHeading, StatItem, StatStrip, StatusKind, TableEmpty,
 };
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeSet;
 
 impl Closings {
     pub(super) async fn render(&mut self, db: &Db, ctx: &Ctx<'_>) -> Result<String> {
@@ -263,7 +263,14 @@ impl Closings {
             "closing-preview-lines-table",
             self.preview_columns.flex_columns(),
             line_rows,
-        );
+        )
+        .phone_columns(&[
+            "title",
+            "sku",
+            "closing_qty",
+            "closing_unit_cost",
+            "closing_value",
+        ]);
         line_table.event = "preview_grid";
         line_table.zoom = self.preview_columns.zoom;
         line_table.suggestions = self.preview_columns.flex_suggestions();
@@ -350,7 +357,8 @@ impl Closings {
                 "closing-planned-adjustments-table",
                 self.planned_adj_columns.flex_columns(),
                 adj_rows,
-            );
+            )
+            .phone_columns(&["sku", "delta", "location", "effective_date", "effect"]);
             adj_table.event = "planned_adj_grid";
             adj_table.zoom = self.planned_adj_columns.zoom;
             adj_table.suggestions = self.planned_adj_columns.flex_suggestions();
@@ -403,7 +411,7 @@ impl Closings {
                         "period",
                         Cell::text(month_label(display, r.period_year, r.period_month)),
                     )
-                    .cell("run", Cell::text(format!("Run #{}", r.run_number)))
+                    .cell("run", Cell::text(format!("#{}", r.run_number)))
                     .slot("status", status)
                     .cell("lines", Cell::text(r.line_count.to_string()))
                     .cell("adjustments", Cell::text(r.adjustment_count.to_string()))
@@ -422,6 +430,14 @@ impl Closings {
             .collect::<Result<Vec<_>>>()?;
 
         let mut flex = FlexTable::new("closing-runs-table", self.runs_columns.flex_columns(), rows)
+            .phone_columns(&[
+                "period",
+                "status",
+                "closing_totals",
+                "run",
+                "lines",
+                "adjustments",
+            ])
             .pagination(Pagination {
                 filters_event: "runs_page_size",
                 ..Pagination::new("closing-runs-pagination", counts, &PAGE_SIZES)
@@ -435,7 +451,7 @@ impl Closings {
         if self.runs.is_empty() {
             flex.empty = Some(TableEmpty::State(EmptyState::missing(
                 "No closing runs recorded",
-                "Close a finished month to save its stock value.",
+                "Close a finished month to record stock value.",
             )));
         }
 
@@ -479,53 +495,53 @@ impl Closings {
         })?;
 
         let recorded_html = instant_view(display, "closing-detail-recorded-at", s.recorded_at)?;
-        let lineage = match (s.supersedes_closing_id, s.superseded_by_closing_id) {
-            (None, None) => "Initial run (current)".to_owned(),
-            (Some(prev), None) => format!("Supersedes closing #{prev} (current)"),
-            (None, Some(next)) => format!("Superseded by closing #{next}"),
-            (Some(prev), Some(next)) => {
-                format!("Supersedes closing #{prev} · Superseded by closing #{next}")
-            }
+        let related_runs = match (s.supersedes_closing_id, s.superseded_by_closing_id) {
+            (None, None) => None,
+            (Some(prev), None) => Some(format!("Replaces closing #{prev}")),
+            (None, Some(next)) => Some(format!("Replaced by closing #{next}")),
+            (Some(prev), Some(next)) => Some(format!(
+                "Replaces closing #{prev} · Replaced by closing #{next}"
+            )),
         };
+        let mut items = vec![
+            Fact {
+                title: "Period",
+                id: "closing-detail-period",
+                value: text(&label),
+            },
+            Fact {
+                title: "Run",
+                id: "closing-detail-run",
+                value: text(&format!("#{}", s.run_number)),
+            },
+        ];
+        if let Some(related) = related_runs {
+            items.push(Fact {
+                title: "Related runs",
+                id: "closing-detail-related-runs",
+                value: text(&related),
+            });
+        }
+        items.extend([
+            Fact {
+                title: "Timezone",
+                id: "closing-detail-timezone",
+                value: text(&s.timezone),
+            },
+            Fact {
+                title: "Recorded at",
+                id: "closing-detail-recorded",
+                value: recorded_html,
+            },
+            Fact {
+                title: "Note",
+                id: "closing-detail-note",
+                value: text(s.note.as_deref().unwrap_or("—")),
+            },
+        ]);
         let facts = Facts {
             id: "closing-detail-facts",
-            items: vec![
-                Fact {
-                    title: "Period",
-                    id: "closing-detail-period",
-                    value: text(&label),
-                },
-                Fact {
-                    title: "Run",
-                    id: "closing-detail-run",
-                    value: text(&format!("Run #{}", s.run_number)),
-                },
-                Fact {
-                    title: "Lineage",
-                    id: "closing-detail-lineage",
-                    value: text(&lineage),
-                },
-                Fact {
-                    title: "Timezone",
-                    id: "closing-detail-timezone",
-                    value: text(&s.timezone),
-                },
-                Fact {
-                    title: "Recorded at",
-                    id: "closing-detail-recorded",
-                    value: recorded_html,
-                },
-                Fact {
-                    title: "Request ID",
-                    id: "closing-detail-request-id",
-                    value: text(&s.request_id),
-                },
-                Fact {
-                    title: "Note",
-                    id: "closing-detail-note",
-                    value: text(s.note.as_deref().unwrap_or("—")),
-                },
-            ],
+            items,
         };
         out.push(&render(Card {
             id: "closing-detail-facts-card",
@@ -547,7 +563,14 @@ impl Closings {
             "closing-run-lines-table",
             self.run_lines_columns.flex_columns(),
             line_rows,
-        );
+        )
+        .phone_columns(&[
+            "title",
+            "sku",
+            "closing_qty",
+            "closing_unit_cost",
+            "closing_value",
+        ]);
         line_table.event = "closing_lines_grid";
         line_table.zoom = self.run_lines_columns.zoom;
         line_table.suggestions = self.run_lines_columns.flex_suggestions();
@@ -605,7 +628,8 @@ impl Closings {
             "closing-run-adjustments-table",
             self.run_adj_columns.flex_columns(),
             adj_rows,
-        );
+        )
+        .phone_columns(&["sku", "delta", "unit_cost", "location", "effective_date"]);
         adj_table.event = "closing_adj_grid";
         adj_table.zoom = self.run_adj_columns.zoom;
         adj_table.suggestions = self.run_adj_columns.flex_suggestions();
@@ -629,9 +653,14 @@ impl Closings {
     }
 
     fn preview_line_row(money: &StockMoney, l: &ClosingPreviewLine, prefix: &str) -> FlexRow {
+        let title = if l.title.trim().is_empty() {
+            &l.sku
+        } else {
+            &l.title
+        };
         let mut row = FlexRow::new(l.item_id.to_string())
             .cell("sku", Cell::text(&l.sku))
-            .cell("title", Cell::text(&l.title))
+            .cell("title", Cell::text(title))
             .cell(
                 "opening",
                 Cell::text(format_value(money, &l.opening_value, &l.currency_code)),
@@ -766,27 +795,4 @@ impl Closings {
             ..Modal::default()
         })
     }
-}
-
-/// Each currency's total as the sum of the line values as they are shown.
-pub(super) fn shown_totals<'a>(
-    money: &StockMoney,
-    lines: impl IntoIterator<Item = (&'a str, &'a str)>,
-) -> Result<String> {
-    let mut totals = BTreeMap::<&str, Decimal>::new();
-    for (code, value) in lines {
-        let value = value.parse().map_err(|_| Error::Internal)?;
-        let total = totals.entry(code).or_default();
-        *total = total
-            .checked_add(money.round(code, value))
-            .ok_or(Error::Internal)?;
-    }
-    if totals.is_empty() {
-        return Ok("0".into());
-    }
-    Ok(totals
-        .into_iter()
-        .map(|(code, total)| format_value(money, &total.to_string(), code))
-        .collect::<Vec<_>>()
-        .join(" · "))
 }

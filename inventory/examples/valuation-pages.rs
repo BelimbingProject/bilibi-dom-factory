@@ -94,7 +94,8 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let pool = bilibi_database_pool::pool(&std::env::var("DATABASE_URL")?)?;
     let mut unit = pool.open();
     let db = &mut unit;
-    bilibi_database::migrate(db, &bilibi_web::modules()?).await?;
+    let modules = bilibi_web::modules()?;
+    bilibi_database::migrate(db, &modules).await?;
     bilibi_walkthrough_fixture::install(db).await?;
     bilibi_walkthrough_fixture::set_instance_role(db, "development").await?;
 
@@ -116,6 +117,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         .await?;
 
     let app = bilibi_web::App::new(&pool, &origin)?;
+    bilibi_database::seeds::run(db, &modules, app.services.catalog()?, &app.services).await?;
     app.step_up.set_enforced(false);
     app.services
         .get::<Grants>("base/authz.grants")?

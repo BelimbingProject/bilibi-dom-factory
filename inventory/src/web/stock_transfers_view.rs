@@ -1,6 +1,7 @@
 //! HTML rendering for the Transfer exceptions tab on `/factory/stock`.
 use super::{
     action, buttons,
+    movement_display::format_route,
     posting::Catalog,
     posting_view::search_picker,
     render,
@@ -133,6 +134,7 @@ pub(super) async fn render_tab(
         transfers.columns.flex_columns(),
         rows,
     )
+    .phone_columns(&["item", "status", "route", "transfer", "when", "detail"])
     .pagination(Pagination::new(
         "transfer-exceptions-pagination",
         PageCounts::new(list.page, list.page_size, transfers.total),
@@ -191,13 +193,12 @@ fn kind_title(row: &WarehouseTransfer) -> String {
 
 fn route_summary(row: &WarehouseTransfer) -> String {
     match row.kind {
-        WarehouseTransferKind::Shipment => format!(
-            "{} -> {}",
-            row.source_location_code, row.in_transit_location_code
-        ),
-        WarehouseTransferKind::Receipt => format!(
-            "{} -> {}",
-            row.in_transit_location_code, row.destination_location_code
+        WarehouseTransferKind::Shipment => {
+            format_route(&row.source_location_code, &row.in_transit_location_code)
+        }
+        WarehouseTransferKind::Receipt => format_route(
+            &row.in_transit_location_code,
+            &row.destination_location_code,
         ),
         WarehouseTransferKind::Close => {
             if row.quantity.is_some() {
@@ -244,7 +245,11 @@ fn render_row(
             }
             Cell::text(label)
         }
-        _ => Cell::text("—"),
+        _ => Cell::text(if row.kind == WarehouseTransferKind::Close {
+            "Transfer close"
+        } else {
+            "—"
+        }),
     };
 
     let route_cell = Cell::text(route_summary(row));

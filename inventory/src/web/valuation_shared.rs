@@ -78,10 +78,33 @@ pub(super) fn format_value(money: &StockMoney, raw: &str, currency: &str) -> Str
     format_amount(money, raw, currency, bilibi_locale::money)
 }
 
-/// A booked figure, or a change to one: never rounded again, so one booked
-/// before stock values were rounded shows every digit it holds.
+/// Each currency total as the sum of the line values as they are shown.
+pub(super) fn shown_totals<'a>(
+    money: &StockMoney,
+    lines: impl IntoIterator<Item = (&'a str, &'a str)>,
+) -> Result<String> {
+    let mut totals = BTreeMap::<&str, Decimal>::new();
+    for (code, value) in lines {
+        let value = value.parse().map_err(|_| Error::Internal)?;
+        let total = totals.entry(code).or_default();
+        *total = total
+            .checked_add(money.round(code, value))
+            .ok_or(Error::Internal)?;
+    }
+    if totals.is_empty() {
+        return Ok("0".into());
+    }
+    Ok(totals
+        .into_iter()
+        .map(|(code, total)| format_value(money, &total.to_string(), code))
+        .collect::<Vec<_>>()
+        .join(" · "))
+}
+
+/// A booked figure or change, shown at its currency's usual decimal places
+/// (display only; stored values and exports remain unchanged).
 pub(super) fn format_money(money: &StockMoney, raw: &str, currency: &str) -> String {
-    format_amount(money, raw, currency, bilibi_locale::money_in_full)
+    format_amount(money, raw, currency, bilibi_locale::money)
 }
 
 fn format_amount(
@@ -92,8 +115,8 @@ fn format_amount(
 ) -> String {
     let formatted = match (Decimal::from_str_exact(raw.trim()), money.places(currency)) {
         (Ok(amount), Some(places)) => shown(amount, places.get()),
-        // money-rounding: a code the currency list does not hold has no decimals, so every digit held is shown.
-        (Ok(amount), None) => bilibi_locale::money_in_full(amount, 0),
+        // money-rounding: a code outside Core's currency list has no declared minor units; cap display at unit-price precision rather than dumping raw database digits.
+        (Ok(amount), None) => bilibi_locale::unit_price(amount, 0),
         (Err(_), _) => format_quantity(raw),
     };
     if currency.is_empty() {

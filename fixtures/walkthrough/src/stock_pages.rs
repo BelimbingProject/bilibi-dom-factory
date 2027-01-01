@@ -182,6 +182,8 @@ async fn main() -> Result<(), Error> {
          INSERT INTO user_desks(tenant_id,user_id,company_id) SELECT 1,id,1 FROM users WHERE tenant_id=1 AND id=2 ON CONFLICT DO NOTHING;",
     ).await?;
     let app = bilibi_web::App::new(&pool, &origin)?;
+    let modules = bilibi_web::modules()?;
+    bilibi_database::seeds::run(db, &modules, app.services.catalog()?, &app.services).await?;
     app.step_up.set_enforced(false);
     app.services
         .get::<Grants>("base/authz.grants")?
@@ -1063,6 +1065,188 @@ async fn main() -> Result<(), Error> {
                     "-5",
                 )
                 .await?,
+    )?;
+
+    // Phone card checks: item leads, quantities/totals stay visible, matching location code/name never repeats.
+    fire(
+        db,
+        &app,
+        &mut stock,
+        &manager,
+        json!({"type": "open_location"}),
+    )
+    .await?;
+    fire(
+        db,
+        &app,
+        &mut stock,
+        &manager,
+        form(
+            "create_location",
+            "location",
+            &[("code", "STORE"), ("name", "STORE")],
+        ),
+    )
+    .await?;
+    let store_id = inventory
+        .list_locations(db, &manager.scope, company, None)
+        .await?
+        .into_iter()
+        .find(|row| row.code == "STORE")
+        .ok_or("STORE location")?
+        .id;
+    fire(
+        db,
+        &app,
+        &mut stock,
+        &manager,
+        json!({"type": "open_receipt"}),
+    )
+    .await?;
+    let stock_cards_html = fire(
+        db,
+        &app,
+        &mut stock,
+        &manager,
+        form(
+            "record_receipt",
+            "posting",
+            &[
+                ("item_id", item_id.as_str()),
+                ("location_id", &store_id.to_string()),
+                ("quantity", "3"),
+                ("evidence", "PO-STORE"),
+                ("observation", "measured"),
+                ("unit_cost", "5"),
+            ],
+        ),
+    )
+    .await?;
+    verify(
+        "stock phone cards lead with item, show quantity and direction, and do not repeat STORE",
+        stock_cards_html.contains("id=\"stock-table-head-item\"")
+            && stock_cards_html.contains("data-phone-role=\"name\"")
+            && stock_cards_html.contains("+3 kg")
+            && stock_cards_html.contains("To STORE")
+            && !stock_cards_html.contains("STORE · STORE")
+            && stock_cards_html.contains("BIN-A · Bin A → BIN-B · Bin B")
+            && stock_cards_html.contains("From BIN-B · Bin B"),
+    )?;
+    let store_tx_id = inventory
+        .list_transactions(
+            db,
+            &manager.scope,
+            company,
+            Some(item.id),
+            Some("receipt"),
+            None,
+        )
+        .await?
+        .into_iter()
+        .next()
+        .ok_or("store receipt")?
+        .id;
+    let mut store_movement = mount(
+        db,
+        &pages,
+        &manager,
+        "movement",
+        HashMap::from([("id".into(), store_tx_id.to_string())]),
+    )
+    .await?;
+    let movement_html = store_movement
+        .update(LiveRequest {
+            db,
+            scope: &manager.scope,
+            credential: &manager.token,
+            input: LiveInput::Refresh,
+        })
+        .await?
+        .html;
+    verify(
+        "movement detail phone cards lead with material, keep quantity, and omit dead customize notch",
+        movement_html.contains("data-phone-label=\"Quantity\"")
+            && movement_html.contains("+3 kg")
+            && !movement_html.contains("STORE · STORE")
+            && !movement_html.contains("movement-entries-table-customize"),
+    )?;
+    // Add a second receipt at a distinct rate so the weighted average unit cost
+    // has a repeating decimal and location splits have fractional cents.
+    let _ = fire(
+        db,
+        &app,
+        &mut stock,
+        &manager,
+        json!({"type": "open_receipt"}),
+    )
+    .await?;
+    let frac_receipt = fire(
+        db,
+        &app,
+        &mut stock,
+        &manager,
+        form(
+            "record_receipt",
+            "posting",
+            &[
+                ("item_id", item_id.as_str()),
+                ("location_id", &store_id.to_string()),
+                ("quantity", "5"),
+                ("evidence", "PO-FRAC"),
+                ("observation", "measured"),
+                ("unit_cost", "7"),
+            ],
+        ),
+    )
+    .await?;
+    has(
+        "second receipt recorded from the stock page",
+        &frac_receipt,
+        "Receipt recorded.",
+    )?;
+    let mut val_page = mount(db, &pages, &manager, "valuation", HashMap::new()).await?;
+    let val_html = val_page
+        .update(LiveRequest {
+            db,
+            scope: &manager.scope,
+            credential: &manager.token,
+            input: LiveInput::Refresh,
+        })
+        .await?
+        .html;
+    verify(
+        "valuation phone cards keep on-hand quantity and total value visible",
+        val_html.contains("data-phone-label=\"On hand\"")
+            && val_html.contains("data-phone-label=\"Total value\""),
+    )?;
+    let val_detail_html = fire(
+        db,
+        &app,
+        &mut val_page,
+        &manager,
+        json!({"type": "inspect_material", "id": item.id.to_string()}),
+    )
+    .await?;
+    let myr_parts: Vec<&str> = val_detail_html.split(" MYR").collect();
+    let bad_money_decimals = myr_parts.windows(2).any(|pair| {
+        let token = pair[0]
+            .rsplit(|c: char| !c.is_ascii_digit() && c != '.' && c != ',')
+            .next()
+            .unwrap_or("");
+        let is_unit_cost = pair[1].starts_with(" / ");
+        match token.split_once('.') {
+            Some((_, frac)) if is_unit_cost => frac.len() < 2 || frac.len() > 4,
+            Some((_, frac)) => frac.len() != 2,
+            None => !token.is_empty(),
+        }
+    });
+    verify(
+        "valuation detail formats money at currency places and caps unit cost to 4 decimals",
+        val_detail_html.contains("2.1739 MYR / kg")
+            && val_detail_html.contains("32.61 MYR")
+            && val_detail_html.contains("17.39 MYR")
+            && val_detail_html.contains(".00 MYR")
+            && !bad_money_decimals,
     )?;
 
     let mut viewer_stock = mount(db, &pages, &viewer, "stock", HashMap::new()).await?;

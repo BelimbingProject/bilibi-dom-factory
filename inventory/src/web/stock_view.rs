@@ -429,7 +429,6 @@ pub(super) async fn render(page: &mut Stock, db: &Db, ctx: &Ctx<'_>) -> Result<S
 fn kind_tone(label: &str) -> BadgeKind {
     match label {
         "Receipt" => BadgeKind::Success,
-        "Transfer" => BadgeKind::Plain,
         "Issue" | "Count" => BadgeKind::Warning,
         _ => BadgeKind::Neutral,
     }
@@ -451,13 +450,22 @@ async fn movements(
         .map(|row| {
             let id = row.id.to_string();
             let href = format!("/factory/stock/{id}");
-            let link = super::render(RecordLink {
+            let described = super::movement_display::describe_movement(row, &page.catalog);
+            let movement_link = super::render(RecordLink {
                 workspace: page.framed,
                 kind: "factory/inventory_movement",
                 record_id: &id,
                 href: &href,
                 class: "font-medium text-link hover:underline",
                 body: text(&format!("#{}", row.id)),
+            })?;
+            let item_link = super::render(RecordLink {
+                workspace: page.framed,
+                kind: "factory/inventory_movement",
+                record_id: &id,
+                href: &href,
+                class: "font-medium text-link hover:underline",
+                body: text(&described.item),
             })?;
             let label = super::posting::movement_label(row);
             let company = page
@@ -468,13 +476,12 @@ async fn movements(
                 .unwrap_or("");
             let mut flex = FlexRow::new(&id)
                 .slot("company", text(company))
-                .slot("movement", link)
+                .slot("movement", movement_link)
                 .cell("when", instant_cell(&display, row.effective_at))
                 .slot("kind", status_badge(kind_tone(label), label))
-                .cell(
-                    "summary",
-                    Cell::text(super::posting::movement_summary(row, &page.catalog)),
-                )
+                .slot("item", item_link)
+                .cell("quantity", Cell::text(described.quantity))
+                .cell("location", Cell::text(described.location))
                 .cell("evidence", Cell::text(&row.evidence));
             flex.dom_id = Some(format!("stock-row-{id}"));
             Ok(flex)
@@ -571,7 +578,7 @@ async fn movements(
         empty
     };
     let mut table = FlexTable::new("stock-table", page.columns.flex_columns(), rows)
-        .phone_columns(&["movement", "summary", "when", "kind", "evidence"])
+        .phone_columns(&["item", "kind", "quantity", "location", "when", "evidence"])
         .pagination(Pagination::new(
             "stock-pagination",
             PageCounts::new(page.list.page, page.list.page_size, page.total),
@@ -695,7 +702,7 @@ fn shortages(page: &mut Stock, post: bool, can_retry: bool) -> Result<Html> {
         page.shortage_columns.flex_columns(),
         rows,
     )
-    .phone_columns(&["delivery", "sku", "quantity", "location", "action"])
+    .phone_columns(&["sku", "quantity", "location", "delivery", "action"])
     .pagination(Pagination::new(
         "shortages-pagination",
         PageCounts::new(page.list.page, page.list.page_size, page.shortage_count),
