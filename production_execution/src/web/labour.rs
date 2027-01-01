@@ -121,7 +121,7 @@ impl Floor {
         let pe = &self.pages.execution;
         let result = async {
             let rows = pe.list_labour(db, scope, company, order.id).await?;
-            let summary = pe.labour_summary(db, scope, company, order.id).await?;
+            let summary = crate::ProductionExecution::labour_summary_of(&rows)?;
             let roles = pe.list_labour_roles(db, scope, company, None).await?;
             Ok::<_, crate::Error>((rows, summary, roles))
         }

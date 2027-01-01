@@ -170,6 +170,29 @@ pub(crate) async fn by_ids(
         return Ok(Vec::new());
     }
     readable_for(client, scope, company_id, ITEM_LIST).await?;
+    by_ids_authorized(client, scope, company_id, ids).await
+}
+
+/// Items by ID under the view gate `get` uses.
+pub(crate) async fn view_by_ids(
+    client: &(impl GenericClient + Sync),
+    scope: &Scope,
+    company_id: i64,
+    ids: &[i64],
+) -> Result<Vec<Item>, Error> {
+    if ids.is_empty() {
+        return Ok(Vec::new());
+    }
+    readable_for(client, scope, company_id, ITEM_VIEW).await?;
+    by_ids_authorized(client, scope, company_id, ids).await
+}
+
+async fn by_ids_authorized(
+    client: &(impl GenericClient + Sync),
+    scope: &Scope,
+    company_id: i64,
+    ids: &[i64],
+) -> Result<Vec<Item>, Error> {
     let show_costs = crate::access::show_costs(client, scope).await?;
     let sql = format!(
         "SELECT {COLUMNS} FROM commerce_inventory_items WHERE tenant_id=$1 AND company_id=$2 AND id = ANY($3) ORDER BY sku"

@@ -114,6 +114,18 @@ impl Inventory {
         units::get(client, scope, company_id, unit_id).await
     }
 
+    /// Units by ID under the company read `get_unit` requires.
+    pub async fn list_units_by_ids(
+        &self,
+        db: &Db,
+        scope: &Scope,
+        company_id: i64,
+        ids: &[i64],
+    ) -> Result<Vec<Unit>> {
+        connection!(db, client);
+        units::by_ids(client, scope, company_id, ids).await
+    }
+
     pub async fn create_unit(
         &self,
         db: &mut Db,
@@ -273,6 +285,18 @@ impl Inventory {
     ) -> Result<Vec<Item>> {
         connection!(db, client);
         items::by_ids(client, scope, company_id, ids).await
+    }
+
+    /// Items by ID under the item view capability `get_item` requires.
+    pub async fn view_items_by_ids(
+        &self,
+        db: &Db,
+        scope: &Scope,
+        company_id: i64,
+        ids: &[i64],
+    ) -> Result<Vec<Item>> {
+        connection!(db, client);
+        items::view_by_ids(client, scope, company_id, ids).await
     }
 
     pub async fn get_item(

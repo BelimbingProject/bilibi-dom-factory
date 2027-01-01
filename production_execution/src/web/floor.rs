@@ -188,11 +188,8 @@ impl Floor {
                 Err(e) => self.error = Some(e.to_string()),
             }
         }
-        self.load(db, scope).await?;
-        if let Some(run) = bilibi_ui::params::positive_id(q.get("run").map(String::as_str)) {
-            self.run = self.runs.iter().find(|r| r.id == run).cloned();
-            self.load_run(db, scope, company).await?;
-        }
+        let run = bilibi_ui::params::positive_id(q.get("run").map(String::as_str));
+        self.load_selected(db, scope, run).await?;
         self.waste_draft = Self::waste_draft();
         self.measure_draft = Self::measure_draft();
         Ok(())
@@ -207,6 +204,9 @@ impl Floor {
         self.run_yield = None;
     }
     pub(super) async fn load(&mut self, db: &Db, scope: &Scope) -> Result<()> {
+        self.load_selected(db, scope, None).await
+    }
+    async fn load_selected(&mut self, db: &Db, scope: &Scope, run: Option<i64>) -> Result<()> {
         self.allowed.clear();
         for cap in [
             caps::WASTAGE_RECORD,
@@ -236,13 +236,15 @@ impl Floor {
             }
             return Ok(());
         };
-        let c = db.get().await?;
-        let locale = self.pages.locales.resolve(&**c, scope, None).await?.locale;
-        self.display = self
-            .pages
-            .display
-            .display(&**c, scope, scope.current_company(), locale)
-            .await?;
+        {
+            let c = db.get().await?;
+            let locale = self.pages.locales.resolve(&**c, scope, None).await?.locale;
+            self.display = self
+                .pages
+                .display
+                .display(&**c, scope, scope.current_company(), locale)
+                .await?;
+        }
         if self.order.is_none() {
             let search = {
                 let text = self.list.search.trim();
@@ -310,6 +312,11 @@ impl Floor {
                 }
             }
         }
+        if let Some(selected) = run {
+            self.run = self.runs.iter().find(|r| r.id == selected).cloned();
+        } else if let Some(current) = &self.run {
+            self.run = self.runs.iter().find(|r| r.id == current.id).cloned();
+        }
         self.load_labour(db, scope, company).await?;
         self.load_run(db, scope, company).await
     }
@@ -319,11 +326,10 @@ impl Floor {
         scope: &Scope,
         company: i64,
     ) -> Result<()> {
-        let Some(run) = &self.run else {
+        let Some(run) = self.run.clone() else {
             return Ok(());
         };
-        let id = run.id;
-        let result = self.read_run(db, scope, company, id).await;
+        let result = self.read_run(db, scope, company, &run).await;
         if let Err(e) = result {
             self.clear_run();
             self.error = Some(e.to_string());
@@ -339,19 +345,60 @@ impl Floor {
         db: &bilibi_database::Db,
         scope: &Scope,
         company: i64,
-        id: i64,
+        run: &Execution,
     ) -> std::result::Result<(), crate::Error> {
-        let run = self
-            .pages
-            .execution
-            .get_execution(db, scope, company, id)
-            .await?;
+        let id = run.id;
         let inv = &self.pages.inventory;
         let entries = self
             .pages
             .execution
             .run_sources(db, scope, company, run.inventory_transaction_id)
             .await?;
+        let mut item_ids = Vec::new();
+        let mut identity_ids = Vec::new();
+        let mut unit_ids = Vec::new();
+        for (e, _) in &entries {
+            if e.item_id.is_some() && e.location_id.is_some() {
+                if let Some(item) = e.item_id {
+                    item_ids.push(item);
+                }
+                if let Some(identity) = e.identity_id {
+                    identity_ids.push(identity);
+                }
+                unit_ids.push(e.native_unit_id);
+            }
+        }
+        for ids in [&mut item_ids, &mut identity_ids, &mut unit_ids] {
+            ids.sort_unstable();
+            ids.dedup();
+        }
+        let items: HashMap<_, _> = if item_ids.is_empty() {
+            HashMap::new()
+        } else {
+            inv.view_items_by_ids(db, scope, company, &item_ids)
+                .await?
+                .into_iter()
+                .map(|item| (item.id, item))
+                .collect()
+        };
+        let identities: HashMap<_, _> = if identity_ids.is_empty() {
+            HashMap::new()
+        } else {
+            inv.list_identities_by_ids(db, scope, company, &identity_ids)
+                .await?
+                .into_iter()
+                .map(|identity| (identity.id, identity))
+                .collect()
+        };
+        let units: HashMap<_, _> = if unit_ids.is_empty() {
+            HashMap::new()
+        } else {
+            inv.list_units_by_ids(db, scope, company, &unit_ids)
+                .await?
+                .into_iter()
+                .map(|unit| (unit.id, unit))
+                .collect()
+        };
         let mut lines = vec![];
         self.locations = inv.list_locations(db, scope, company, Some(500)).await?;
         for (e, quantity) in entries {
@@ -362,15 +409,19 @@ impl Floor {
                 Some(l) => l.code.clone(),
                 None => inv.get_location(db, scope, company, location).await?.code,
             };
-            let item_row = inv.get_item(db, scope, company, item).await?;
+            let item_row = items
+                .get(&item)
+                .ok_or(bilibi_factory_inventory::Error::ItemNotFound)?;
             let mut label = format!("{} · {}", item_row.sku, item_row.title);
             if let Some(identity) = e.identity_id {
-                label.push_str(&format!(
-                    " · {}",
-                    inv.get_identity(db, scope, company, identity).await?.code
-                ));
+                let identity = identities
+                    .get(&identity)
+                    .ok_or(bilibi_factory_inventory::Error::IdentityNotFound)?;
+                label.push_str(&format!(" · {}", identity.code));
             }
-            let unit = inv.get_unit(db, scope, company, e.native_unit_id).await?;
+            let unit = units
+                .get(&e.native_unit_id)
+                .ok_or(bilibi_factory_inventory::Error::UnitNotFound)?;
             lines.push(Line {
                 key: e.id.to_string(),
                 source: e.id,
@@ -380,7 +431,7 @@ impl Floor {
                 identity: e.identity_id,
                 location: e.location_id,
                 quantity,
-                unit: unit.code,
+                unit: unit.code.clone(),
                 output: !e.native_quantity.starts_with('-'),
             });
         }
@@ -398,7 +449,7 @@ impl Floor {
         self.run_yield = Some(
             self.pages
                 .execution
-                .get_run_yield(db, scope, company, id)
+                .summarize_yield(db, scope, company, run.clone(), None, None)
                 .await?,
         );
         self.types = self

@@ -100,6 +100,28 @@ pub(crate) async fn get(
     fetch(client, scope, company_id, unit_id, "").await
 }
 
+/// Units by ID under the same company read as `get`.
+pub(crate) async fn by_ids(
+    client: &(impl GenericClient + Sync),
+    scope: &Scope,
+    company_id: i64,
+    ids: &[i64],
+) -> Result<Vec<Unit>, Error> {
+    if ids.is_empty() {
+        return Ok(Vec::new());
+    }
+    readable(client, scope, company_id).await?;
+    let sql = format!(
+        "SELECT {COLUMNS} FROM factory_inventory_units WHERE tenant_id=$1 AND company_id=$2 AND id = ANY($3) ORDER BY code"
+    );
+    Ok(client
+        .query(&sql, &[&scope.tenant(), &company_id, &ids])
+        .await?
+        .iter()
+        .map(read)
+        .collect())
+}
+
 /// Reads a unit, optionally with a row lock (`FOR SHARE` while a material or
 /// conversion takes it, `FOR UPDATE` while it changes).
 pub(crate) async fn fetch(
