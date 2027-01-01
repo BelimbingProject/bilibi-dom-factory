@@ -220,15 +220,15 @@ async fn read_hits(
     rows: Vec<tokio_postgres::Row>,
 ) -> Result<Vec<MaterialTransaction>> {
     let show_costs = access::show_costs(client, scope).await?;
-    let mut result = Vec::with_capacity(rows.len());
+    let mut requested = Vec::with_capacity(rows.len());
     for row in rows {
         let company: i64 = row.get(1);
         if company < 1 {
             return Err(crate::Error::CompanyNotFound);
         }
-        result.push(ledger::read(client, scope.tenant(), company, row.get(0), show_costs).await?);
+        requested.push((company, row.get(0)));
     }
-    Ok(result)
+    ledger::read_many(client, scope.tenant(), &requested, show_costs).await
 }
 
 #[allow(clippy::too_many_arguments)]

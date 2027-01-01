@@ -14,7 +14,10 @@ use bilibi_database::{Change, MutationTransaction};
 use bilibi_tenancy::Scope;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
-use std::{collections::BTreeMap, time::SystemTime};
+use std::{
+    collections::{BTreeMap, HashMap, HashSet},
+    time::SystemTime,
+};
 use tokio_postgres::GenericClient;
 
 mod restoration;
@@ -107,8 +110,19 @@ pub(crate) async fn read(
     id: i64,
     show_costs: bool,
 ) -> Result<MaterialTransaction, Error> {
-    let row = client.query_opt("SELECT * FROM factory_inventory_transactions WHERE tenant_id=$1 AND company_id=$2 AND id=$3", &[&tenant,&company,&id]).await?.ok_or(Error::TransactionNotFound)?;
-    let entries = client.query("SELECT to_jsonb(e) || jsonb_build_object('native_quantity',e.native_quantity::text,'recorded_quantity',e.recorded_quantity::text,'item_id',m.item_id,'conversion_version',c.version,'unit_cost',CASE WHEN $4 AND e.role='stock' THEN (SELECT (CASE WHEN e.native_quantity<>0 THEN round(abs(COALESCE(sum(ce.extended_cost),0)/e.native_quantity),12) ELSE COALESCE(max(ce.unit_cost),0) END)::numeric(36,12)::text FROM factory_inventory_cost_entries ce WHERE ce.company_id=e.company_id AND ce.transaction_entry_id=e.id AND ce.entry_kind<>'landed_cost' AND ce.counterpart_role IS NULL) END,'extended_cost',CASE WHEN $4 AND e.role='stock' THEN (SELECT COALESCE(sum(ce.extended_cost),0)::numeric(48,12)::text FROM factory_inventory_cost_entries ce WHERE ce.company_id=e.company_id AND ce.transaction_entry_id=e.id AND ce.entry_kind<>'landed_cost' AND ce.counterpart_role IS NULL) END,'currency_code',CASE WHEN $4 AND e.role='stock' THEN (SELECT max(ce.currency_code) FROM factory_inventory_cost_entries ce WHERE ce.company_id=e.company_id AND ce.transaction_entry_id=e.id AND ce.entry_kind<>'landed_cost' AND ce.counterpart_role IS NULL) END) AS entry FROM factory_inventory_transaction_entries e LEFT JOIN factory_inventory_materials m ON m.company_id=e.company_id AND m.id=e.material_id LEFT JOIN factory_inventory_unit_conversions c ON c.company_id=e.company_id AND c.id=e.conversion_id WHERE e.tenant_id=$1 AND e.company_id=$2 AND e.transaction_id=$3 ORDER BY e.id", &[&tenant,&company,&id,&show_costs]).await?.iter().map(|r| serde_json::from_value(r.get("entry")).map_err(|_| bilibi_database::Error::Invalid.into())).collect::<Result<Vec<Entry>,Error>>()?;
+    read_many(client, tenant, &[(company, id)], show_costs)
+        .await?
+        .pop()
+        .ok_or(Error::TransactionNotFound)
+}
+
+fn transaction_from_row(
+    row: &tokio_postgres::Row,
+    id: i64,
+    company: i64,
+    entries: Vec<Entry>,
+    genealogy: Vec<GenealogyLink>,
+) -> Result<MaterialTransaction, Error> {
     let mut context = BTreeMap::new();
     for (key, column) in [
         ("operation_execution", "operation_execution_ref"),
@@ -142,13 +156,96 @@ pub(crate) async fn read(
         recorded_at: row.get("recorded_at"),
         context,
         entries,
-        genealogy: client
-            .query("SELECT input_entry_id,output_entry_id FROM factory_inventory_genealogy_links WHERE tenant_id=$1 AND company_id=$2 AND transaction_id=$3 ORDER BY id", &[&tenant,&company,&id])
-            .await?
-            .iter()
-            .map(|row| GenealogyLink { input_entry_id: row.get(0), output_entry_id: row.get(1) })
-            .collect(),
+        genealogy,
     })
+}
+
+/// Reads the transactions `(company, id)` lists in one header, one entries
+/// and one genealogy query, keeping the requested order and each
+/// transaction's entries and genealogy in ID order.
+pub(crate) async fn read_many(
+    client: &(impl GenericClient + Sync),
+    tenant: i64,
+    requested: &[(i64, i64)],
+    show_costs: bool,
+) -> Result<Vec<MaterialTransaction>, Error> {
+    if requested.is_empty() {
+        return Ok(Vec::new());
+    }
+    let mut seen = HashSet::with_capacity(requested.len());
+    let mut pairs = Vec::with_capacity(requested.len());
+    for &(company, id) in requested {
+        if seen.insert((company, id)) {
+            pairs.push((company, id));
+        }
+    }
+    let companies: Vec<i64> = pairs.iter().map(|(company, _)| *company).collect();
+    let ids: Vec<i64> = pairs.iter().map(|(_, id)| *id).collect();
+    let headers: HashMap<(i64, i64), tokio_postgres::Row> = client
+        .query(
+            "SELECT t.* FROM factory_inventory_transactions t JOIN unnest($2::bigint[], $3::bigint[]) AS requested(company_id, id) ON t.company_id = requested.company_id AND t.id = requested.id WHERE t.tenant_id = $1",
+            &[&tenant, &companies, &ids],
+        )
+        .await?
+        .into_iter()
+        .map(|row| ((row.get("company_id"), row.get("id")), row))
+        .collect();
+    for &(company, id) in requested {
+        if !headers.contains_key(&(company, id)) {
+            return Err(Error::TransactionNotFound);
+        }
+    }
+    let mut entries: HashMap<(i64, i64), Vec<Entry>> = HashMap::new();
+    for row in client.query(
+        "SELECT e.company_id, e.transaction_id, to_jsonb(e) || jsonb_build_object('native_quantity',e.native_quantity::text,'recorded_quantity',e.recorded_quantity::text,'item_id',m.item_id,'conversion_version',c.version,'unit_cost',CASE WHEN $4 AND e.role='stock' THEN (SELECT (CASE WHEN e.native_quantity<>0 THEN round(abs(COALESCE(sum(ce.extended_cost),0)/e.native_quantity),12) ELSE COALESCE(max(ce.unit_cost),0) END)::numeric(36,12)::text FROM factory_inventory_cost_entries ce WHERE ce.company_id=e.company_id AND ce.transaction_entry_id=e.id AND ce.entry_kind<>'landed_cost' AND ce.counterpart_role IS NULL) END,'extended_cost',CASE WHEN $4 AND e.role='stock' THEN (SELECT COALESCE(sum(ce.extended_cost),0)::numeric(48,12)::text FROM factory_inventory_cost_entries ce WHERE ce.company_id=e.company_id AND ce.transaction_entry_id=e.id AND ce.entry_kind<>'landed_cost' AND ce.counterpart_role IS NULL) END,'currency_code',CASE WHEN $4 AND e.role='stock' THEN (SELECT max(ce.currency_code) FROM factory_inventory_cost_entries ce WHERE ce.company_id=e.company_id AND ce.transaction_entry_id=e.id AND ce.entry_kind<>'landed_cost' AND ce.counterpart_role IS NULL) END) AS entry FROM factory_inventory_transaction_entries e JOIN unnest($2::bigint[], $3::bigint[]) AS requested(company_id, transaction_id) ON e.company_id = requested.company_id AND e.transaction_id = requested.transaction_id LEFT JOIN factory_inventory_materials m ON m.company_id=e.company_id AND m.id=e.material_id LEFT JOIN factory_inventory_unit_conversions c ON c.company_id=e.company_id AND c.id=e.conversion_id WHERE e.tenant_id=$1 ORDER BY e.company_id, e.transaction_id, e.id",
+        &[&tenant, &companies, &ids, &show_costs],
+    ).await? {
+        let entry: Entry = serde_json::from_value(row.get("entry"))
+            .map_err(|_| Error::Access(bilibi_database::Error::Invalid))?;
+        entries
+            .entry((row.get("company_id"), row.get("transaction_id")))
+            .or_default()
+            .push(entry);
+    }
+    let mut genealogy: HashMap<(i64, i64), Vec<GenealogyLink>> = HashMap::new();
+    for row in client.query(
+        "SELECT l.company_id, l.transaction_id, l.input_entry_id, l.output_entry_id FROM factory_inventory_genealogy_links l JOIN unnest($2::bigint[], $3::bigint[]) AS requested(company_id, transaction_id) ON l.company_id = requested.company_id AND l.transaction_id = requested.transaction_id WHERE l.tenant_id = $1 ORDER BY l.company_id, l.transaction_id, l.id",
+        &[&tenant, &companies, &ids],
+    ).await? {
+        genealogy
+            .entry((row.get("company_id"), row.get("transaction_id")))
+            .or_default()
+            .push(GenealogyLink {
+                input_entry_id: row.get(2),
+                output_entry_id: row.get(3),
+            });
+    }
+    let mut transactions: HashMap<(i64, i64), MaterialTransaction> =
+        HashMap::with_capacity(pairs.len());
+    for (company, id) in pairs {
+        let row = headers
+            .get(&(company, id))
+            .ok_or(Error::TransactionNotFound)?;
+        transactions.insert(
+            (company, id),
+            transaction_from_row(
+                row,
+                id,
+                company,
+                entries.remove(&(company, id)).unwrap_or_default(),
+                genealogy.remove(&(company, id)).unwrap_or_default(),
+            )?,
+        );
+    }
+    requested
+        .iter()
+        .map(|key| {
+            transactions
+                .get(key)
+                .cloned()
+                .ok_or(Error::TransactionNotFound)
+        })
+        .collect()
 }
 
 /// Reads the transactions `sql` selects as `id` (`$1` tenant, `$2` company,
@@ -164,11 +261,9 @@ pub(crate) async fn read_selected(
     let show_costs = access::show_costs(client, scope).await?;
     let mut all: Vec<&(dyn tokio_postgres::types::ToSql + Sync)> = vec![&tenant, &company];
     all.extend_from_slice(params);
-    let mut result = Vec::new();
-    for row in client.query(sql, &all).await? {
-        result.push(read(client, tenant, company, row.get(0), show_costs).await?);
-    }
-    Ok(result)
+    let rows = client.query(sql, &all).await?;
+    let requested: Vec<(i64, i64)> = rows.iter().map(|row| (company, row.get(0))).collect();
+    read_many(client, tenant, &requested, show_costs).await
 }
 
 /// The corrections of a transaction, following corrections of corrections,
@@ -206,11 +301,8 @@ pub(crate) async fn list(
     let kind = crate::ledger_math::movement_kind(kind)?;
     let rows = client.query("SELECT t.id FROM factory_inventory_transactions t WHERE t.tenant_id=$1 AND t.company_id=$2 AND ($3::bigint IS NULL OR EXISTS(SELECT 1 FROM factory_inventory_transaction_entries e JOIN factory_inventory_materials m ON m.company_id=e.company_id AND m.id=e.material_id WHERE e.tenant_id=t.tenant_id AND e.company_id=t.company_id AND e.transaction_id=t.id AND m.item_id=$3)) AND ($5::text IS NULL OR ($5 <> 'count' AND t.kind = $5) OR ($5 = 'count' AND t.kind = 'correction' AND EXISTS (SELECT 1 FROM factory_inventory_transaction_entries ce WHERE ce.tenant_id=t.tenant_id AND ce.company_id=t.company_id AND ce.transaction_id=t.id AND ce.observation='counted'))) ORDER BY t.id DESC LIMIT $4", &[&scope.tenant(),&company,&item,&limit,&kind]).await?;
     let show_costs = access::show_costs(client, scope).await?;
-    let mut result = Vec::new();
-    for row in rows {
-        result.push(read(client, scope.tenant(), company, row.get(0), show_costs).await?);
-    }
-    Ok(result)
+    let requested: Vec<(i64, i64)> = rows.iter().map(|row| (company, row.get(0))).collect();
+    read_many(client, scope.tenant(), &requested, show_costs).await
 }
 
 /// Movements in every positive `companies` id, newest first. An empty slice
@@ -232,15 +324,15 @@ pub(crate) async fn list_in(
     let kind = crate::ledger_math::movement_kind(kind)?;
     let rows = client.query("SELECT t.id, t.company_id FROM factory_inventory_transactions t WHERE t.tenant_id=$1 AND t.company_id = ANY($2) AND t.company_id > 0 AND ($3::bigint IS NULL OR EXISTS(SELECT 1 FROM factory_inventory_transaction_entries e JOIN factory_inventory_materials m ON m.company_id=e.company_id AND m.id=e.material_id WHERE e.tenant_id=t.tenant_id AND e.company_id=t.company_id AND e.transaction_id=t.id AND m.item_id=$3)) AND ($5::text IS NULL OR ($5 <> 'count' AND t.kind = $5) OR ($5 = 'count' AND t.kind = 'correction' AND EXISTS (SELECT 1 FROM factory_inventory_transaction_entries ce WHERE ce.tenant_id=t.tenant_id AND ce.company_id=t.company_id AND ce.transaction_id=t.id AND ce.observation='counted'))) ORDER BY t.id DESC LIMIT $4", &[&scope.tenant(),&companies,&item,&limit,&kind]).await?;
     let show_costs = access::show_costs(client, scope).await?;
-    let mut result = Vec::new();
+    let mut requested = Vec::with_capacity(rows.len());
     for row in rows {
         let company: i64 = row.get(1);
         if company < 1 {
             return Err(Error::CompanyNotFound);
         }
-        result.push(read(client, scope.tenant(), company, row.get(0), show_costs).await?);
+        requested.push((company, row.get(0)));
     }
-    Ok(result)
+    read_many(client, scope.tenant(), &requested, show_costs).await
 }
 
 pub(crate) async fn position(
