@@ -495,53 +495,53 @@ impl Closings {
         })?;
 
         let recorded_html = instant_view(display, "closing-detail-recorded-at", s.recorded_at)?;
-        let lineage = match (s.supersedes_closing_id, s.superseded_by_closing_id) {
-            (None, None) => "Initial run (current)".to_owned(),
-            (Some(prev), None) => format!("Supersedes closing #{prev} (current)"),
-            (None, Some(next)) => format!("Superseded by closing #{next}"),
-            (Some(prev), Some(next)) => {
-                format!("Supersedes closing #{prev} · Superseded by closing #{next}")
-            }
+        let related_runs = match (s.supersedes_closing_id, s.superseded_by_closing_id) {
+            (None, None) => None,
+            (Some(prev), None) => Some(format!("Replaces closing #{prev}")),
+            (None, Some(next)) => Some(format!("Replaced by closing #{next}")),
+            (Some(prev), Some(next)) => Some(format!(
+                "Replaces closing #{prev} · Replaced by closing #{next}"
+            )),
         };
+        let mut items = vec![
+            Fact {
+                title: "Period",
+                id: "closing-detail-period",
+                value: text(&label),
+            },
+            Fact {
+                title: "Run",
+                id: "closing-detail-run",
+                value: text(&format!("#{}", s.run_number)),
+            },
+        ];
+        if let Some(related) = related_runs {
+            items.push(Fact {
+                title: "Related runs",
+                id: "closing-detail-related-runs",
+                value: text(&related),
+            });
+        }
+        items.extend([
+            Fact {
+                title: "Timezone",
+                id: "closing-detail-timezone",
+                value: text(&s.timezone),
+            },
+            Fact {
+                title: "Recorded at",
+                id: "closing-detail-recorded",
+                value: recorded_html,
+            },
+            Fact {
+                title: "Note",
+                id: "closing-detail-note",
+                value: text(s.note.as_deref().unwrap_or("—")),
+            },
+        ]);
         let facts = Facts {
             id: "closing-detail-facts",
-            items: vec![
-                Fact {
-                    title: "Period",
-                    id: "closing-detail-period",
-                    value: text(&label),
-                },
-                Fact {
-                    title: "Run",
-                    id: "closing-detail-run",
-                    value: text(&format!("Run #{}", s.run_number)),
-                },
-                Fact {
-                    title: "Lineage",
-                    id: "closing-detail-lineage",
-                    value: text(&lineage),
-                },
-                Fact {
-                    title: "Timezone",
-                    id: "closing-detail-timezone",
-                    value: text(&s.timezone),
-                },
-                Fact {
-                    title: "Recorded at",
-                    id: "closing-detail-recorded",
-                    value: recorded_html,
-                },
-                Fact {
-                    title: "Request ID",
-                    id: "closing-detail-request-id",
-                    value: text(&s.request_id),
-                },
-                Fact {
-                    title: "Note",
-                    id: "closing-detail-note",
-                    value: text(s.note.as_deref().unwrap_or("—")),
-                },
-            ],
+            items,
         };
         out.push(&render(Card {
             id: "closing-detail-facts-card",

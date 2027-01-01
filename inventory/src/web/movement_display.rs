@@ -226,11 +226,11 @@ fn describe_transform(stock: &[&Entry], catalog: &Catalog) -> MovementDisplay {
         let qty = unsigned_quantity_with_unit(&entry.native_quantity, &catalog.unit_code(item_id));
         let loc = entry_location(entry, catalog).unwrap_or_default();
         if is_negative(&entry.native_quantity) {
-            push_unique(&mut in_items, catalog.sku(item_id));
+            push_unique(&mut in_items, catalog.material_label(item_id));
             in_qtys.push(qty);
             push_unique(&mut in_locs, loc);
         } else {
-            push_unique(&mut out_items, catalog.sku(item_id));
+            push_unique(&mut out_items, catalog.material_label(item_id));
             out_qtys.push(qty);
             push_unique(&mut out_locs, loc);
         }
