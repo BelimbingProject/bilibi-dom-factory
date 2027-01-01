@@ -152,6 +152,31 @@ fn summarize_pair_or_more(items: &[String]) -> String {
     }
 }
 
+fn same_labels(left: &[String], right: &[String]) -> bool {
+    left.len() == right.len()
+        && left
+            .iter()
+            .zip(right)
+            .all(|(a, b)| a.eq_ignore_ascii_case(b))
+}
+
+fn summarize_location_route(from_locs: &[String], to_locs: &[String]) -> String {
+    match (from_locs.is_empty(), to_locs.is_empty()) {
+        (false, false) => {
+            let from = summarize_pair_or_more(from_locs);
+            let to = summarize_pair_or_more(to_locs);
+            if same_labels(from_locs, to_locs) {
+                format!("At {to}")
+            } else {
+                format!("{from} → {to}")
+            }
+        }
+        (false, true) => format!("From {}", summarize_pair_or_more(from_locs)),
+        (true, false) => format!("To {}", summarize_pair_or_more(to_locs)),
+        (true, true) => "—".into(),
+    }
+}
+
 fn describe_transfer(stock: &[&Entry], catalog: &Catalog) -> MovementDisplay {
     let mut negs = Vec::new();
     let mut poss = Vec::new();
@@ -177,11 +202,6 @@ fn describe_transfer(stock: &[&Entry], catalog: &Catalog) -> MovementDisplay {
                 !used_pos[*idx]
                     && pos.item_id == Some(item_id)
                     && abs_quantity(&pos.native_quantity) == neg_abs
-            })
-            .or_else(|| {
-                poss.iter()
-                    .enumerate()
-                    .find(|(idx, pos)| !used_pos[*idx] && pos.item_id == Some(item_id))
             })
             .map(|(idx, _)| idx);
         let Some(pos_idx) = matched else {
@@ -237,10 +257,15 @@ fn describe_transform(stock: &[&Entry], catalog: &Catalog) -> MovementDisplay {
     }
 
     let item = match (in_items.is_empty(), out_items.is_empty()) {
-        (false, false) => format_route(
-            &summarize_primary(&in_items),
-            &summarize_primary(&out_items),
-        ),
+        (false, false) => {
+            let from = summarize_primary(&in_items);
+            let to = summarize_primary(&out_items);
+            if same_labels(&in_items, &out_items) {
+                from
+            } else {
+                format!("{from} → {to}")
+            }
+        }
         (false, true) => summarize_primary(&in_items),
         (true, false) => summarize_primary(&out_items),
         (true, true) => "—".into(),
@@ -255,20 +280,7 @@ fn describe_transform(stock: &[&Entry], catalog: &Catalog) -> MovementDisplay {
         (true, false) => summarize_pair_or_more(&out_qtys),
         (true, true) => "—".into(),
     };
-    let location = match (in_locs.is_empty(), out_locs.is_empty()) {
-        (false, false) => {
-            let from = summarize_pair_or_more(&in_locs);
-            let to = summarize_pair_or_more(&out_locs);
-            if from.eq_ignore_ascii_case(&to) {
-                format!("At {to}")
-            } else {
-                format!("{from} → {to}")
-            }
-        }
-        (false, true) => format!("From {}", summarize_pair_or_more(&in_locs)),
-        (true, false) => format!("To {}", summarize_pair_or_more(&out_locs)),
-        (true, true) => "—".into(),
-    };
+    let location = summarize_location_route(&in_locs, &out_locs);
 
     MovementDisplay {
         item,
@@ -301,20 +313,7 @@ fn describe_directional(stock: &[&Entry], catalog: &Catalog) -> MovementDisplay 
         }
     }
 
-    let location = match (from_locs.is_empty(), to_locs.is_empty()) {
-        (true, false) => format!("To {}", summarize_pair_or_more(&to_locs)),
-        (false, true) => format!("From {}", summarize_pair_or_more(&from_locs)),
-        (false, false) => {
-            let from = summarize_pair_or_more(&from_locs);
-            let to = summarize_pair_or_more(&to_locs);
-            if from.eq_ignore_ascii_case(&to) {
-                format!("At {to}")
-            } else {
-                format!("{from} → {to}")
-            }
-        }
-        (true, true) => "—".into(),
-    };
+    let location = summarize_location_route(&from_locs, &to_locs);
 
     MovementDisplay {
         item: summarize_primary(&items),
