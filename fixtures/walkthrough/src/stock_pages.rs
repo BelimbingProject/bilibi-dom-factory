@@ -1240,11 +1240,15 @@ async fn main() -> Result<(), Error> {
             None => !token.is_empty(),
         }
     });
+    // The receipts join the open-period WACD pool, which revalues the earlier
+    // same-day movements: 23 kg on hand worth 48.37 MYR at 2.103 MYR / kg,
+    // split 31.55 MYR over BIN-A's 15 kg and 16.82 MYR over STORE's 8 kg.
     verify(
         "valuation detail formats money at currency places and caps unit cost to 4 decimals",
-        val_detail_html.contains("2.1739 MYR / kg")
-            && val_detail_html.contains("32.61 MYR")
-            && val_detail_html.contains("17.39 MYR")
+        val_detail_html.contains("2.103 MYR / kg")
+            && val_detail_html.contains("48.37 MYR")
+            && val_detail_html.contains("31.55 MYR")
+            && val_detail_html.contains("16.82 MYR")
             && val_detail_html.contains(".00 MYR")
             && !bad_money_decimals,
     )?;
