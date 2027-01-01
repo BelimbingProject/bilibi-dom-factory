@@ -317,7 +317,8 @@ impl Inventory {
         genealogy::list_identities_in(client, scope, companies, item_id, kind, status, limit).await
     }
 
-    pub(crate) async fn list_identities_by_ids(
+    /// Identities by ID under the company read `get_identity` requires.
+    pub async fn list_identities_by_ids(
         &self,
         db: &Db,
         scope: &Scope,

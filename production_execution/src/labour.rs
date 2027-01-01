@@ -89,26 +89,28 @@ impl ProductionExecution {
         order: i64,
     ) -> Result<Value> {
         let entries = self.list_labour(db, scope, company, order).await?;
+        Self::labour_summary_of(&entries)
+    }
+    /// The labour summary of rows already read by [`Self::list_labour`], so a
+    /// page does not query the whole order history twice.
+    pub fn labour_summary_of(entries: &[Value]) -> Result<Value> {
         let mut total = 0_i64;
         let mut open = Vec::new();
         let mut runs = std::collections::BTreeMap::<Option<i64>, (i64, i64)>::new();
         let mut workers = std::collections::BTreeMap::<i64, (i64, i64)>::new();
-        for e in entries
-            .into_iter()
-            .filter(|e| e["corrected_by_id"].is_null())
-        {
+        for e in entries.iter().filter(|e| e["corrected_by_id"].is_null()) {
             if let Some(seconds) = e["seconds"].as_i64() {
                 total += seconds;
                 let r = runs.entry(e["execution_id"].as_i64()).or_default();
                 r.0 += seconds;
                 r.1 += 1;
                 let w = workers
-                    .entry(capture::id(&e, "worker_user_id")?)
+                    .entry(capture::id(e, "worker_user_id")?)
                     .or_default();
                 w.0 += seconds;
                 w.1 += 1;
             } else {
-                open.push(e);
+                open.push(e.clone());
             }
         }
         Ok(

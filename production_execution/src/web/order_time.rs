@@ -165,10 +165,10 @@ impl OrderDetail {
         }
         let pe = &self.pages.execution;
         if let Ok(rows) = pe.list_labour(db, scope, company, self.order_id).await {
+            if let Ok(summary) = crate::ProductionExecution::labour_summary_of(&rows) {
+                self.time.total_seconds = summary["total_seconds"].as_i64().unwrap_or(0);
+            }
             self.time.rows = rows;
-        }
-        if let Ok(summary) = pe.labour_summary(db, scope, company, self.order_id).await {
-            self.time.total_seconds = summary["total_seconds"].as_i64().unwrap_or(0);
         }
         if let Ok(roles) = pe.list_labour_roles(db, scope, company, None).await {
             self.time.roles = roles;

@@ -345,6 +345,116 @@ pub(super) async fn run(
             .list_transactions(db, viewer, 1, Some(item), None, Some(1))
             .await?,
     );
+    // A multi-company list keeps the requested order, every entry, and hides
+    // costs from a viewer without the valuation capability.
+    let company2_unit = match inventory
+        .list_units(db, manager, 2, None)
+        .await?
+        .into_iter()
+        .next()
+    {
+        Some(unit) => unit,
+        None => {
+            inventory
+                .create_unit(
+                    db,
+                    manager,
+                    2,
+                    &NewUnit {
+                        code: "ledger2".into(),
+                        name: "Company 2 ledger unit".into(),
+                    },
+                )
+                .await?
+        }
+    };
+    let company2_location = inventory
+        .create_location(
+            db,
+            manager,
+            2,
+            &NewLocation {
+                code: "LEDGER-2".into(),
+                name: "Company 2 ledger location".into(),
+                cost_center: None,
+            },
+        )
+        .await?
+        .id;
+    let company2_item = inventory
+        .create_material(
+            db,
+            manager,
+            2,
+            &NewItem {
+                sku: "LEDGER-C2".into(),
+                title: "Company 2 ledger material".into(),
+                status: Some("active".into()),
+                currency_code: Some("MYR".into()),
+                ..Default::default()
+            },
+            company2_unit.id,
+            &MaterialTyping::default(),
+        )
+        .await?
+        .item_id;
+    let mut company2_line = line(company2_item, company2_location, 4);
+    company2_line.extended_cost = Some(Decimal::from(40));
+    let company2_receipt = inventory
+        .record_receipt(
+            db,
+            manager,
+            2,
+            &request("company-2-receipt", vec![company2_line]),
+        )
+        .await?;
+    client
+        .execute(
+            "INSERT INTO user_desks(tenant_id,user_id,company_id) SELECT 1,id,2 FROM users WHERE tenant_id=1 AND id=2 ON CONFLICT DO NOTHING",
+            &[],
+        )
+        .await?;
+    let companies = vec![1_i64, 2];
+    let expected: Vec<(i64, i64)> = client
+        .query(
+            "SELECT company_id,id FROM factory_inventory_transactions WHERE tenant_id=$1 AND company_id=ANY($2) ORDER BY id DESC LIMIT 500",
+            &[&manager.tenant(), &companies],
+        )
+        .await?
+        .iter()
+        .map(|row| (row.get(0), row.get(1)))
+        .collect();
+    let listed = inventory
+        .list_transactions_in(db, viewer, &[1, 2], None, None, Some(500))
+        .await?;
+    let actual: Vec<(i64, i64)> = listed.iter().map(|tx| (tx.company_id, tx.id)).collect();
+    assert_eq!(actual, expected);
+    assert!(listed.iter().any(|tx| tx.company_id == 1));
+    assert!(listed
+        .iter()
+        .any(|tx| tx.company_id == 2 && tx.id == company2_receipt.id));
+    for tx in &listed {
+        let entry_ids: Vec<i64> = tx.entries.iter().map(|entry| entry.id).collect();
+        let expected_entry_ids: Vec<i64> = client
+            .query(
+                "SELECT id FROM factory_inventory_transaction_entries WHERE tenant_id=$1 AND company_id=$2 AND transaction_id=$3 ORDER BY id",
+                &[&manager.tenant(), &tx.company_id, &tx.id],
+            )
+            .await?
+            .iter()
+            .map(|row| row.get(0))
+            .collect();
+        assert_eq!(entry_ids, expected_entry_ids);
+        assert!(tx.entries.iter().all(|entry| entry.unit_cost.is_none()));
+    }
+    let manager_view = inventory
+        .get_transaction(db, manager, 2, company2_receipt.id)
+        .await?;
+    assert!(manager_view
+        .entries
+        .iter()
+        .any(|entry| entry.unit_cost.is_some()));
+    println!("multi-company transaction list: verified");
     // Paged two at a time, the movement read answers the same rows in the same
     // order as one page, oldest first.
     let until = SystemTime::now() + Duration::from_secs(60);

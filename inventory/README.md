@@ -23,12 +23,12 @@ and a company ID; the company must be live and inside the scope's tenant.
 | --- | --- | --- |
 | `item_settings`, `item_setting_overrides`, `item_settings_and_overrides` | `factory.inventory.configuration.view` | effective settings (company, then tenant), the company's own overrides, and both derived together from one resolved value per setting |
 | `configure_item_settings` | `…configuration.manage` | statuses and default currency as one write; `None` removes an override |
-| `list_units`, `search_unit_choices`, `get_unit` | `…configuration.view` | ordered by code; limit 100 by default, 500 at most. `search_unit_choices` matches active units by code or name and keeps every selected id |
+| `list_units`, `list_units_by_ids`, `search_unit_choices`, `get_unit` | `…configuration.view` | ordered by code; limit 100 by default, 500 at most. `search_unit_choices` matches active units by code or name and keeps every selected id |
 | `create_unit`, `rename_unit`, `retire_unit` | `…catalog.manage` | a code is unique per company and stable; a retired unit takes no rename or second retirement |
 | `list_locations`, `get_location` | `…configuration.view` | ordered by code |
 | `create_location` | `…configuration.manage` | the code is trimmed and upper-cased; optional default `cost_center` (trimmed, 1–64 characters) |
 | `list_items`, `list_items_by_ids`, `search_item_choices` | `commerce.inventory.item.list` | ordered by SKU, optionally of one status, or by item IDs. `search_item_choices` matches SKU or title and keeps every selected id |
-| `get_item`, `get_item_by_sku` | `commerce.inventory.item.view` | a SKU is looked up trimmed and upper-cased |
+| `get_item`, `get_item_by_sku`, `view_items_by_ids` | `commerce.inventory.item.view` | a SKU is looked up trimmed and upper-cased; `view_items_by_ids` reads a batch under the same gate |
 | `create_item` | `commerce.inventory.item.create` | Belimbing's create rules and the company's item settings (below) |
 | `list_material_types`, `get_material_type` | `…configuration.view` | ordered by code |
 | `create_material_type`, `update_material_type`, `retire_material_type` | `…catalog.manage` | code upper-cased and unique per company; optional default `inventory_role`; definitions fixed once a material uses the type |
@@ -46,7 +46,7 @@ and a company ID; the company must be live and inside the scope's tenant.
 | `get_transaction`, `list_transactions`, `list_transactions_page_in`, `get_stock_position` | `…configuration.view` | transaction entries and current stock; lists newest ID first, optionally by item and movement kind (`count` is a counted correction), default 100 / maximum 500. The page method searches id, evidence, SKU or name and returns the count of every match |
 | `list_stock_movements` | `…configuration.view` | stock entries effective before an instant, oldest first, paged after an entry id (default 100 / maximum 500); for a caller that replays the whole ledger, which `list_transactions` cannot serve |
 | `list_corrections`, `get_transaction_balance` | `…configuration.view` | corrections of a transaction (and of those), and its balance net of them |
-| `get_identity`, `get_identity_positions`, `trace_backward`, `trace_forward`, `list_identity_draws`, `list_identities`, `list_identities_page_in` | `…configuration.view` | lot and unit genealogy; the list carries on-hand quantity and `available` or `depleted` from stock positions. The page method searches code, SKU, name or location and returns the count of every match. `list_identities` stays capped |
+| `get_identity`, `get_identity_positions`, `trace_backward`, `trace_forward`, `list_identity_draws`, `list_identities`, `list_identities_by_ids`, `list_identities_page_in` | `…configuration.view` | lot and unit genealogy; the list carries on-hand quantity and `available` or `depleted` from stock positions. The page method searches code, SKU, name or location and returns the count of every match. `list_identities` stays capped |
 | `list_material_valuations`, `get_material_valuation`, `list_cost_entries` | `…valuation.view` | company-wide Weighted Average Date (WACD) stock valuation, per-location breakdown and append-only cost ledger entries (also `_on` connection variants) |
 | `order_cost_summary` | `…valuation.view` | per-currency material cost drawn onto an order or batch and net Work in Progress not absorbed into a finished-goods stock item (also `_on` and authority-sealed variants) |
 | `record_cost_basis` | `…valuation.manage` and `…valuation.view` | append-only inflow cost-basis settlement or revision on a receipt, production output or transform output stock entry (requires `reason` when the month is closed; also `_on` transaction variant) |
