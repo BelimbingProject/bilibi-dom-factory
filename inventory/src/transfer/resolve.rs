@@ -271,6 +271,11 @@ async fn execute_leg(
         row,
     )
     .await?;
+    let conversion_version = if is_shipment {
+        None
+    } else {
+        lookup::shipped_conversion_version(tx, tenant, row, material_id, unit_id).await?
+    };
     let (identity_id, resolved_lot_code) =
         lookup::resolve_lot(tx, tenant, company_id, material_id, &sku, row, resolution).await?;
     let qty_text = row
@@ -308,6 +313,7 @@ async fn execute_leg(
             to_location_id: Some(to_location_id),
             quantity,
             unit_id,
+            conversion_version,
             observation: Observation::Declared,
             identity_id,
             ..StockLine::default()
@@ -435,6 +441,8 @@ async fn execute_close(
         row,
     )
     .await?;
+    let conversion_version =
+        lookup::shipped_conversion_version(tx, tenant, row, material_id, unit_id).await?;
     let (identity_id, resolved_lot_code) =
         lookup::resolve_lot(tx, tenant, company_id, material_id, &sku, row, resolution).await?;
 
@@ -475,6 +483,7 @@ async fn execute_close(
                 location_id: Some(in_transit_location_id),
                 quantity: -quantity,
                 unit_id,
+                conversion_version,
                 observation: Observation::Counted,
                 identity_id,
                 unit_cost: Some(wacd_unit_cost),
@@ -511,6 +520,7 @@ async fn execute_close(
                 location_id: Some(in_transit_location_id),
                 quantity,
                 unit_id,
+                conversion_version,
                 observation: Observation::Declared,
                 identity_id,
                 ..StockLine::default()
