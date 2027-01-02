@@ -3,13 +3,13 @@ use crate::{
     capture,
     contributions::{FAULT_RECORD, FLOOR_VIEW, MANAGE},
     fault_alerts,
-    faults::{change, fetch, person, snapshot, write_fault},
+    faults::{fetch, person, snapshot, update_fault, write_fault, FaultUpdate},
     Error, ProductionExecution, Result,
 };
 use bilibi_database::{Change, Db, Error as DatabaseError, MutationTransaction};
 use bilibi_tenancy::Scope;
 use bilibi_user::{StaffChoice, UserService};
-use serde_json::{json, Value};
+use serde_json::json;
 use tokio_postgres::GenericClient;
 
 #[derive(Clone, Copy, Debug)]
@@ -248,19 +248,14 @@ impl ProductionExecution {
             .collect();
         for id in waiting {
             let old = snapshot(tx.sql(), scope, company, id).await?;
-            tx.mutate(move |c| {
-                Box::pin(async move {
-                    let new: Value = c
-                        .query_one(
-                            "UPDATE factory_faults AS f SET technician_user_id=$4,version=version+1 \
-                             WHERE tenant_id=$1 AND company_id=$2 AND id=$3 RETURNING to_jsonb(f) - 'request_fingerprint'",
-                            &[&tenant, &company, &id, &technician],
-                        )
-                        .await?
-                        .get(0);
-                    Ok(((), vec![change(id, old, new)]))
-                })
-            })
+            update_fault(
+                tx,
+                tenant,
+                company,
+                id,
+                old,
+                FaultUpdate::Technician(Some(technician)),
+            )
             .await?;
             let fault = fetch(tx.sql(), scope, company, id).await?;
             fault_alerts::assigned(&self.notices, tx, scope, &fault, user).await?;

@@ -694,7 +694,7 @@ impl OrderDetail {
         }
         parts.push(self.summary_card(order)?);
         parts.push(self.executions_card(order)?);
-        parts.push(self.time_card(order)?);
+        parts.push(self.time_card()?);
         parts.push(self.custom_steps_card()?);
         parts.push(self.routing_card()?);
         parts.push(self.formula_card()?);

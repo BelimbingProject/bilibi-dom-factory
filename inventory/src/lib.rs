@@ -40,6 +40,7 @@ mod conversions;
 mod cost_basis;
 mod delivery;
 mod error;
+mod event_fields;
 mod genealogy;
 mod history;
 mod import;

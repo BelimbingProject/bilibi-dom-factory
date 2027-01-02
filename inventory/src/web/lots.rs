@@ -221,8 +221,8 @@ impl Lots {
         Ok(())
     }
 
-    pub(super) async fn render(&mut self, db: &Db, ctx: &Ctx<'_>) -> Result<String> {
-        super::lots_view::render(self, db, ctx).await
+    pub(super) async fn render(&mut self, _db: &Db, _ctx: &Ctx<'_>) -> Result<String> {
+        super::lots_view::render(self).await
     }
 }
 

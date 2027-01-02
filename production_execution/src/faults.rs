@@ -177,6 +177,74 @@ pub(crate) fn change(id: i64, old: Value, new: Value) -> Change {
     }
 }
 
+/// The row changes shared by fault assignment, fixing, reopening and sensor clears.
+pub(crate) enum FaultUpdate {
+    Technician(Option<i64>),
+    Fix {
+        note: Option<String>,
+        user: i64,
+        agent: Option<i64>,
+    },
+    Reopen,
+    ClearBySensor(i64),
+}
+
+/// Applies one fault row update and records its audit change.
+pub(crate) async fn update_fault(
+    tx: &mut MutationTransaction<'_>,
+    tenant: i64,
+    company: i64,
+    id: i64,
+    old: Value,
+    update: FaultUpdate,
+) -> Result<()> {
+    tx.mutate(move |c| {
+        Box::pin(async move {
+            let new: Value = match update {
+                FaultUpdate::Technician(technician) => {
+                    c.query_one(
+                        "UPDATE factory_faults AS f SET technician_user_id=$4,version=version+1 \
+                         WHERE tenant_id=$1 AND company_id=$2 AND id=$3 RETURNING to_jsonb(f) - 'request_fingerprint'",
+                        &[&tenant, &company, &id, &technician],
+                    )
+                    .await?
+                    .get(0)
+                }
+                FaultUpdate::Fix { note, user, agent } => {
+                    c.query_one(
+                        "UPDATE factory_faults AS f SET fixed_at=now(),fix_note=$4,fixed_by_user_id=$5,fixed_by_agent_id=$6,version=version+1 \
+                         WHERE tenant_id=$1 AND company_id=$2 AND id=$3 RETURNING to_jsonb(f) - 'request_fingerprint'",
+                        &[&tenant, &company, &id, &note, &user, &agent],
+                    )
+                    .await?
+                    .get(0)
+                }
+                FaultUpdate::Reopen => {
+                    c.query_one(
+                        "UPDATE factory_faults AS f SET fixed_at=NULL,fix_note=NULL,fixed_by_user_id=NULL,fixed_by_agent_id=NULL,fixed_by_sensor_id=NULL,version=version+1 \
+                         WHERE tenant_id=$1 AND company_id=$2 AND id=$3 RETURNING to_jsonb(f) - 'request_fingerprint'",
+                        &[&tenant, &company, &id],
+                    )
+                    .await?
+                    .get(0)
+                }
+                FaultUpdate::ClearBySensor(sensor) => {
+                    c.query_one(
+                        "UPDATE factory_faults AS f SET fixed_at=now(),fixed_by_sensor_id=$4,version=version+1 \
+                         WHERE tenant_id=$1 AND company_id=$2 AND id=$3 RETURNING to_jsonb(f) - 'request_fingerprint'",
+                        &[&tenant, &company, &id, &sensor],
+                    )
+                    .await?
+                    .get(0)
+                }
+            };
+            Ok(((), vec![change(id, old, new)]))
+        })
+    })
+    .await?;
+    Ok(())
+}
+
 /// A person acting as themselves, or an AI working for one.
 pub(crate) fn person(scope: &Scope) -> Result<(i64, Option<i64>)> {
     if scope.impersonator().is_some() {
@@ -438,19 +506,14 @@ impl ProductionExecution {
             return Err(Error::Access(DatabaseError::Conflict));
         }
         let tenant = scope.tenant();
-        tx.mutate(move |c| {
-            Box::pin(async move {
-                let new: Value = c
-                    .query_one(
-                        "UPDATE factory_faults AS f SET fixed_at=now(),fix_note=$4,fixed_by_user_id=$5,fixed_by_agent_id=$6,version=version+1 \
-                         WHERE tenant_id=$1 AND company_id=$2 AND id=$3 RETURNING to_jsonb(f) - 'request_fingerprint'",
-                        &[&tenant, &company, &id, &note, &user, &agent],
-                    )
-                    .await?
-                    .get(0);
-                Ok(((), vec![change(id, old, new)]))
-            })
-        })
+        update_fault(
+            tx,
+            tenant,
+            company,
+            id,
+            old,
+            FaultUpdate::Fix { note, user, agent },
+        )
         .await?;
         self.notify_faults_after_commit(tx, tenant);
         fetch(tx.sql(), scope, company, id).await
@@ -494,20 +557,7 @@ impl ProductionExecution {
             return Err(Error::Access(DatabaseError::Conflict));
         }
         let tenant = scope.tenant();
-        tx.mutate(move |c| {
-            Box::pin(async move {
-                let new: Value = c
-                    .query_one(
-                        "UPDATE factory_faults AS f SET fixed_at=NULL,fix_note=NULL,fixed_by_user_id=NULL,fixed_by_agent_id=NULL,fixed_by_sensor_id=NULL,version=version+1 \
-                         WHERE tenant_id=$1 AND company_id=$2 AND id=$3 RETURNING to_jsonb(f) - 'request_fingerprint'",
-                        &[&tenant, &company, &id],
-                    )
-                    .await?
-                    .get(0);
-                Ok(((), vec![change(id, old, new)]))
-            })
-        })
-        .await?;
+        update_fault(tx, tenant, company, id, old, FaultUpdate::Reopen).await?;
         let reopened = fetch(tx.sql(), scope, company, id).await?;
         fault_alerts::opened(&self.notices, tx, scope, &reopened, Some(user)).await?;
         self.notify_faults_after_commit(tx, tenant);
@@ -561,19 +611,14 @@ impl ProductionExecution {
             require_technician(tx.sql(), scope, company, technician).await?;
         }
         let tenant = scope.tenant();
-        tx.mutate(move |c| {
-            Box::pin(async move {
-                let new: Value = c
-                    .query_one(
-                        "UPDATE factory_faults AS f SET technician_user_id=$4,version=version+1 \
-                         WHERE tenant_id=$1 AND company_id=$2 AND id=$3 RETURNING to_jsonb(f) - 'request_fingerprint'",
-                        &[&tenant, &company, &id, &technician],
-                    )
-                    .await?
-                    .get(0);
-                Ok(((), vec![change(id, old, new)]))
-            })
-        })
+        update_fault(
+            tx,
+            tenant,
+            company,
+            id,
+            old,
+            FaultUpdate::Technician(technician),
+        )
         .await?;
         let assigned = fetch(tx.sql(), scope, company, id).await?;
         let mut remembered = false;

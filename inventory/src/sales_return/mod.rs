@@ -4,9 +4,7 @@
 //! return is marked received, one event per line. This module subscribes by
 //! event name without depending on Commerce crates or tables, and puts
 //! returned goods in the company's configured Sales return location.
-use crate::{
-    access, agent_operations, contributions, settings, Decimal, Error, FieldError, Inventory,
-};
+use crate::{access, agent_operations, contributions, settings, Decimal, Error, Inventory};
 use bilibi_authz::SystemScope;
 use bilibi_database::{Change, Db, MutationTransaction};
 use bilibi_events::{Event, Handoff, On, Subscribe, Subscriber, SubscriberFuture, SUBSCRIBERS};
@@ -26,7 +24,7 @@ pub(crate) use posting::worker_service;
 pub(crate) const LATER_CORRECTION: &str =
     "t.request_id = sr.event_key || ':' || t.corrects_transaction_id";
 
-pub const EVENT: &str = "commerce/sales.return_received";
+pub(crate) const EVENT: &str = "commerce/sales.return_received";
 pub const SUBSCRIBER: &str = "factory/inventory.sales_returns";
 pub const WORKER_ID: &str = "factory/inventory/sales-return";
 pub(crate) const WORKER_SERVICE: &str = "factory/inventory.sales_return";
@@ -343,12 +341,7 @@ pub(crate) async fn get_on(
     fetch_on(sql, scope.tenant(), company_id, id, false).await
 }
 
-pub(crate) fn invalid(field: &'static str, message: impl Into<String>) -> Error {
-    Error::Invalid(vec![FieldError {
-        field,
-        message: message.into(),
-    }])
-}
+pub(crate) use crate::ledger_request::invalid;
 
 impl Inventory {
     pub async fn return_location(

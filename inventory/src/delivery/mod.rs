@@ -5,7 +5,7 @@
 //! crate or read Commerce's tables. Manufactured and bought-in goods
 //! share the same lot selection, posting and retry path.
 use crate::{
-    access, agent_operations, contributions, ledger, Decimal, Error, FieldError, Inventory,
+    access, agent_operations, contributions, event_fields, ledger, Decimal, Error, Inventory,
 };
 use bilibi_authz::SystemScope;
 use bilibi_database::{Change, Db, MutationTransaction};
@@ -25,7 +25,7 @@ pub(crate) use lots::posted_unit;
 pub use lots::DeliveryLot;
 pub(crate) use posting::worker_service;
 
-pub const EVENT: &str = "commerce/sales.delivery_delivered";
+pub(crate) const EVENT: &str = "commerce/sales.delivery_delivered";
 pub const SUBSCRIBER: &str = "factory/inventory.delivery_issues";
 pub const WORKER_ID: &str = "factory/inventory/delivery-deduction";
 pub(crate) const WORKER_SERVICE: &str = "factory/inventory.delivery_deduction";
@@ -293,10 +293,7 @@ impl Inventory {
         payload: &Value,
         event_key: &str,
     ) -> Result<Option<Accepted>, Error> {
-        if event_key.is_empty() || event_key.len() > 200 || event_key.chars().any(char::is_control)
-        {
-            return Err(invalid("event_key", "is not a delivery event key"));
-        }
+        event_fields::require_event_key(event_key, "is not a delivery event key")?;
         let lines = payload
             .get("lines")
             .and_then(Value::as_array)
@@ -307,13 +304,17 @@ impl Inventory {
         let line = lines[0]
             .as_object()
             .ok_or_else(|| invalid("lines", "must be one delivered line"))?;
-        let Some(product_id) = present_id(line.get("product_id"), "product_id")? else {
+        let Some(product_id) = event_fields::present_id(line.get("product_id"), "product_id")?
+        else {
             return Ok(None);
         };
-        let company_id = required_id(payload.get("company_id"), "company_id")?;
-        let delivery_id = required_id(payload.get("delivery_id"), "delivery_id")?;
-        let line_number = i32::try_from(required_id(line.get("line_number"), "line_number")?)
-            .map_err(|_| invalid("line_number", "is too large"))?;
+        let company_id = event_fields::required_id(payload.get("company_id"), "company_id")?;
+        let delivery_id = event_fields::required_id(payload.get("delivery_id"), "delivery_id")?;
+        let line_number = i32::try_from(event_fields::required_id(
+            line.get("line_number"),
+            "line_number",
+        )?)
+        .map_err(|_| invalid("line_number", "is too large"))?;
         let Some(material) = self
             .sales_material(
                 sql,
@@ -356,7 +357,7 @@ impl Inventory {
             quantity,
             unit_code: unit_code.to_owned(),
             delivery_number: label(payload.get("delivery_number")),
-            order_id: present_id(payload.get("order_id"), "order_id")?,
+            order_id: event_fields::present_id(payload.get("order_id"), "order_id")?,
             order_number: label(payload.get("order_number")),
             lots,
         }))
@@ -665,32 +666,7 @@ impl Inventory {
     }
 }
 
-pub(super) fn invalid(field: &'static str, message: &str) -> Error {
-    Error::Invalid(vec![FieldError {
-        field,
-        message: message.to_owned(),
-    }])
-}
-
-fn required_id(value: Option<&Value>, field: &'static str) -> Result<i64, Error> {
-    value
-        .and_then(Value::as_i64)
-        .filter(|id| *id > 0)
-        .ok_or_else(|| invalid(field, "must be a positive id"))
-}
-
-/// `Ok(None)` when the field is absent or JSON null. A present value that is
-/// not a positive id is refused.
-fn present_id(value: Option<&Value>, field: &'static str) -> Result<Option<i64>, Error> {
-    match value {
-        None | Some(Value::Null) => Ok(None),
-        Some(value) => value
-            .as_i64()
-            .filter(|id| *id > 0)
-            .map(Some)
-            .ok_or_else(|| invalid(field, "must be a positive id")),
-    }
-}
+pub(super) use crate::ledger_request::invalid;
 
 fn label(value: Option<&Value>) -> Option<String> {
     value.and_then(Value::as_str).and_then(|text| {

@@ -8,7 +8,7 @@
 //! tables, consumes each event idempotently by event id and event key, moves
 //! stock through the in-transit location while preserving lot identity and WACD
 //! valuation, and holds any unresolvable event as an exception for retry.
-use crate::{access, agent_operations, contributions, Error, FieldError, Inventory};
+use crate::{access, agent_operations, contributions, Error, Inventory};
 use bilibi_authz::SystemScope;
 use bilibi_database::{Change, Db, MutationTransaction};
 use bilibi_events::{Event, Handoff, On, Subscribe, Subscriber, SubscriberFuture, SUBSCRIBERS};
@@ -26,9 +26,9 @@ mod resolve;
 
 pub(crate) use posting::worker_service;
 
-pub const SHIPMENT_SHIPPED_EVENT: &str = "supply_chain/warehouse.shipment_shipped";
-pub const RECEIPT_RECEIVED_EVENT: &str = "supply_chain/warehouse.receipt_received";
-pub const ORDER_CLOSED_EVENT: &str = "supply_chain/warehouse.order_closed";
+pub(crate) const SHIPMENT_SHIPPED_EVENT: &str = "supply_chain/warehouse.shipment_shipped";
+pub(crate) const RECEIPT_RECEIVED_EVENT: &str = "supply_chain/warehouse.receipt_received";
+pub(crate) const ORDER_CLOSED_EVENT: &str = "supply_chain/warehouse.order_closed";
 pub const SUBSCRIBER: &str = "factory/inventory.warehouse_transfers";
 pub const WORKER_ID: &str = "factory/inventory/warehouse-transfer";
 pub(crate) const WORKER_SERVICE: &str = "factory/inventory.warehouse_transfer";
@@ -568,9 +568,4 @@ impl Inventory {
     }
 }
 
-pub(crate) fn invalid(field: &'static str, message: impl Into<String>) -> Error {
-    Error::Invalid(vec![FieldError {
-        field,
-        message: message.into(),
-    }])
-}
+pub(crate) use crate::ledger_request::invalid;

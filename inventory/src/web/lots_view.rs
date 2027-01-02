@@ -5,17 +5,16 @@ use super::{
     lots::{page_sizes, Lots, DESCRIPTION},
     movement_display::format_material,
     posting::kind_label,
-    text, Ctx,
+    text,
 };
-use bilibi_database::{Db, Result};
+use bilibi_database::Result;
 use bilibi_ui::{
     choices, list_state::PageCounts, status_badge, BadgeKind, Card, Cell, EmptyState,
     FilterToolbar, FlexRow, FlexTable, Html, PageVariant, Pagination, RecordLink, TableEmpty,
     ToolbarControl,
 };
 
-pub(super) async fn render(page: &mut Lots, db: &Db, _ctx: &Ctx<'_>) -> Result<String> {
-    let _ = db;
+pub(super) async fn render(page: &mut Lots) -> Result<String> {
     let _ = page
         .columns
         .load(&page.rows, |row| row.identity.id.to_string());

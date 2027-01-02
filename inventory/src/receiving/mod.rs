@@ -7,8 +7,7 @@
 //! Unresolved lines land in `factory_inventory_purchase_receipts` as visible
 //! exceptions rather than being dropped or guessed.
 use crate::{
-    access, agent_operations, contributions, settings, Decimal, Error, FieldError, Inventory,
-    Material,
+    access, agent_operations, contributions, settings, Decimal, Error, Inventory, Material,
 };
 use bilibi_authz::SystemScope;
 use bilibi_database::{Change, Db, MutationTransaction};
@@ -29,8 +28,8 @@ mod reversal;
 
 pub(crate) use posting::worker_service;
 
-pub const GOODS_RECEIVED_EVENT: &str = "supply_chain/receiving.goods_received";
-pub const RECEIPT_REVERSED_EVENT: &str = "supply_chain/receiving.receipt_reversed";
+pub(crate) const GOODS_RECEIVED_EVENT: &str = "supply_chain/receiving.goods_received";
+pub(crate) const RECEIPT_REVERSED_EVENT: &str = "supply_chain/receiving.receipt_reversed";
 const GOODS_RETURNED_EVENT: &str = "supply_chain/purchasing.goods_returned";
 pub const SUBSCRIBER: &str = "factory/inventory.purchase_receipts";
 pub const WORKER_ID: &str = "factory/inventory/purchase-receipt";
@@ -835,9 +834,4 @@ impl Inventory {
     }
 }
 
-pub(crate) fn invalid(field: &'static str, message: impl Into<String>) -> Error {
-    Error::Invalid(vec![FieldError {
-        field,
-        message: message.into(),
-    }])
-}
+pub(crate) use crate::ledger_request::invalid;

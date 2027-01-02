@@ -519,10 +519,9 @@ async fn build_payload(form: &mut PostForm, db: &Db, ctx: &Ctx<'_>) -> Result<Op
     if form.errors.banner.is_some() || !form.errors.fields.is_empty() {
         return Ok(None);
     }
-    let Some(item_ready) = line.get("item_id") else {
+    if line.get("item_id").is_none() {
         return Ok(None);
-    };
-    let _ = item_ready;
+    }
     let mut payload = Map::new();
     payload.insert("company_id".into(), json!(ctx.company()));
     payload.insert(

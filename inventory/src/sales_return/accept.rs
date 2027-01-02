@@ -1,6 +1,11 @@
 //! Parsing and idempotent acceptance of Commerce sales return events.
 use super::{invalid, lookup::lookup_deducted, EVENT, TABLE};
-use crate::{Decimal, Error, Inventory};
+use crate::{
+    event_fields::{
+        first_text, optional_text, present_id, require_event_key, required_id, required_text,
+    },
+    Decimal, Error, Inventory,
+};
 use bilibi_authz::SystemScope;
 use bilibi_database::Change;
 use bilibi_events::Event;
@@ -18,9 +23,7 @@ pub(crate) async fn accept_event(
     if event.name != EVENT || !matches!(event.version, 1 | 2) {
         return Err(invalid("event", "is not a sales return received event"));
     }
-    if event.key.is_empty() || event.key.len() > 200 || event.key.chars().any(char::is_control) {
-        return Err(invalid("event_key", "is not a sales return event key"));
-    }
+    require_event_key(&event.key, "is not a sales return event key")?;
     let tenant = scope.tenant();
     let payload = &event.payload;
     if payload.get("status").and_then(Value::as_str) != Some("received") {
@@ -172,69 +175,6 @@ fn detect_condition(payload: &Value, line: &serde_json::Map<String, Value>) -> O
         "inspection" | "for_inspection" | "quarantine" | "hold" => Some("for_inspection".into()),
         _ => None,
     }
-}
-
-fn required_id(value: Option<&Value>, field: &'static str) -> Result<i64, Error> {
-    value
-        .and_then(Value::as_i64)
-        .filter(|id| *id > 0)
-        .ok_or_else(|| invalid(field, "must be a positive id"))
-}
-
-fn present_id(value: Option<&Value>, field: &'static str) -> Result<Option<i64>, Error> {
-    match value {
-        None | Some(Value::Null) => Ok(None),
-        Some(value) => value
-            .as_i64()
-            .filter(|id| *id > 0)
-            .map(Some)
-            .ok_or_else(|| invalid(field, "must be a positive id")),
-    }
-}
-
-fn required_text(value: Option<&Value>, field: &'static str, max: usize) -> Result<String, Error> {
-    let Some(text) = value.and_then(Value::as_str).map(str::trim) else {
-        return Err(invalid(field, "can't be blank"));
-    };
-    if text.is_empty() {
-        return Err(invalid(field, "can't be blank"));
-    }
-    if text.chars().count() > max {
-        return Err(invalid(
-            field,
-            format!("should be at most {max} character(s)"),
-        ));
-    }
-    Ok(text.to_owned())
-}
-
-fn optional_text(value: Option<&Value>, max: usize) -> Result<Option<String>, Error> {
-    match value {
-        None | Some(Value::Null) => Ok(None),
-        Some(value) => {
-            let Some(text) = value.as_str().map(str::trim) else {
-                return Ok(None);
-            };
-            if text.is_empty() {
-                return Ok(None);
-            }
-            if text.chars().count() > max {
-                return Err(invalid(
-                    "text",
-                    format!("should be at most {max} character(s)"),
-                ));
-            }
-            Ok(Some(text.to_owned()))
-        }
-    }
-}
-
-fn first_text(candidates: &[Option<&Value>], max: usize) -> Option<String> {
-    candidates.iter().flatten().find_map(|value| {
-        let text = value.as_str()?.trim();
-        (!text.is_empty() && text.chars().count() <= max && !text.chars().any(char::is_control))
-            .then(|| text.to_owned())
-    })
 }
 
 fn positive_decimal(value: Option<&Value>, field: &'static str) -> Result<Decimal, Error> {

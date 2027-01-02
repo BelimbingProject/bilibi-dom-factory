@@ -8,7 +8,7 @@
 //! quantity into WACD while posting any already-issued share to `variance`,
 //! posts landed costs targeting closed periods into the open period, and parks
 //! unresolvable events as visible exceptions for operator or agent retry.
-use crate::{access, agent_operations, contributions, Error, FieldError, Inventory};
+use crate::{access, agent_operations, contributions, Error, Inventory};
 use bilibi_authz::SystemScope;
 use bilibi_database::{Change, Db, MutationTransaction};
 use bilibi_events::{Event, Handoff, On, Subscribe, Subscriber, SubscriberFuture, SUBSCRIBERS};
@@ -27,8 +27,8 @@ mod settlement;
 
 pub(crate) use posting::worker_service;
 
-pub const LANDED_COST_POSTED_EVENT: &str = "supply_chain/receiving.landed_cost_posted";
-pub const LANDED_COST_REVERSED_EVENT: &str = "supply_chain/receiving.landed_cost_reversed";
+pub(crate) const LANDED_COST_POSTED_EVENT: &str = "supply_chain/receiving.landed_cost_posted";
+pub(crate) const LANDED_COST_REVERSED_EVENT: &str = "supply_chain/receiving.landed_cost_reversed";
 pub const SUBSCRIBER: &str = "factory/inventory.landed_costs";
 pub const WORKER_ID: &str = "factory/inventory/landed-cost";
 pub(crate) const WORKER_SERVICE: &str = "factory/inventory.landed_cost";
@@ -376,12 +376,7 @@ pub(crate) async fn fetch_on(
     read_row(&row)
 }
 
-pub(crate) fn invalid(field: &'static str, message: impl Into<String>) -> Error {
-    Error::Invalid(vec![FieldError {
-        field,
-        message: message.into(),
-    }])
-}
+pub(crate) use crate::ledger_request::invalid;
 
 impl Inventory {
     pub(crate) async fn accept_landed_cost_event(
