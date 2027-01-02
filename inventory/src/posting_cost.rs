@@ -339,17 +339,24 @@ pub(crate) async fn plan_posting_costs(
         TransactionKind::Receipt | TransactionKind::Output => {
             let returns = offcuts::amounts(tx, tenant, input, &currencies, &[]).await?;
             for entry in input.stock_entries {
+                let has_supplied_cost = entry.restored_cost.is_some()
+                    || entry.unit_cost.is_some()
+                    || entry.extended_cost.is_some();
+                let returned = offcuts::returned_amount(
+                    input.kind,
+                    input.custom_order.is_some(),
+                    has_supplied_cost,
+                    &returns,
+                    entry.position,
+                )?;
                 let (uc, ec) = explicit_inflow_cost(
                     tx.sql(),
                     entry.native_quantity,
                     entry.unit_cost.map(|rate| rate.to_string()).as_deref(),
-                    entry
-                        .restored_cost
-                        .or_else(|| returns.get(&entry.position).map(String::as_str))
-                        .or(entry
-                            .extended_cost
-                            .map(|total| total.to_string())
-                            .as_deref()),
+                    entry.restored_cost.or(returned).or(entry
+                        .extended_cost
+                        .map(|total| total.to_string())
+                        .as_deref()),
                     input.money.scale(&currencies[&entry.material_id]),
                 )
                 .await?;
