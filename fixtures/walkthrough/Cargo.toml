@@ -164,3 +164,8 @@ path = "src/job_roles.rs"
 [[bin]]
 name = "order-acceptance"
 path = "src/order_acceptance.rs"
+
+# Migration 022's replay answers what 021's did, on a ledger another walkthrough built.
+[[bin]]
+name = "replay-proof"
+path = "src/replay_proof.rs"

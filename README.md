@@ -50,10 +50,13 @@ DATABASE_URL=postgres://… ./scripts/domain-ci.sh
 Bump `.github/bilibi-revision` to build against a newer Platform.
 
 The workflow also builds and runs the Inventory walkthrough (including the
-Material Transaction ledger), genealogy and Stock/Lots pages after the gates,
-each on a freshly migrated database of its own, with `BILIBI_ENV=development`
-and `BILIBI_FACTORY_FIXTURE=disposable`. The other binaries in
-`fixtures/walkthrough` keep their focused manual commands described below.
+Material Transaction ledger), genealogy, Stock/Lots pages, job-shop orders and
+landed costs after the gates, each on a freshly migrated database of its own,
+with `BILIBI_ENV=development` and `BILIBI_FACTORY_FIXTURE=disposable`. It then
+runs `replay-proof` on the genealogy, job-shop and landed-cost ledgers: migration
+`factory-inventory-022`'s valuation replay must answer what 021's did. The other
+binaries in `fixtures/walkthrough` keep their focused manual commands described
+below.
 
 ## Walkthrough fixture
 

@@ -33,10 +33,12 @@ jobs:
     uses: BelimbingProject/bilibi/.github/workflows/domain.yml@main
     with:
       container_id: factory
-      build_args: -p bilibi-factory-walkthrough --bin bilibi-factory-walkthrough --bin genealogy --bin stock-pages
+      build_args: -p bilibi-factory-walkthrough --bin bilibi-factory-walkthrough --bin genealogy --bin stock-pages --bin job-shop-orders --bin landed-costs --bin replay-proof
       # The Inventory walkthrough (including the Material Transaction ledger),
-      # genealogy and Stock/Lots pages, each on a freshly migrated database of
-      # its own.
+      # genealogy, Stock/Lots pages, job-shop orders and landed costs, each on
+      # a freshly migrated database of its own. Then the replay proof on the
+      # genealogy, job-shop and landed-cost ledgers, which between them hold
+      # corrections, transforms, returns that follow draws and landed costs.
       after: |
         export BILIBI_ENV=development
         export BILIBI_FACTORY_FIXTURE=disposable
@@ -44,9 +46,16 @@ jobs:
         psql "$DATABASE_URL" -c 'CREATE DATABASE factory_walkthrough'
         psql "$DATABASE_URL" -c 'CREATE DATABASE factory_genealogy'
         psql "$DATABASE_URL" -c 'CREATE DATABASE factory_stock_pages'
-        for database in factory_walkthrough factory_genealogy factory_stock_pages; do
+        psql "$DATABASE_URL" -c 'CREATE DATABASE factory_job_shop'
+        psql "$DATABASE_URL" -c 'CREATE DATABASE factory_landed_costs'
+        for database in factory_walkthrough factory_genealogy factory_stock_pages factory_job_shop factory_landed_costs; do
           DATABASE_URL="${DATABASE_URL%/*}/$database" "$BILIBI_BUILD_DIR/bilibi-web" migrate
         done
         DATABASE_URL="${DATABASE_URL%/*}/factory_walkthrough" "$BILIBI_BUILD_DIR/bilibi-factory-walkthrough"
         DATABASE_URL="${DATABASE_URL%/*}/factory_genealogy" "$BILIBI_BUILD_DIR/genealogy"
         DATABASE_URL="${DATABASE_URL%/*}/factory_stock_pages" "$BILIBI_BUILD_DIR/stock-pages"
+        DATABASE_URL="${DATABASE_URL%/*}/factory_job_shop" "$BILIBI_BUILD_DIR/job-shop-orders"
+        DATABASE_URL="${DATABASE_URL%/*}/factory_landed_costs" "$BILIBI_BUILD_DIR/landed-costs"
+        DATABASE_URL="${DATABASE_URL%/*}/factory_genealogy" REPLAY_REQUIRE=correction,transform "$BILIBI_BUILD_DIR/replay-proof"
+        DATABASE_URL="${DATABASE_URL%/*}/factory_job_shop" REPLAY_REQUIRE=transform,follows_draws "$BILIBI_BUILD_DIR/replay-proof"
+        DATABASE_URL="${DATABASE_URL%/*}/factory_landed_costs" REPLAY_REQUIRE=landed_cost "$BILIBI_BUILD_DIR/replay-proof"
