@@ -73,16 +73,14 @@ impl LandedCostExceptions {
         let Some(company_id) = company else {
             return Ok(());
         };
-        if let Ok((_, total)) = ctx
+        if let Ok(total) = ctx
             .inventory()
-            .list_landed_costs_page(
+            .landed_costs_count(
                 db,
                 ctx.scope,
                 company_id,
                 Some(LandedCostEventStatus::Exception),
                 None,
-                Some(1),
-                Some(0),
             )
             .await
         {
@@ -101,11 +99,15 @@ impl LandedCostExceptions {
         search: &str,
         page: u64,
         page_size: u64,
+        counts: bool,
     ) -> Result<()> {
-        self.load_counts(db, ctx, company).await?;
+        self.company_id = company;
         self.rows.clear();
         self.total = 0;
         let Some(company_id) = company else {
+            if counts {
+                self.open_count = 0;
+            }
             return Ok(());
         };
         let status = match status_filter {
@@ -141,6 +143,23 @@ impl LandedCostExceptions {
         };
         self.total = total;
         self.rows = rows;
+        if counts {
+            if status == Some(LandedCostEventStatus::Exception) && needle.is_none() {
+                self.open_count = total as usize;
+            } else if let Ok(count) = ctx
+                .inventory()
+                .landed_costs_count(
+                    db,
+                    ctx.scope,
+                    company_id,
+                    Some(LandedCostEventStatus::Exception),
+                    None,
+                )
+                .await
+            {
+                self.open_count = count as usize;
+            }
+        }
         let _ = self.columns.load(&self.rows, |row| row.id.to_string());
         let codes: Vec<String> = self
             .rows

@@ -37,17 +37,7 @@ impl ExceptionRights {
 }
 
 pub(super) async fn render(page: &mut Stock, db: &Db, ctx: &Ctx<'_>) -> Result<String> {
-    let manage = ctx.can_manage(db).await?;
-    let post = ctx.can(db, crate::contributions::STOCK_POST).await?;
     let costs = ctx.can(db, crate::contributions::VALUATION_VIEW).await?;
-    let enters_costs = ctx.can_enter_costs(db).await?;
-    let stock_post = ctx
-        .can_in(
-            db,
-            page.active_company(ctx.desk),
-            crate::contributions::STOCK_POST,
-        )
-        .await?;
     if !costs && (page.cost_tab() || page.is_exceptions_tab()) {
         page.load(db, ctx).await?;
     }
@@ -55,6 +45,18 @@ pub(super) async fn render(page: &mut Stock, db: &Db, ctx: &Ctx<'_>) -> Result<S
     let transfers_tab = page.is_transfer_exceptions_tab();
     let returns_tab = page.is_return_exceptions_tab();
     let landed_costs_tab = page.is_landed_cost_exceptions_tab();
+    let stock_post = if !costs || page.is_shortages_tab() {
+        Some(
+            ctx.can_in(
+                db,
+                page.active_company(ctx.desk),
+                crate::contributions::STOCK_POST,
+            )
+            .await?,
+        )
+    } else {
+        None
+    };
 
     let mut movements_query = HashMap::new();
     let mut exceptions_query = HashMap::from([("tab".into(), "exceptions".into())]);
@@ -137,6 +139,7 @@ pub(super) async fn render(page: &mut Stock, db: &Db, ctx: &Ctx<'_>) -> Result<S
         },
     ];
     if !costs {
+        let stock_post = stock_post.unwrap_or(false);
         tabs.retain(|tab| {
             (stock_post && tab.id == "stock-tab-exceptions")
                 || matches!(
@@ -163,9 +166,9 @@ pub(super) async fn render(page: &mut Stock, db: &Db, ctx: &Ctx<'_>) -> Result<S
 
     if exceptions_tab {
         let rights = ExceptionRights {
-            manage,
+            manage: ctx.can_manage(db).await?,
             costs,
-            enters_costs,
+            enters_costs: ctx.can_enter_costs(db).await?,
             post: ctx
                 .can_in(
                     db,
@@ -187,7 +190,7 @@ pub(super) async fn render(page: &mut Stock, db: &Db, ctx: &Ctx<'_>) -> Result<S
             )
             .await?,
         );
-        let actions = if manage && page.exceptions.company_id.is_some() {
+        let actions = if rights.manage && page.exceptions.company_id.is_some() {
             super::buttons(vec![action(
                 "stock-receiving-location-header",
                 "Receiving location",
@@ -210,10 +213,11 @@ pub(super) async fn render(page: &mut Stock, db: &Db, ctx: &Ctx<'_>) -> Result<S
     }
 
     if transfers_tab {
+        // Transfers only ask manage and post, never priced costs.
         let rights = ExceptionRights {
-            manage,
+            manage: ctx.can_manage(db).await?,
             costs,
-            enters_costs,
+            enters_costs: false,
             post: ctx
                 .can_in(
                     db,
@@ -249,9 +253,9 @@ pub(super) async fn render(page: &mut Stock, db: &Db, ctx: &Ctx<'_>) -> Result<S
 
     if returns_tab {
         let rights = ExceptionRights {
-            manage,
+            manage: ctx.can_manage(db).await?,
             costs,
-            enters_costs,
+            enters_costs: ctx.can_enter_costs(db).await?,
             post: ctx
                 .can_in(
                     db,
@@ -273,7 +277,7 @@ pub(super) async fn render(page: &mut Stock, db: &Db, ctx: &Ctx<'_>) -> Result<S
             )
             .await?,
         );
-        let actions = if manage && page.returns.company_id.is_some() {
+        let actions = if rights.manage && page.returns.company_id.is_some() {
             super::buttons(vec![action(
                 "stock-return-location-header",
                 "Sales return location",
@@ -296,6 +300,7 @@ pub(super) async fn render(page: &mut Stock, db: &Db, ctx: &Ctx<'_>) -> Result<S
     }
 
     if landed_costs_tab {
+        let enters_costs = ctx.can_enter_costs(db).await?;
         body.push(
             &super::stock_landed_costs_view::render_tab(
                 &mut page.landed_costs,
@@ -329,6 +334,9 @@ pub(super) async fn render(page: &mut Stock, db: &Db, ctx: &Ctx<'_>) -> Result<S
         })?);
     }
     if shortages_tab {
+        let manage = ctx.can_manage(db).await?;
+        let post = ctx.can(db, crate::contributions::STOCK_POST).await?;
+        let stock_post = stock_post.unwrap_or(false);
         body.push(&shortages(
             page,
             stock_post,
@@ -364,6 +372,8 @@ pub(super) async fn render(page: &mut Stock, db: &Db, ctx: &Ctx<'_>) -> Result<S
         );
     }
 
+    let manage = ctx.can_manage(db).await?;
+    let post = ctx.can(db, crate::contributions::STOCK_POST).await?;
     let materials = usize::from(page.catalog.has_materials);
     let locations = page.catalog.locations.len();
     let can_post = posting_refusal.is_none();
@@ -378,6 +388,7 @@ pub(super) async fn render(page: &mut Stock, db: &Db, ctx: &Ctx<'_>) -> Result<S
     body.push(&movements(page, db, ctx, can_post, &allowed).await?);
     if can_post {
         if let Some(form) = &page.posting {
+            let enters_costs = ctx.can_enter_costs(db).await?;
             body.push(&posting_view::posting_modal(
                 form,
                 &page.catalog,

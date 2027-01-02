@@ -600,6 +600,14 @@ impl Screen {
         }
     }
 
+    /// Applies a reload the live event queued, inside the redraw context.
+    async fn settle(&mut self, db: &bilibi_database::Db, ctx: &Ctx<'_>) -> Result<()> {
+        match self {
+            Self::Stock(page) => page.settle(db, ctx).await,
+            _ => Ok(()),
+        }
+    }
+
     async fn event(
         &mut self,
         db: &mut bilibi_database::Db,
@@ -686,7 +694,18 @@ impl LiveState<Scope, Error> for Mounted {
                         .await?;
                 }
             }
-            let html = self.screen.render(request.db, &ctx).await?;
+            // The Stock page draws after its event inside one redraw, so
+            // nothing asked before a write answers here: the event itself ran
+            // outside this page-load context.
+            let html = if matches!(self.screen, Screen::Stock(_)) {
+                bilibi_database::page_load::redraw(async {
+                    self.screen.settle(request.db, &ctx).await?;
+                    self.screen.render(request.db, &ctx).await
+                })
+                .await?
+            } else {
+                self.screen.render(request.db, &ctx).await?
+            };
             Ok(LiveBody {
                 html,
                 query: self.screen.query(),

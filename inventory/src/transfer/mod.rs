@@ -323,6 +323,34 @@ pub(crate) async fn list_on(
         .0)
 }
 
+/// The number of warehouse transfer events matching a status and search.
+pub(crate) async fn count_on(
+    client: &(impl tokio_postgres::GenericClient + Sync),
+    scope: &Scope,
+    company_id: i64,
+    status: Option<&str>,
+    search: &str,
+) -> Result<u64, Error> {
+    access::readable(client, scope, company_id).await?;
+    let status = match status.map(str::trim).filter(|value| !value.is_empty()) {
+        None => None,
+        Some(value) => Some(
+            WarehouseTransferStatus::parse(value)
+                .ok_or_else(|| invalid("status", "is invalid"))?
+                .as_str(),
+        ),
+    };
+    let search = crate::needle(search);
+    let total: i64 = client
+        .query_one(
+            &format!("SELECT count(*) FROM {TABLE} WHERE {TRANSFER_MATCH}"),
+            &[&scope.tenant(), &company_id, &status, &search],
+        )
+        .await?
+        .get(0);
+    Ok(total.max(0) as u64)
+}
+
 /// One page of warehouse transfer events, newest first. The count is every match.
 pub(crate) async fn list_page(
     client: &(impl tokio_postgres::GenericClient + Sync),
@@ -431,6 +459,20 @@ impl Inventory {
     ) -> Result<(Vec<WarehouseTransfer>, u64), Error> {
         let client = db.get().await.map_err(bilibi_database::Error::from)?;
         list_page(&**client, scope, company_id, status, search, limit, offset).await
+    }
+
+    /// The number of warehouse transfer events matching a status and search,
+    /// without reading any rows, for the Stock tab counts.
+    pub(crate) async fn warehouse_transfers_count(
+        &self,
+        db: &Db,
+        scope: &Scope,
+        company_id: i64,
+        status: Option<&str>,
+        search: &str,
+    ) -> Result<u64, Error> {
+        let client = db.get().await.map_err(bilibi_database::Error::from)?;
+        count_on(&**client, scope, company_id, status, search).await
     }
 
     /// Lists incoming Supply Chain warehouse transfer events (newest first), optionally filtered by status.
