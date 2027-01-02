@@ -192,34 +192,41 @@ pub(crate) async fn trace_authorized(
 ) -> Result<Trace, Error> {
     let root = get_authorized(client, scope, company, id).await?;
     let tenant = scope.tenant();
-    let (from, to) = match direction {
-        Direction::Backward => ("o", "i"),
-        Direction::Forward => ("i", "o"),
+    let (from, to, reached_column) = match direction {
+        Direction::Backward => ("o", "i", "input_identity_id"),
+        Direction::Forward => ("i", "o", "output_identity_id"),
     };
     let sql = format!(
-        "SELECT i.identity_id,o.identity_id,l.transaction_id FROM factory_inventory_genealogy_links l JOIN factory_inventory_transaction_entries i ON i.company_id=l.company_id AND i.id=l.input_entry_id JOIN factory_inventory_transaction_entries o ON o.company_id=l.company_id AND o.id=l.output_entry_id WHERE l.tenant_id=$1 AND l.company_id=$2 AND {from}.identity_id=ANY($3) AND {to}.identity_id IS NOT NULL"
+        "WITH RECURSIVE walked(input_identity_id,output_identity_id,transaction_id) AS (
+            SELECT i.identity_id,o.identity_id,l.transaction_id
+            FROM factory_inventory_genealogy_links l
+            JOIN factory_inventory_transaction_entries i ON i.company_id=l.company_id AND i.id=l.input_entry_id
+            JOIN factory_inventory_transaction_entries o ON o.company_id=l.company_id AND o.id=l.output_entry_id
+            WHERE l.tenant_id=$1 AND l.company_id=$2 AND {from}.identity_id=$3 AND {to}.identity_id IS NOT NULL
+          UNION
+            SELECT i.identity_id,o.identity_id,l.transaction_id
+            FROM walked w
+            JOIN factory_inventory_genealogy_links l ON l.tenant_id=$1 AND l.company_id=$2
+            JOIN factory_inventory_transaction_entries i ON i.company_id=l.company_id AND i.id=l.input_entry_id
+            JOIN factory_inventory_transaction_entries o ON o.company_id=l.company_id AND o.id=l.output_entry_id
+            WHERE {from}.identity_id=w.{reached_column} AND {to}.identity_id IS NOT NULL
+        )
+        SELECT input_identity_id,output_identity_id,transaction_id FROM walked"
     );
     let mut visited = BTreeSet::from([root.id]);
-    let mut frontier = vec![root.id];
     let mut links = BTreeSet::new();
-    while !frontier.is_empty() {
-        let mut next = Vec::new();
-        for row in client.query(&sql, &[&tenant, &company, &frontier]).await? {
-            let link = TraceLink {
-                input_identity_id: row.get(0),
-                output_identity_id: row.get(1),
-                transaction_id: row.get(2),
-            };
-            let reached = match direction {
-                Direction::Backward => link.input_identity_id,
-                Direction::Forward => link.output_identity_id,
-            };
-            if visited.insert(reached) {
-                next.push(reached);
-            }
-            links.insert(link);
-        }
-        frontier = next;
+    for row in client.query(&sql, &[&tenant, &company, &root.id]).await? {
+        let link = TraceLink {
+            input_identity_id: row.get(0),
+            output_identity_id: row.get(1),
+            transaction_id: row.get(2),
+        };
+        let reached = match direction {
+            Direction::Backward => link.input_identity_id,
+            Direction::Forward => link.output_identity_id,
+        };
+        visited.insert(reached);
+        links.insert(link);
     }
     let ids: Vec<i64> = visited.into_iter().collect();
     let identities = fetch(client, tenant, company, &ids).await?;
