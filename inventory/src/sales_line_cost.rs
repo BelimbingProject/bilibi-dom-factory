@@ -13,12 +13,16 @@ use bilibi_tenancy::Scope;
 use rust_decimal::Decimal;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
+use std::collections::HashMap;
+use std::sync::LazyLock;
 use tokio_postgres::GenericClient;
 
 /// Declared by the selling module, not by Inventory: it decides who sees
 /// margin, and without it nobody holds the right and nobody is answered.
 const MARGIN_VIEW: &str = "commerce.sales.margin.view";
 const BASIS: &str = "Inventory weighted average";
+/// The most lines one batch request may carry; a sales document caps lines at 100.
+const MAX_BATCH_LINES: usize = 100;
 
 #[derive(Deserialize)]
 struct LineRequest {
@@ -33,23 +37,70 @@ struct LineRequest {
 impl LineRequest {
     fn valid(&self) -> bool {
         self.company_id > 0
-            && self.product_id > 0
-            && !self.unit.trim().is_empty()
-            && self
-                .quantity
-                .parse::<Decimal>()
-                .is_ok_and(|quantity| quantity > Decimal::ZERO)
-            && self.price_on.len() == 10
-            && self
-                .price_on
-                .parse::<jiff::civil::Date>()
-                .is_ok_and(|date| date.year() > 0)
-            && self.currency_code.len() == 3
-            && self
-                .currency_code
-                .bytes()
-                .all(|byte| byte.is_ascii_uppercase())
+            && valid_fields(
+                self.product_id,
+                &self.unit,
+                &self.quantity,
+                &self.price_on,
+                &self.currency_code,
+            )
     }
+}
+
+#[derive(Deserialize)]
+struct BatchLine {
+    product_id: i64,
+    unit: String,
+    quantity: String,
+    price_on: String,
+    currency_code: String,
+}
+
+impl BatchLine {
+    fn valid(&self) -> bool {
+        valid_fields(
+            self.product_id,
+            &self.unit,
+            &self.quantity,
+            &self.price_on,
+            &self.currency_code,
+        )
+    }
+}
+
+#[derive(Deserialize)]
+struct BatchRequest {
+    company_id: i64,
+    lines: Vec<BatchLine>,
+}
+
+impl BatchRequest {
+    fn valid(&self) -> bool {
+        self.company_id > 0
+            && !self.lines.is_empty()
+            && self.lines.len() <= MAX_BATCH_LINES
+            && self.lines.iter().all(BatchLine::valid)
+    }
+}
+
+fn valid_fields(
+    product_id: i64,
+    unit: &str,
+    quantity: &str,
+    price_on: &str,
+    currency_code: &str,
+) -> bool {
+    product_id > 0
+        && !unit.trim().is_empty()
+        && quantity
+            .parse::<Decimal>()
+            .is_ok_and(|quantity| quantity > Decimal::ZERO)
+        && price_on.len() == 10
+        && price_on
+            .parse::<jiff::civil::Date>()
+            .is_ok_and(|date| date.year() > 0)
+        && currency_code.len() == 3
+        && currency_code.bytes().all(|byte| byte.is_ascii_uppercase())
 }
 
 #[derive(Serialize)]
@@ -163,6 +214,21 @@ FROM priced p
 JOIN factory_inventory_materials m ON m.tenant_id=$1 AND m.company_id=$2 AND m.id=$3
 JOIN commerce_inventory_items i ON i.company_id=m.company_id AND i.id=m.item_id";
 
+/// The same cost query for every requested line in one statement, preserving
+/// the single-line query's exact arithmetic and missing-cost rules per line.
+static BATCH_COST: LazyLock<String> = LazyLock::new(|| {
+    let per_line = COST
+        .replace("$3", "r.material_id")
+        .replace("$4", "r.price_on")
+        .replace("$6", "r.unit_id");
+    format!(
+        "SELECT r.ord, cost.* FROM unnest($3::bigint[], $4::text[], $6::bigint[]) \
+         WITH ORDINALITY AS r(material_id, price_on, unit_id, ord) \
+         CROSS JOIN LATERAL (\n{per_line}\n) AS cost(currency_code, effective_on, unit_cost, unpriced) \
+         ORDER BY r.ord"
+    )
+});
+
 impl Inventory {
     async fn sales_line_cost(
         &self,
@@ -170,9 +236,32 @@ impl Inventory {
         scope: &Scope,
         line: LineRequest,
     ) -> Result<LineCost, Error> {
-        let (tenant, company) = (scope.tenant(), line.company_id);
+        let mut timezone = None;
+        self.sales_line_cost_fields(
+            client,
+            scope,
+            line.company_id,
+            line.product_id,
+            &line.unit,
+            &line.price_on,
+            &mut timezone,
+        )
+        .await
+    }
+
+    async fn sales_line_cost_fields(
+        &self,
+        client: &(impl GenericClient + Sync),
+        scope: &Scope,
+        company: i64,
+        product_id: i64,
+        line_unit: &str,
+        price_on: &str,
+        timezone: &mut Option<String>,
+    ) -> Result<LineCost, Error> {
+        let tenant = scope.tenant();
         let Some(material) = self
-            .product_material(client, tenant, company, line.product_id)
+            .product_material(client, tenant, company, product_id)
             .await?
         else {
             return Ok(missing("This product has no stock item in Factory."));
@@ -180,25 +269,22 @@ impl Inventory {
         if material.retired {
             return Ok(missing("The stock item for this product is retired."));
         }
-        let unit = match posted_unit(client, tenant, company, material.id, line.unit.trim()).await {
+        let unit = match posted_unit(client, tenant, company, material.id, line_unit.trim()).await {
             Ok(unit) => unit,
             Err(Error::Invalid(_)) => {
                 return Ok(missing("Factory has no conversion for this unit."));
             }
             Err(error) => return Err(error),
         };
-        let timezone = settings::valuation_timezone(client, &self.settings, scope, company).await?;
+        if timezone.is_none() {
+            *timezone =
+                Some(settings::valuation_timezone(client, &self.settings, scope, company).await?);
+        }
+        let timezone = timezone.as_deref().unwrap_or_default();
         let row = client
             .query_one(
                 COST,
-                &[
-                    &tenant,
-                    &company,
-                    &material.id,
-                    &line.price_on,
-                    &timezone,
-                    &unit,
-                ],
+                &[&tenant, &company, &material.id, &price_on, &timezone, &unit],
             )
             .await?;
         let Some(effective_on) = row.get::<_, Option<String>>("effective_on") else {
@@ -212,10 +298,105 @@ impl Inventory {
         Ok(LineCost::Known {
             unit_cost: row.get("unit_cost"),
             currency_code: row.get("currency_code"),
-            unit: line.unit,
+            unit: line_unit.to_owned(),
             effective_on,
             basis: BASIS,
         })
+    }
+
+    async fn sales_line_costs(
+        &self,
+        client: &(impl GenericClient + Sync),
+        scope: &Scope,
+        request: &BatchRequest,
+    ) -> Result<Vec<LineCost>, Error> {
+        let (tenant, company) = (scope.tenant(), request.company_id);
+        let mut answers: Vec<Option<LineCost>> = (0..request.lines.len()).map(|_| None).collect();
+        let mut materials: HashMap<i64, Option<(i64, bool)>> = HashMap::new();
+        let mut pending: Vec<(usize, i64, Option<i64>)> = Vec::new();
+        for (index, line) in request.lines.iter().enumerate() {
+            let material = if let Some(material) = materials.get(&line.product_id) {
+                *material
+            } else {
+                let material = self
+                    .product_material(client, tenant, company, line.product_id)
+                    .await?
+                    .map(|material| (material.id, material.retired));
+                materials.insert(line.product_id, material);
+                material
+            };
+            let Some((material_id, retired)) = material else {
+                answers[index] = Some(missing("This product has no stock item in Factory."));
+                continue;
+            };
+            if retired {
+                answers[index] = Some(missing("The stock item for this product is retired."));
+                continue;
+            }
+            let unit =
+                match posted_unit(client, tenant, company, material_id, line.unit.trim()).await {
+                    Ok(unit) => unit,
+                    Err(Error::Invalid(_)) => {
+                        answers[index] = Some(missing("Factory has no conversion for this unit."));
+                        continue;
+                    }
+                    Err(error) => return Err(error),
+                };
+            pending.push((index, material_id, unit));
+        }
+        if !pending.is_empty() {
+            let material_ids: Vec<i64> = pending.iter().map(|(_, id, _)| *id).collect();
+            let price_ons: Vec<String> = pending
+                .iter()
+                .map(|(index, _, _)| request.lines[*index].price_on.clone())
+                .collect();
+            let unit_ids: Vec<Option<i64>> = pending.iter().map(|(_, _, unit)| *unit).collect();
+            let timezone =
+                settings::valuation_timezone(client, &self.settings, scope, company).await?;
+            let rows = client
+                .query(
+                    BATCH_COST.as_str(),
+                    &[
+                        &tenant,
+                        &company,
+                        &material_ids,
+                        &price_ons,
+                        &timezone,
+                        &unit_ids,
+                    ],
+                )
+                .await?;
+            for row in rows {
+                let ord: i64 = row.get("ord");
+                let Some(index) = usize::try_from(ord - 1)
+                    .ok()
+                    .and_then(|index| pending.get(index).map(|(index, _, _)| *index))
+                else {
+                    return Err(Error::Invalid(Vec::new()));
+                };
+                let Some(effective_on) = row.get::<_, Option<String>>("effective_on") else {
+                    answers[index] = Some(missing(
+                        "No stock valuation for this product on the pricing date.",
+                    ));
+                    continue;
+                };
+                if row.get("unpriced") {
+                    answers[index] = Some(missing("Some stock of this product has no cost yet."));
+                    continue;
+                }
+                answers[index] = Some(LineCost::Known {
+                    unit_cost: row.get("unit_cost"),
+                    currency_code: row.get("currency_code"),
+                    unit: request.lines[index].unit.clone(),
+                    effective_on,
+                    basis: BASIS,
+                });
+            }
+        }
+        answers
+            .into_iter()
+            .map(|answer| answer.ok_or_else(|| Error::Invalid(Vec::new())))
+            .collect()
     }
 }
 
@@ -246,4 +427,33 @@ inventory::submit! { Contribution::new(
     "factory/inventory.sales_line_cost",
     Provenance { module: "factory/inventory", source: file!(), line: line!() },
     &Port { provider: &SalesLineCostPort },
+) }
+
+struct SalesLineCostsPort;
+
+impl PortProvider for SalesLineCostsPort {
+    fn call<'a>(&'a self, client: PortClient<'a>, scope: &'a Scope, body: Value) -> PortFuture<'a> {
+        Box::pin(async move {
+            let request: BatchRequest = request(body)?;
+            if !request.valid() {
+                return Err(DatabaseError::Invalid);
+            }
+            let inventory = agent_operations::inventory().map_err(|_| DatabaseError::Internal)?;
+            let costs = on_client!(client, |c| {
+                authorize_work_target(c, scope, request.company_id, MARGIN_VIEW).await?;
+                inventory.sales_line_costs(c, scope, &request).await
+            });
+            answer(&costs.map_err(|error| match error {
+                Error::Access(error) => error,
+                _ => DatabaseError::Internal,
+            })?)
+        })
+    }
+}
+
+inventory::submit! { Contribution::new(
+    PORTS,
+    "factory/inventory.sales_line_costs",
+    Provenance { module: "factory/inventory", source: file!(), line: line!() },
+    &Port { provider: &SalesLineCostsPort },
 ) }
