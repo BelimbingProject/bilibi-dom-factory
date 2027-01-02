@@ -360,12 +360,25 @@ async fn execute_receipt_posting(
 
     let quantity = Decimal::from_str(row.received_quantity.trim())
         .map_err(|_| Blocker::Fatal(invalid("received_quantity", "must be a positive decimal")))?;
-    let effective_at = row.posted_at.min(SystemTime::now());
+    let (effective_at, dated_now) = crate::posting_cost::open_period_or_now(
+        tx.sql(),
+        &inventory.settings,
+        scope,
+        company_id,
+        row.posted_at.min(SystemTime::now()),
+        row.status == super::PurchaseReceiptStatus::Exception,
+    )
+    .await
+    .map_err(Blocker::from)?;
+    let mut evidence = receipt_evidence(row);
+    if dated_now {
+        evidence.push_str(" Dated when recorded because its period was closed.");
+    }
     let mut context = BTreeMap::new();
     context.insert("shipment".into(), shipment_ref(row));
     let request = PostingRequest {
         request_id: row.event_key.clone(),
-        evidence: receipt_evidence(row),
+        evidence,
         effective_at: Some(effective_at),
         context,
         lines: vec![StockLine {

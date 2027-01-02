@@ -173,7 +173,17 @@ async fn execute_reversal(
                     "Purchase receipt reversed"
                 })
                 .to_owned();
-            let evidence = format!(
+            let (effective_at, dated_now) = crate::posting_cost::open_period_or_now(
+                tx.sql(),
+                &inventory.settings,
+                scope,
+                company_id,
+                row.posted_at.min(SystemTime::now()),
+                row.status == PurchaseReceiptStatus::Exception,
+            )
+            .await
+            .map_err(Blocker::from)?;
+            let mut evidence = format!(
                 "{} #{} of {}",
                 if returning {
                     "Purchase return"
@@ -183,6 +193,9 @@ async fn execute_reversal(
                 row.receipt_number,
                 receipt_evidence(&orig)
             );
+            if dated_now {
+                evidence.push_str(" Dated when recorded because its period was closed.");
+            }
             let mut context = BTreeMap::new();
             context.insert(
                 "shipment".into(),
@@ -191,7 +204,7 @@ async fn execute_reversal(
             let request = PostingRequest {
                 request_id: row.event_key.clone(),
                 evidence,
-                effective_at: Some(row.posted_at.min(SystemTime::now())),
+                effective_at: Some(effective_at),
                 context,
                 reason: Some(reason),
                 corrects_transaction_id: Some(orig_tx_id),

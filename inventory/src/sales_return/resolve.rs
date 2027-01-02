@@ -320,7 +320,18 @@ async fn try_settle(
         .map(|part| part.get::<_, SystemTime>("effective_at"))
         .max()
         .expect("at least one issue");
-    let effective_at = row.occurred_at.min(SystemTime::now()).max(latest);
+    let base = row.occurred_at.min(SystemTime::now());
+    let requested = base.max(latest);
+    let (effective_at, dated_now) = crate::posting_cost::open_period_or_now(
+        tx.sql(),
+        &inventory.settings,
+        scope,
+        company_id,
+        requested,
+        row.status == super::SalesReturnStatus::Exception,
+    )
+    .await
+    .map_err(Blocker::from)?;
     let mut context = BTreeMap::new();
     context.insert("shipment".into(), shipment_ref(row));
     let line = StockLine {
@@ -336,7 +347,9 @@ async fn try_settle(
         .filter(|s| !s.is_empty())
         .unwrap_or("Sales return received");
     let mut evidence = return_evidence(row);
-    if effective_at > row.occurred_at.min(SystemTime::now()) {
+    if dated_now {
+        evidence.push_str(" Dated when recorded because its period was closed.");
+    } else if effective_at > base {
         evidence.push_str(" Dated when its delivery left stock.");
     }
     let mut movements =
