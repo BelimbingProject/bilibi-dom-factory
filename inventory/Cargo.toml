@@ -37,5 +37,10 @@ tokio-postgres.workspace = true
 [dev-dependencies]
 axum.workspace = true
 bilibi-database-pool.workspace = true
+# Cargo makes a member of every path dependency of a member, dev-dependencies
+# included, so this edge is what lets the mounted gates lint and build the
+# walkthrough. It is never a `[dependencies]` entry: the product does not
+# link the fixture.
+bilibi-factory-walkthrough = { path = "../fixtures/walkthrough" }
 bilibi-walkthrough-fixture = { path = "../../../../fixtures/walkthrough" }
 bilibi-web.workspace = true
