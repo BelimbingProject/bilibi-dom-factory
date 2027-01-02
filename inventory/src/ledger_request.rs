@@ -5,7 +5,7 @@ use std::{collections::BTreeMap, time::SystemTime};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
-pub enum TransactionKind {
+pub(crate) enum TransactionKind {
     Receipt,
     Transfer,
     Consumption,

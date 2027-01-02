@@ -562,19 +562,14 @@ impl ProductionExecution {
             let mut cleared = None;
             for (id, _) in open.into_iter().filter(|(_, by_sensor)| *by_sensor) {
                 let old = faults::snapshot(tx.sql(), scope, company, id).await?;
-                tx.mutate(move |c| {
-                    Box::pin(async move {
-                        let new: Value = c
-                            .query_one(
-                                "UPDATE factory_faults AS f SET fixed_at=now(),fixed_by_sensor_id=$4,version=version+1 \
-                                 WHERE tenant_id=$1 AND company_id=$2 AND id=$3 RETURNING to_jsonb(f) - 'request_fingerprint'",
-                                &[&tenant, &company, &id, &sensor_id],
-                            )
-                            .await?
-                            .get(0);
-                        Ok(((), vec![faults::change(id, old, new)]))
-                    })
-                })
+                faults::update_fault(
+                    tx,
+                    tenant,
+                    company,
+                    id,
+                    old,
+                    faults::FaultUpdate::ClearBySensor(sensor_id),
+                )
                 .await?;
                 cleared = Some(id);
             }

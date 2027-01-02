@@ -20,7 +20,7 @@ pub(crate) enum Table {
     Measurements,
 }
 impl Table {
-    pub fn name(self) -> &'static str {
+    pub(crate) fn name(self) -> &'static str {
         match self {
             Self::Reasons => "factory_wastage_reasons",
             Self::Roles => "factory_labour_roles",
@@ -30,7 +30,7 @@ impl Table {
             Self::Measurements => "factory_measurements",
         }
     }
-    pub fn missing(self) -> Error {
+    pub(crate) fn missing(self) -> Error {
         Error::Capture(match self {
             Self::Reasons => "Wastage reason not found",
             Self::Roles => "Labour role not found",

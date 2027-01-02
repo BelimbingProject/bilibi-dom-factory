@@ -10,7 +10,7 @@ use super::{
     },
     shared as s, time,
 };
-use crate::{contributions as caps, Order};
+use crate::contributions as caps;
 use bilibi_database::{Db, Error, Result};
 use bilibi_datetime::DisplayContext;
 use bilibi_tenancy::Scope;
@@ -466,7 +466,7 @@ impl OrderDetail {
         }
     }
 
-    pub(super) fn time_card(&self, _order: &Order) -> Result<Html> {
+    pub(super) fn time_card(&self) -> Result<Html> {
         let active: Vec<&Value> = self
             .time
             .rows

@@ -1,6 +1,9 @@
 //! Parsing and idempotent acceptance of Supply Chain warehouse transfer events.
 use super::{invalid, ORDER_CLOSED_EVENT, RECEIPT_RECEIVED_EVENT, SHIPMENT_SHIPPED_EVENT, TABLE};
-use crate::{Decimal, Error};
+use crate::{
+    event_fields::{require_event_key, required_id, required_text},
+    Decimal, Error,
+};
 use bilibi_database::Change;
 use bilibi_events::Event;
 use rust_decimal::prelude::FromStr;
@@ -44,12 +47,7 @@ pub(crate) async fn accept_event(
     if event.id <= 0 {
         return Err(invalid("event_id", "must be a positive event id"));
     }
-    if event.key.is_empty() || event.key.len() > 200 || event.key.chars().any(char::is_control) {
-        return Err(invalid(
-            "event_key",
-            "is not a warehouse transfer event key",
-        ));
-    }
+    require_event_key(&event.key, "is not a warehouse transfer event key")?;
     let payload = &event.payload;
     let parsed = match event.name.as_str() {
         SHIPMENT_SHIPPED_EVENT => parse_shipment(payload)?,
@@ -369,13 +367,6 @@ fn required_object<'a>(
         .ok_or_else(|| invalid(field, "must be an object"))
 }
 
-fn required_id(value: Option<&Value>, field: &'static str) -> Result<i64, Error> {
-    value
-        .and_then(Value::as_i64)
-        .filter(|id| *id > 0)
-        .ok_or_else(|| invalid(field, "must be a positive id"))
-}
-
 fn required_i32(value: Option<&Value>, field: &'static str) -> Result<i32, Error> {
     i32::try_from(required_id(value, field)?).map_err(|_| invalid(field, "is too large"))
 }
@@ -393,22 +384,6 @@ fn required_location_code(value: Option<&Value>, field: &'static str) -> Result<
         return Err(invalid(field, "cannot contain control characters"));
     }
     Ok(text.to_uppercase())
-}
-
-fn required_text(value: Option<&Value>, field: &'static str, max: usize) -> Result<String, Error> {
-    let Some(text) = value.and_then(Value::as_str).map(str::trim) else {
-        return Err(invalid(field, "can't be blank"));
-    };
-    if text.is_empty() {
-        return Err(invalid(field, "can't be blank"));
-    }
-    if text.chars().count() > max {
-        return Err(invalid(
-            field,
-            format!("should be at most {max} character(s)"),
-        ));
-    }
-    Ok(text.to_owned())
 }
 
 fn optional_text(
