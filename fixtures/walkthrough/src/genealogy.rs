@@ -1062,6 +1062,297 @@ async fn main() -> Result<(), Error> {
             .await,
         "Insufficient identity stock",
     )?;
+
+    println!("== multi-generation, multi-company traces");
+    // Company 1: one receipt then three transforms (four identities deep).
+    let mut c1_root = line(source, store, "20");
+    c1_root.identity = lot("TRACE-C1-0");
+    c1_root.extended_cost = Some(Decimal::from(100));
+    let c1_receipt = inventory
+        .record_receipt(db, &manager, 1, &request("trace-c1-receipt", vec![c1_root]))
+        .await?;
+    let mut c1_ids = vec![identity(&c1_receipt, 0)];
+    let mut c1_transactions = Vec::new();
+    for generation in 1..=3 {
+        let transaction = inventory
+            .record_transform(
+                db,
+                &manager,
+                1,
+                &transform(
+                    &format!("trace-c1-{generation}"),
+                    vec![StockLine {
+                        identity_id: c1_ids.last().copied(),
+                        ..line(source, store, "10")
+                    }],
+                    vec![StockLine {
+                        identity: lot(&format!("TRACE-C1-{generation}")),
+                        ..line(source, store, "10")
+                    }],
+                ),
+                &AUTHORITY,
+            )
+            .await?;
+        c1_transactions.push(transaction.id);
+        c1_ids.push(identity(&transaction, 1));
+    }
+
+    // Company 2 has its own equally deep chain and receipt.
+    let c2_unit = inventory
+        .create_unit(
+            db,
+            &manager,
+            2,
+            &NewUnit {
+                code: "tracekg".into(),
+                name: "Trace kilogram".into(),
+            },
+        )
+        .await?
+        .id;
+    let c2_location = inventory
+        .create_location(
+            db,
+            &manager,
+            2,
+            &NewLocation {
+                code: "TRACE-C2".into(),
+                name: "Trace C2".into(),
+                cost_center: None,
+            },
+        )
+        .await?
+        .id;
+    let c2_item = inventory
+        .create_material(
+            db,
+            &manager,
+            2,
+            &NewItem {
+                sku: "TRACE-C2".into(),
+                title: "Trace C2".into(),
+                status: Some("active".into()),
+                currency_code: Some("MYR".into()),
+                ..Default::default()
+            },
+            c2_unit,
+            &MaterialTyping::default(),
+        )
+        .await?
+        .item_id;
+    let mut c2_root = line(c2_item, c2_location, "20");
+    c2_root.identity = lot("TRACE-C2-0");
+    c2_root.extended_cost = Some(Decimal::from(200));
+    let c2_receipt = inventory
+        .record_receipt(db, &manager, 2, &request("trace-c2-receipt", vec![c2_root]))
+        .await?;
+    let mut c2_ids = vec![identity(&c2_receipt, 0)];
+    let mut c2_transactions = Vec::new();
+    for generation in 1..=3 {
+        let transaction = inventory
+            .record_transform(
+                db,
+                &manager,
+                2,
+                &transform(
+                    &format!("trace-c2-{generation}"),
+                    vec![StockLine {
+                        identity_id: c2_ids.last().copied(),
+                        ..line(c2_item, c2_location, "10")
+                    }],
+                    vec![StockLine {
+                        identity: lot(&format!("TRACE-C2-{generation}")),
+                        ..line(c2_item, c2_location, "10")
+                    }],
+                ),
+                &AUTHORITY,
+            )
+            .await?;
+        c2_transactions.push(transaction.id);
+        c2_ids.push(identity(&transaction, 1));
+    }
+
+    let expected_links = |ids: &[i64], transactions: &[i64]| {
+        (0..3)
+            .map(|i| (ids[i], ids[i + 1], transactions[i]))
+            .collect::<Vec<_>>()
+    };
+    let links_of = |trace: &bilibi_factory_inventory::Trace| {
+        trace
+            .links
+            .iter()
+            .map(|link| {
+                (
+                    link.input_identity_id,
+                    link.output_identity_id,
+                    link.transaction_id,
+                )
+            })
+            .collect::<Vec<_>>()
+    };
+    let ids_of = |trace: &bilibi_factory_inventory::Trace| {
+        trace.identities.iter().map(|i| i.id).collect::<Vec<_>>()
+    };
+    let receipts_of = |trace: &bilibi_factory_inventory::Trace| {
+        trace.receipts.iter().map(|t| t.id).collect::<Vec<_>>()
+    };
+
+    let c1_backward = inventory
+        .trace_backward(db, &manager, 1, *c1_ids.last().unwrap())
+        .await?;
+    assert_eq!(c1_backward.root.id, *c1_ids.last().unwrap());
+    assert_eq!(ids_of(&c1_backward), c1_ids);
+    assert_eq!(
+        links_of(&c1_backward),
+        expected_links(&c1_ids, &c1_transactions)
+    );
+    assert_eq!(receipts_of(&c1_backward), vec![c1_receipt.id]);
+    assert!(c1_backward
+        .receipts
+        .iter()
+        .flat_map(|r| &r.entries)
+        .filter(|e| e.role == "stock")
+        .all(|e| e.unit_cost.is_some() && e.extended_cost.is_some()));
+
+    let c1_forward = inventory.trace_forward(db, &manager, 1, c1_ids[0]).await?;
+    assert_eq!(c1_forward.root.id, c1_ids[0]);
+    assert_eq!(ids_of(&c1_forward), c1_ids);
+    assert_eq!(
+        links_of(&c1_forward),
+        expected_links(&c1_ids, &c1_transactions)
+    );
+    assert_eq!(receipts_of(&c1_forward), vec![c1_receipt.id]);
+    let c1_leaf = inventory
+        .trace_forward(db, &manager, 1, *c1_ids.last().unwrap())
+        .await?;
+    assert_eq!(ids_of(&c1_leaf), vec![*c1_ids.last().unwrap()]);
+    assert!(c1_leaf.links.is_empty());
+    assert!(c1_leaf.receipts.is_empty());
+
+    let c2_backward = inventory
+        .trace_backward(db, &manager, 2, *c2_ids.last().unwrap())
+        .await?;
+    assert_eq!(ids_of(&c2_backward), c2_ids);
+    assert_eq!(
+        links_of(&c2_backward),
+        expected_links(&c2_ids, &c2_transactions)
+    );
+    assert_eq!(receipts_of(&c2_backward), vec![c2_receipt.id]);
+    let c2_forward = inventory.trace_forward(db, &manager, 2, c2_ids[0]).await?;
+    assert_eq!(ids_of(&c2_forward), c2_ids);
+    assert_eq!(
+        links_of(&c2_forward),
+        expected_links(&c2_ids, &c2_transactions)
+    );
+    assert_eq!(receipts_of(&c2_forward), vec![c2_receipt.id]);
+    assert!(c1_backward
+        .identities
+        .iter()
+        .all(|identity| !c2_ids.contains(&identity.id)));
+    assert!(c2_backward
+        .identities
+        .iter()
+        .all(|identity| !c1_ids.contains(&identity.id)));
+
+    let c1_viewer = inventory
+        .trace_backward(db, &viewer, 1, *c1_ids.last().unwrap())
+        .await?;
+    assert_eq!(ids_of(&c1_viewer), c1_ids);
+    assert_eq!(
+        links_of(&c1_viewer),
+        expected_links(&c1_ids, &c1_transactions)
+    );
+    assert_eq!(receipts_of(&c1_viewer), vec![c1_receipt.id]);
+    assert!(c1_viewer
+        .receipts
+        .iter()
+        .flat_map(|r| &r.entries)
+        .all(|e| e.unit_cost.is_none() && e.extended_cost.is_none()));
+
+    refusal(
+        "a company 1 trace cannot read a company 2 identity",
+        inventory
+            .trace_backward(db, &manager, 1, *c2_ids.last().unwrap())
+            .await,
+        "Identity not found",
+    )?;
+    refusal(
+        "a company 2 trace cannot read a company 1 identity",
+        inventory
+            .trace_backward(db, &manager, 2, *c1_ids.last().unwrap())
+            .await,
+        "Identity not found",
+    )?;
+    refusal(
+        "another tenant cannot trace either company",
+        inventory
+            .trace_backward(db, &other, 1, *c1_ids.last().unwrap())
+            .await,
+        "Company not found",
+    )?;
+
+    println!("== cyclic traces");
+    let mut cycle_root = line(source, store, "10");
+    cycle_root.identity = lot("TRACE-CYCLE-0");
+    let cycle_receipt = inventory
+        .record_receipt(
+            db,
+            &manager,
+            1,
+            &request("trace-cycle-receipt", vec![cycle_root]),
+        )
+        .await?;
+    let cycle_0 = identity(&cycle_receipt, 0);
+    let cycle_out = inventory
+        .record_transform(
+            db,
+            &manager,
+            1,
+            &transform(
+                "trace-cycle-1",
+                vec![StockLine {
+                    identity_id: Some(cycle_0),
+                    ..line(source, store, "10")
+                }],
+                vec![StockLine {
+                    identity: lot("TRACE-CYCLE-1"),
+                    ..line(source, store, "10")
+                }],
+            ),
+            &AUTHORITY,
+        )
+        .await?;
+    let cycle_1 = identity(&cycle_out, 1);
+    let cycle_back = inventory
+        .record_transform(
+            db,
+            &manager,
+            1,
+            &transform(
+                "trace-cycle-2",
+                vec![StockLine {
+                    identity_id: Some(cycle_1),
+                    ..line(source, store, "10")
+                }],
+                vec![StockLine {
+                    identity_id: Some(cycle_0),
+                    ..line(source, store, "10")
+                }],
+            ),
+            &AUTHORITY,
+        )
+        .await?;
+    let cycle_trace = inventory.trace_backward(db, &viewer, 1, cycle_1).await?;
+    assert_eq!(ids_of(&cycle_trace), vec![cycle_0, cycle_1]);
+    assert_eq!(
+        links_of(&cycle_trace),
+        vec![
+            (cycle_0, cycle_1, cycle_out.id),
+            (cycle_1, cycle_0, cycle_back.id),
+        ]
+    );
+    assert_eq!(receipts_of(&cycle_trace), vec![cycle_receipt.id]);
+    println!("multi-company deep traces and cycle: verified");
     println!("XI3 walkthrough complete");
     Ok(())
 }
