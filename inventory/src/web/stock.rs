@@ -96,6 +96,7 @@ static SPEC: LazyLock<Arc<ListSpec>> = LazyLock::new(|| {
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Reload {
+    None,
     All,
     Rows,
 }
@@ -124,6 +125,7 @@ pub(super) struct Stock {
     pub(super) returns: ReturnExceptions,
     pub(super) landed_costs: LandedCostExceptions,
     pub(super) notice: Notice,
+    pending_reload: Reload,
 }
 
 impl Stock {
@@ -173,6 +175,7 @@ impl Stock {
             returns: ReturnExceptions::new()?,
             landed_costs: LandedCostExceptions::new()?,
             notice: Notice::default(),
+            pending_reload: Reload::None,
         };
         page.load(db, ctx).await?;
         Ok(page)
@@ -188,6 +191,30 @@ impl Stock {
     pub(super) fn posting_refusal(&self, desk: Option<i64>) -> Option<&'static str> {
         (self.active_company(desk) != desk)
             .then_some("Switch your desk to the selected company to post stock or add locations.")
+    }
+
+    fn active_tab(&self) -> &str {
+        self.list
+            .filters
+            .get("tab")
+            .map(String::as_str)
+            .filter(|tab| !tab.is_empty())
+            .unwrap_or("movements")
+    }
+
+    fn queue_reload(&mut self, reload: Reload) {
+        if reload == Reload::All || self.pending_reload == Reload::None {
+            self.pending_reload = reload;
+        }
+    }
+
+    /// Applies the reload an event queued, inside the redraw page-load context.
+    pub(super) async fn settle(&mut self, db: &Db, ctx: &Ctx<'_>) -> Result<()> {
+        let reload = std::mem::replace(&mut self.pending_reload, Reload::None);
+        if reload != Reload::None {
+            self.load_mode(db, ctx, reload).await?;
+        }
+        Ok(())
     }
 
     pub(super) fn is_shortages_tab(&self) -> bool {
@@ -242,6 +269,11 @@ impl Stock {
     }
 
     async fn load_mode(&mut self, db: &Db, ctx: &Ctx<'_>, reload: Reload) -> Result<()> {
+        if reload == Reload::None {
+            return Ok(());
+        }
+        let previous_company = self.active_company(ctx.desk);
+        let previous_tab = self.active_tab().to_owned();
         let reload =
             if reload == Reload::Rows && (self.posting.is_some() || self.location.is_some()) {
                 Reload::All
@@ -269,6 +301,15 @@ impl Stock {
         if !receiving && self.is_exceptions_tab() {
             self.list.filters.remove("tab");
         }
+        // A company the reader lost, or a tab the fresh checks removed, changes
+        // what feeds the page: reload everything, not just the rows.
+        let reload = if reload == Reload::Rows
+            && (previous_company != active_company || previous_tab != self.active_tab())
+        {
+            Reload::All
+        } else {
+            reload
+        };
         let shortages_tab = self.is_shortages_tab();
         if reload == Reload::All || shortages_tab {
             self.shortages.clear();
@@ -717,7 +758,7 @@ impl Stock {
                     Ok(_) => {
                         self.refused_dates.remove(&row.deduction_id);
                         self.notice.saved("Delivery posted.");
-                        self.load(db, ctx).await?;
+                        self.queue_reload(Reload::All);
                     }
                     Err(message) => {
                         let date = posted.get("date").cloned().unwrap_or_default();
@@ -728,7 +769,8 @@ impl Stock {
             "shortage_grid" => grid(&mut self.shortage_columns, value)?,
             "grid" => grid(&mut self.columns, value)?,
             "filters" => {
-                let company = self.company_query.clone();
+                let company = self.active_company(ctx.desk);
+                let tab = self.active_tab().to_owned();
                 let posted = params::form_values_checked(
                     value,
                     bilibi_ui::list_state::FILTERS_FORM,
@@ -740,15 +782,17 @@ impl Stock {
                 }
                 self.list.apply_filters(&posted);
                 self.notice.error = None;
-                let reload = if company == self.company_query {
+                let reload = if company == self.active_company(ctx.desk) && tab == self.active_tab()
+                {
                     Reload::Rows
                 } else {
                     Reload::All
                 };
-                self.load_mode(db, ctx, reload).await?;
+                self.queue_reload(reload);
             }
             "clear_filters" => {
-                let company = self.company_query.clone();
+                let company = self.active_company(ctx.desk);
+                let tab = self.active_tab().to_owned();
                 if !self.is_exceptions_tab()
                     && !self.is_transfer_exceptions_tab()
                     && !self.is_return_exceptions_tab()
@@ -765,17 +809,18 @@ impl Stock {
                     ("landed_cost_status".into(), String::new()),
                 ]));
                 self.notice.error = None;
-                let reload = if company == self.company_query {
+                let reload = if company == self.active_company(ctx.desk) && tab == self.active_tab()
+                {
                     Reload::Rows
                 } else {
                     Reload::All
                 };
-                self.load_mode(db, ctx, reload).await?;
+                self.queue_reload(reload);
             }
             "page" => {
                 self.list
                     .put_page(value.get("page").and_then(Value::as_str));
-                self.load_mode(db, ctx, Reload::Rows).await?;
+                self.queue_reload(Reload::Rows);
             }
             "retry_stock_line" => {
                 let company = self.active_company(ctx.desk).ok_or(Error::Invalid)?;
@@ -794,7 +839,7 @@ impl Stock {
                 } else {
                     self.notice.saved(&message);
                 }
-                self.load(db, ctx).await?;
+                self.queue_reload(Reload::All);
             }
             name if ReceivingExceptions::handles_event(name) => {
                 if self
@@ -802,7 +847,7 @@ impl Stock {
                     .on_event(db, ctx, &mut self.notice, credential, value)
                     .await?
                 {
-                    self.load(db, ctx).await?;
+                    self.queue_reload(Reload::All);
                 }
             }
             name if TransferExceptions::handles_event(name) => {
@@ -811,7 +856,7 @@ impl Stock {
                     .on_event(db, ctx, &mut self.notice, credential, value)
                     .await?
                 {
-                    self.load(db, ctx).await?;
+                    self.queue_reload(Reload::All);
                 }
             }
             name if ReturnExceptions::handles_event(name) => {
@@ -820,7 +865,7 @@ impl Stock {
                     .on_event(db, ctx, &mut self.notice, credential, value)
                     .await?
                 {
-                    self.load(db, ctx).await?;
+                    self.queue_reload(Reload::All);
                 }
             }
             name if LandedCostExceptions::handles_event(name) => {
@@ -829,7 +874,7 @@ impl Stock {
                     .on_event(db, ctx, &mut self.notice, credential, value)
                     .await?
                 {
-                    self.load(db, ctx).await?;
+                    self.queue_reload(Reload::All);
                 }
             }
             name if posting::is_post_event(name) => {
@@ -859,7 +904,7 @@ impl Stock {
                 )
                 .await?
                 {
-                    self.load(db, ctx).await?;
+                    self.queue_reload(Reload::All);
                 }
             }
             _ => {}

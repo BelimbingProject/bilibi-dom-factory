@@ -600,6 +600,14 @@ impl Screen {
         }
     }
 
+    /// Applies a reload the live event queued, inside the redraw context.
+    async fn settle(&mut self, db: &bilibi_database::Db, ctx: &Ctx<'_>) -> Result<()> {
+        match self {
+            Self::Stock(page) => page.settle(db, ctx).await,
+            _ => Ok(()),
+        }
+    }
+
     async fn event(
         &mut self,
         db: &mut bilibi_database::Db,
@@ -670,44 +678,40 @@ impl LiveState<Scope, Error> for Mounted {
     }
 
     fn update<'a>(&'a mut self, request: LiveRequest<'a, Scope>) -> LiveFuture<'a, Error> {
-        // A live action arrives outside the host's page-load context, so the
-        // Stock page keeps its access answers for this one request itself.
-        // Writes end what was kept before them, as page_load documents.
-        if matches!(self.screen, Screen::Stock(_))
-            && !bilibi_database::page_load::answers::remembering()
-        {
-            return Box::pin(bilibi_database::page_load::during(
-                true,
-                self.update_within(request),
-            ));
-        }
-        Box::pin(self.update_within(request))
-    }
-}
-
-impl Mounted {
-    async fn update_within(&mut self, request: LiveRequest<'_, Scope>) -> Result<LiveBody> {
-        let ctx = Ctx::new(&self.pages, request.scope);
-        if ctx.desk.is_none() && !matches!(self.screen, Screen::Status(_)) {
-            return Err(Error::Unauthorized);
-        }
-        let mut notice = None;
-        match request.input {
-            LiveInput::Refresh => self.screen.refresh(request.db, &ctx).await?,
-            LiveInput::Params(query) => self.screen.params(request.db, &ctx, query).await?,
-            LiveInput::Event(value) => {
-                notice = self
-                    .screen
-                    .event(request.db, &ctx, request.credential, value)
-                    .await?;
+        Box::pin(async move {
+            let ctx = Ctx::new(&self.pages, request.scope);
+            if ctx.desk.is_none() && !matches!(self.screen, Screen::Status(_)) {
+                return Err(Error::Unauthorized);
             }
-        }
-        let html = self.screen.render(request.db, &ctx).await?;
-        Ok(LiveBody {
-            html,
-            query: self.screen.query(),
-            notice,
-            ..LiveBody::default()
+            let mut notice = None;
+            match request.input {
+                LiveInput::Refresh => self.screen.refresh(request.db, &ctx).await?,
+                LiveInput::Params(query) => self.screen.params(request.db, &ctx, query).await?,
+                LiveInput::Event(value) => {
+                    notice = self
+                        .screen
+                        .event(request.db, &ctx, request.credential, value)
+                        .await?;
+                }
+            }
+            // The Stock page draws after its event inside one redraw, so
+            // nothing asked before a write answers here: the event itself ran
+            // outside this page-load context.
+            let html = if matches!(self.screen, Screen::Stock(_)) {
+                bilibi_database::page_load::redraw(async {
+                    self.screen.settle(request.db, &ctx).await?;
+                    self.screen.render(request.db, &ctx).await
+                })
+                .await?
+            } else {
+                self.screen.render(request.db, &ctx).await?
+            };
+            Ok(LiveBody {
+                html,
+                query: self.screen.query(),
+                notice,
+                ..LiveBody::default()
+            })
         })
     }
 }
