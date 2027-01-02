@@ -1,7 +1,8 @@
 # Walkthrough fixture for the Factory container: never a product dependency and
-# never discovered (Platform discovery skips `fixtures/`). It is its own
-# Cargo workspace root so it can be built and run from here once the container
-# is mounted; see the container README ("Walkthrough fixture").
+# never discovered (Platform discovery skips `fixtures/`). It is a member of the
+# Platform workspace through inventory's dev-dependency, so the mounted gates
+# lint it and CI builds its binaries with the app; see the container README
+# ("Walkthrough fixture").
 [package]
 name = "bilibi-factory-walkthrough"
 version = "0.1.0"
@@ -33,8 +34,6 @@ path = "src/product_definition_pages.rs"
 [[bin]]
 name = "production-execution"
 path = "src/production_execution.rs"
-
-[workspace]
 
 [dependencies]
 bilibi-agent = { path = "../../../../core/agent" }

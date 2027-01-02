@@ -33,3 +33,20 @@ jobs:
     uses: BelimbingProject/bilibi/.github/workflows/domain.yml@main
     with:
       container_id: factory
+      build_args: -p bilibi-factory-walkthrough --bin bilibi-factory-walkthrough --bin genealogy --bin stock-pages
+      # The Inventory walkthrough (including the Material Transaction ledger),
+      # genealogy and Stock/Lots pages, each on a freshly migrated database of
+      # its own.
+      after: |
+        export BILIBI_ENV=development
+        export BILIBI_FACTORY_FIXTURE=disposable
+        export BILIBI_MAIL_DIR="$(mktemp -d)"
+        psql "$DATABASE_URL" -c 'CREATE DATABASE factory_walkthrough'
+        psql "$DATABASE_URL" -c 'CREATE DATABASE factory_genealogy'
+        psql "$DATABASE_URL" -c 'CREATE DATABASE factory_stock_pages'
+        for database in factory_walkthrough factory_genealogy factory_stock_pages; do
+          DATABASE_URL="${DATABASE_URL%/*}/$database" "$BILIBI_BUILD_DIR/bilibi-web" migrate
+        done
+        DATABASE_URL="${DATABASE_URL%/*}/factory_walkthrough" "$BILIBI_BUILD_DIR/bilibi-factory-walkthrough"
+        DATABASE_URL="${DATABASE_URL%/*}/factory_genealogy" "$BILIBI_BUILD_DIR/genealogy"
+        DATABASE_URL="${DATABASE_URL%/*}/factory_stock_pages" "$BILIBI_BUILD_DIR/stock-pages"

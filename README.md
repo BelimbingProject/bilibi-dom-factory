@@ -49,11 +49,18 @@ DATABASE_URL=postgres://… ./scripts/domain-ci.sh
 
 Bump `.github/bilibi-revision` to build against a newer Platform.
 
+The workflow also builds and runs the Inventory walkthrough (including the
+Material Transaction ledger), genealogy and Stock/Lots pages after the gates,
+each on a freshly migrated database of its own, with `BILIBI_ENV=development`
+and `BILIBI_FACTORY_FIXTURE=disposable`. The other binaries in
+`fixtures/walkthrough` keep their focused manual commands described below.
+
 ## Walkthrough fixture
 
 [`fixtures/walkthrough`](fixtures/walkthrough/src/main.rs) is not a module and
-not product data: discovery skips `fixtures/`, and it is its own Cargo
-workspace root so a mounted checkout can run it. On a disposable, freshly
+not product data: discovery skips `fixtures/`, and it is a member of the
+Platform workspace through an Inventory dev-dependency so the mounted gates
+lint it and CI builds its binaries with the app. On a disposable, freshly
 migrated database it installs the Platform walkthrough fixture and then drives
 the Inventory facade as real signed-in accounts, printing every outcome and
 refusal. It asserts nothing; read the output.
@@ -61,8 +68,7 @@ refusal. It asserts nothing; read the output.
 ```sh
 cargo run -q -p bilibi-web -- migrate        # from the Bilibi root, DATABASE_URL set
 cd apps/domains/factory/fixtures/walkthrough
-cp ../../../../../Cargo.lock .               # same dependency versions as the Platform
-BILIBI_FACTORY_FIXTURE=disposable cargo run
+BILIBI_FACTORY_FIXTURE=disposable BILIBI_ENV=development cargo run
 ```
 
 Set `CARGO_TARGET_DIR` to share build output with the Platform. The fixture

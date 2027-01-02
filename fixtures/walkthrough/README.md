@@ -5,7 +5,6 @@
 From a real Platform mount, migrate a fresh disposable PostgreSQL 18 database, then run:
 
 ```sh
-cp ../../../../../Cargo.lock .
 BILIBI_FACTORY_FIXTURE=disposable \
   BILIBI_ENV=development \
   CARGO_TARGET_DIR=/path/to/platform/target \
