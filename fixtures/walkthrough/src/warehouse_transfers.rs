@@ -1689,6 +1689,170 @@ async fn main() -> Result<(), Error> {
                 .await?,
     )?;
 
+    // 6h. A conversion redefined while goods are in transit: the receipt and the
+    // close move what the shipment moved (3 BOX shipped at 10 KG, then 1 BOX = 12 KG).
+    let mat_pack = inventory
+        .create_material(
+            db,
+            &manager,
+            1,
+            &NewItem {
+                sku: "MAT-PACK".into(),
+                title: "Packed Polymer".into(),
+                status: Some("active".into()),
+                currency_code: Some("MYR".into()),
+                ..NewItem::default()
+            },
+            kg,
+            &MaterialTyping {
+                inventory_role: Some(InventoryRole::FinishedGoods),
+                ..MaterialTyping::default()
+            },
+        )
+        .await?;
+    inventory
+        .define_conversion(db, &manager, 1, mat_pack.item_id, box_unit, dec("10"))
+        .await?;
+    inventory
+        .record_receipt(
+            db,
+            &manager,
+            1,
+            &PostingRequest {
+                request_id: "wt-init-pack".into(),
+                evidence: "Initial receipt PACK".into(),
+                effective_at: Some(ts("2026-12-06T07:00:00Z")),
+                lines: vec![StockLine {
+                    item_id: mat_pack.item_id,
+                    location_id: Some(loc_main),
+                    quantity: dec("100"),
+                    observation: Observation::Measured,
+                    unit_cost: Some(dec("5.00")),
+                    ..StockLine::default()
+                }],
+                ..PostingRequest::default()
+            },
+        )
+        .await?;
+    let key_pack_ship = "shipment:401:line:1";
+    let key_pack_rcpt = "receipt:501:line:1";
+    let key_pack_close = "close:1010:part:1";
+    publish_event(
+        boundary,
+        db,
+        events,
+        &manager,
+        "supply_chain/warehouse.shipment_shipped",
+        "transfer_order:1010",
+        key_pack_ship,
+        &ship_payload(
+            1010,
+            1010,
+            401,
+            1,
+            4011,
+            1,
+            "WH-MAIN",
+            "WH-TRANSIT",
+            "WH-DEST",
+            "MAT-PACK",
+            "BOX",
+            None,
+            "3",
+        ),
+    )
+    .await?;
+    let pack_ship = wait_settled(db, inventory, &manager, key_pack_ship).await?;
+    inventory
+        .define_conversion(db, &manager, 1, mat_pack.item_id, box_unit, dec("12"))
+        .await?;
+    publish_event(
+        boundary,
+        db,
+        events,
+        &manager,
+        "supply_chain/warehouse.receipt_received",
+        "transfer_order:1010",
+        key_pack_rcpt,
+        &receipt_payload(
+            1010,
+            1010,
+            501,
+            1,
+            5011,
+            401,
+            1,
+            4011,
+            1,
+            "WH-MAIN",
+            "WH-TRANSIT",
+            "WH-DEST",
+            "MAT-PACK",
+            "BOX",
+            None,
+            "2",
+        ),
+    )
+    .await?;
+    let pack_rcpt = wait_settled(db, inventory, &manager, key_pack_rcpt).await?;
+    publish_event(
+        boundary,
+        db,
+        events,
+        &manager,
+        "supply_chain/warehouse.order_closed",
+        "transfer_order:1010",
+        key_pack_close,
+        &close_payload(
+            1010,
+            1010,
+            1,
+            1,
+            "Lost in transit",
+            "WH-MAIN",
+            "WH-TRANSIT",
+            "WH-DEST",
+            Some(json!({
+                "shipment_id": 401,
+                "shipment_number": 1,
+                "shipment_line_id": 4011,
+                "transfer_order_line_id": 101001,
+                "order_line_number": 1,
+                "item_ref": "MAT-PACK",
+                "description": "Transfer item MAT-PACK",
+                "unit": "BOX",
+                "lot_code": null,
+                "variance_quantity": "1",
+            })),
+        ),
+    )
+    .await?;
+    let pack_close = wait_settled(db, inventory, &manager, key_pack_close).await?;
+    let pos_pack = print_positions(
+        db,
+        inventory,
+        &manager,
+        "After conversion redefined in transit",
+        mat_pack.item_id,
+        &locs,
+    )
+    .await?;
+    check(
+        "receipt and close convert as the shipment did (70/0/20)",
+        pack_ship.status == WarehouseTransferStatus::Posted
+            && pack_rcpt.status == WarehouseTransferStatus::Posted
+            && pack_close.status == WarehouseTransferStatus::Posted
+            && inventory
+                .same_quantity(db, &manager, 1, &pos_pack[0].1, "70")
+                .await?
+            && inventory
+                .same_quantity(db, &manager, 1, &pos_pack[1].1, "0")
+                .await?
+            && inventory
+                .same_quantity(db, &manager, 1, &pos_pack[2].1, "20")
+                .await?,
+    )?;
+
     let key_ui = "shipment:305:line:1";
     publish_event(
         boundary,

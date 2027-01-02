@@ -314,3 +314,44 @@ pub(super) async fn lookup_shipment_row(
         .transpose()
         .map_err(Blocker::Fatal)
 }
+
+/// The conversion version the shipment line was posted through. A receipt or
+/// close of the same goods converts through it, so a conversion redefined in
+/// transit does not change the quantity that arrives or is written off.
+/// `None` leaves the ledger on the current version: a native-unit leg, or a
+/// shipment this inbox did not post in the same unit.
+pub(super) async fn shipped_conversion_version(
+    tx: &MutationTransaction<'_>,
+    tenant: i64,
+    row: &WarehouseTransfer,
+    material_id: i64,
+    unit_id: Option<i64>,
+) -> Result<Option<i32>, Blocker> {
+    let (Some(shipment_line_id), Some(unit_id)) = (row.shipment_line_id, unit_id) else {
+        return Ok(None);
+    };
+    let found = tx
+        .sql()
+        .query_opt(
+            &format!(
+                "SELECT cv.version FROM {TABLE} s \
+                 JOIN factory_inventory_transaction_entries e ON e.tenant_id=s.tenant_id \
+                   AND e.company_id=s.company_id AND e.transaction_id=s.transaction_id \
+                   AND e.role='stock' AND e.material_id=$4 AND e.recorded_unit_id=$5 \
+                 JOIN factory_inventory_unit_conversions cv ON cv.tenant_id=e.tenant_id \
+                   AND cv.company_id=e.company_id AND cv.id=e.conversion_id \
+                 WHERE s.tenant_id=$1 AND s.company_id=$2 AND s.shipment_line_id=$3 \
+                   AND s.kind='shipment' AND s.status='posted' \
+                 ORDER BY e.id LIMIT 1"
+            ),
+            &[
+                &tenant,
+                &row.company_id,
+                &shipment_line_id,
+                &material_id,
+                &unit_id,
+            ],
+        )
+        .await?;
+    Ok(found.map(|found| found.get(0)))
+}
