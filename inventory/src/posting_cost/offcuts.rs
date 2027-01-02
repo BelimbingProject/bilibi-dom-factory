@@ -3,8 +3,42 @@
 //! The replay applies the same rule to revised draw costs in
 //! `factory_inventory_return_amounts` (migration 021); change both together.
 use super::{BTreeMap, Error, PlannedCost, PostingCostInput};
+use crate::ledger_request::TransactionKind;
 use bilibi_database::MutationTransaction;
 use serde_json::json;
+
+fn exceeds_draws() -> Error {
+    crate::ledger_request::invalid(
+        "outputs",
+        "Reduce the return to the quantity left on this job or record the missing draw first.",
+    )
+}
+
+fn missing_draw() -> Error {
+    crate::ledger_request::invalid(
+        "outputs",
+        "Record a draw of this material on this job first or enter the output's cost.",
+    )
+}
+
+/// The share of a return that comes from the job's draws. A custom job's
+/// output-only return without a supplied cost is refused when the job never
+/// drew its material, instead of booking at zero.
+pub(super) fn returned_amount(
+    kind: TransactionKind,
+    custom_job: bool,
+    has_supplied_cost: bool,
+    returns: &BTreeMap<usize, String>,
+    position: usize,
+) -> Result<Option<&str>, Error> {
+    if let Some(amount) = returns.get(&position) {
+        return Ok(Some(amount));
+    }
+    if kind == TransactionKind::Output && custom_job && !has_supplied_cost {
+        return Err(missing_draw());
+    }
+    Ok(None)
+}
 
 pub(super) async fn amounts(
     tx: &MutationTransaction<'_>,
@@ -71,10 +105,48 @@ pub(super) async fn amounts(
     for row in rows {
         let pos: i32 = row.get(0);
         let Some(amount) = row.get::<_, Option<String>>(1) else {
-            return Err(crate::ledger_request::invalid("outputs",
-                "Reduce the return to the quantity left on this job or record the missing draw first."));
+            return Err(exceeds_draws());
         };
         amounts.insert(pos as usize, amount);
     }
     Ok(amounts)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn an_unpriced_custom_job_output_needs_a_draw_or_a_cost() {
+        let no_returns = BTreeMap::new();
+        let error = returned_amount(TransactionKind::Output, true, false, &no_returns, 1)
+            .unwrap_err()
+            .to_string();
+        assert!(
+            error.contains(
+                "Record a draw of this material on this job first or enter the output's cost."
+            ),
+            "{error}"
+        );
+        assert!(
+            returned_amount(TransactionKind::Output, true, true, &no_returns, 1)
+                .unwrap()
+                .is_none()
+        );
+        assert!(
+            returned_amount(TransactionKind::Output, false, false, &no_returns, 1)
+                .unwrap()
+                .is_none()
+        );
+        assert!(
+            returned_amount(TransactionKind::Receipt, true, false, &no_returns, 1)
+                .unwrap()
+                .is_none()
+        );
+        let returns = BTreeMap::from([(1usize, "10.00".to_owned())]);
+        assert_eq!(
+            returned_amount(TransactionKind::Output, true, false, &returns, 1).unwrap(),
+            Some("10.00")
+        );
+    }
 }
