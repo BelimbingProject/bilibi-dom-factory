@@ -231,8 +231,8 @@ individual postings, settlements and adjustments.
 
 - **Transforms.** `record_transform` takes `inputs` drawn from stock and
   `outputs` put into it (no `lines`), and commits them with a genealogy link
-  from every input entry to every output entry. An output may carry an opaque
-  `output_role`; other lines drop it. Observed quantities are never adjusted
+  from every input entry to every output entry. A transform or production
+  output may carry an opaque `output_role`; other lines drop it. Observed quantities are never adjusted
   and nothing is converted between units: each native unit balances on its
   own, and one whose inputs and outputs differ records the difference (input
   less output) as a `variance` entry in that unit. That needs `Variance`

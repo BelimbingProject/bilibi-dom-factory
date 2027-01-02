@@ -58,7 +58,7 @@ impl Observation {
 /// Execution allows a positive output to do so for imports only. It adds
 /// stock without replacing earlier postings or identity metadata. A line
 /// cannot carry both fields. `output_role` is the caller's opaque label for a
-/// transform output; other lines drop it, as Bilimbi's cast does.
+/// transform or production output; other lines drop it, as Bilimbi's cast does.
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct StockLine {
     pub item_id: i64,
@@ -306,7 +306,13 @@ pub(crate) fn validate(
         if r.variance.is_some() {
             return Err(invalid("variance", "is not accepted for this transaction"));
         }
-        validate_lines(kind, "lines", &mut r.lines, false, restoration)?;
+        validate_lines(
+            kind,
+            "lines",
+            &mut r.lines,
+            kind == TransactionKind::Output,
+            restoration,
+        )?;
     }
     if let Some(m) = &mut r.receipt_measurement {
         if kind != TransactionKind::Receipt {
@@ -511,5 +517,56 @@ fn validate_variance(variance: &Variance) -> Result<(), Error> {
             }
             Ok(())
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn output_request(output_role: Option<&str>) -> PostingRequest {
+        PostingRequest {
+            request_id: "test-request".into(),
+            evidence: "test evidence".into(),
+            lines: vec![StockLine {
+                item_id: 1,
+                location_id: Some(1),
+                quantity: Decimal::from(2),
+                observation: Observation::Declared,
+                output_role: output_role.map(str::to_owned),
+                ..StockLine::default()
+            }],
+            ..PostingRequest::default()
+        }
+    }
+
+    #[test]
+    fn an_output_keeps_its_output_role_and_other_kinds_drop_it() {
+        let output = validate(
+            TransactionKind::Output,
+            &output_request(Some("offcut")),
+            false,
+        )
+        .unwrap();
+        assert_eq!(output.lines[0].output_role.as_deref(), Some("offcut"));
+
+        let receipt = validate(
+            TransactionKind::Receipt,
+            &output_request(Some("offcut")),
+            false,
+        )
+        .unwrap();
+        assert!(receipt.lines[0].output_role.is_none());
+
+        let plain = validate(TransactionKind::Output, &output_request(None), false).unwrap();
+        assert!(plain.lines[0].output_role.is_none());
+    }
+
+    #[test]
+    fn an_output_role_is_at_most_64_characters() {
+        let long = "r".repeat(65);
+        assert!(validate(TransactionKind::Output, &output_request(Some(&long)), false).is_err());
+        let ok = "r".repeat(64);
+        assert!(validate(TransactionKind::Output, &output_request(Some(&ok)), false).is_ok());
     }
 }
