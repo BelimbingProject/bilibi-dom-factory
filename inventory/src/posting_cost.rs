@@ -88,6 +88,36 @@ pub(crate) async fn ensure_period_open(
     Ok(())
 }
 
+/// An exception retry keeps `requested_at` while its company-local day is in
+/// an open period, and posts now once that period is closed so the retry is not
+/// dead-ended. Returns whether the date moved, so the caller can note it in the
+/// posting evidence. Other attempts keep the normal closed-period refusal.
+pub(crate) async fn open_period_or_now(
+    client: &(impl GenericClient + Sync),
+    settings: &bilibi_settings::Settings,
+    scope: &Scope,
+    company: i64,
+    requested_at: SystemTime,
+    from_exception: bool,
+) -> Result<(SystemTime, bool), Error> {
+    if !from_exception {
+        return Ok((requested_at, false));
+    }
+    let timezone = crate::settings::valuation_timezone(client, settings, scope, company).await?;
+    let requested_date: String = client
+        .query_one(
+            "SELECT ($1::timestamptz AT TIME ZONE $2)::date::text",
+            &[&requested_at, &timezone],
+        )
+        .await?
+        .get(0);
+    match ensure_period_open(client, scope.tenant(), company, &requested_date).await {
+        Ok(()) => Ok((requested_at, false)),
+        Err(Error::PeriodClosed(_)) => Ok((SystemTime::now(), true)),
+        Err(error) => Err(error),
+    }
+}
+
 /// Effective-date WACD unit cost (per native unit) of `material_id` at
 /// `requested_effective_at` (or current time when `None`).
 pub(crate) async fn material_wacd_unit_cost(
