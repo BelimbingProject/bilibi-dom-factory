@@ -319,7 +319,17 @@ A cost that cannot be established is never zero:
 
 The reasons include no stock item for the product, a retired stock item, no conversion for the unit, and no valuation on the pricing date. The message above covers both unpriced stock and a valuation with no positive booked rate. A receipt or output since the company last ran out generally counts as unpriced while it is booked at zero, even when other stock has a cost. Settling it with `record_cost_basis` or taking the posting back in full clears that inflow. Automatic purchase receipts with a recorded positive price and counted corrections are exempt from the zero-cost inflow check. Free goods count as unpriced.
 
-The `sales-line-cost` walkthrough covers lookup failures, unpriced stock and cost settlement.
+### Sales line costs batch port
+
+`factory/inventory.sales_line_costs` answers the cost of up to 100 sales lines in one call. It is additive: `factory/inventory.sales_line_cost` keeps the same single-line request, answer and miss rules. The caller needs `commerce.sales.margin.view` for the request's company, checked once with Core Company's `authorize_work_target` for the whole batch. The request names the company once and lists each line's `product_id`, `unit`, `quantity`, `price_on` and `currency_code`:
+
+```json
+{"company_id":1,"lines":[{"product_id":42,"unit":"ea","quantity":"2","price_on":"2026-12-28","currency_code":"USD"},{"product_id":43,"unit":"box","quantity":"1","price_on":"2026-12-28","currency_code":"USD"}]}
+```
+
+The answer is an array with one entry per requested line, in the same order, using the single-line cost or missing shapes. One unknown product or unit is answered as `missing` in its own entry without changing the others. An empty list, more than 100 lines or any invalid line is `Invalid`. A malformed request or a caller without the margin right is refused like the single-line port.
+
+The `sales-line-cost` walkthrough covers lookup failures, unpriced stock, cost settlement, and the batch port answering each line as the single port does.
 
 ## Sales returns
 

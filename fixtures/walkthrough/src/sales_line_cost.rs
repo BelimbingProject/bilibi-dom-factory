@@ -22,6 +22,7 @@ mod core_products;
 mod desks;
 
 const PORT: &str = "factory/inventory.sales_line_cost";
+const BATCH_PORT: &str = "factory/inventory.sales_line_costs";
 const MARGIN: &str = "commerce.sales.margin.view";
 
 bilibi_walkthrough_fixture::inventory::submit! {
@@ -178,9 +179,19 @@ async fn ask(
     scope: &Scope,
     request: Value,
 ) -> Result<Result<Value, PortError>, Error> {
+    ask_port(db, ports, scope, PORT, request).await
+}
+
+async fn ask_port(
+    db: &mut Db,
+    ports: &Ports,
+    scope: &Scope,
+    port: &str,
+    request: Value,
+) -> Result<Result<Value, PortError>, Error> {
     let answer = {
         let client = db.get().await?;
-        ports.call_json(&**client, scope, PORT, request).await
+        ports.call_json(&**client, scope, port, request).await
     };
     db.release();
     Ok(answer)
@@ -220,6 +231,7 @@ async fn main() -> Result<(), Error> {
         .get::<Inventory>(bilibi_factory_inventory::SERVICE)?;
     let ports = app.services.get::<Ports>(bilibi_ports::SERVICE)?;
     check("the port is mounted", ports.available(PORT))?;
+    check("the batch port is mounted", ports.available(BATCH_PORT))?;
 
     let manager = login(db, &app, "manager@example.test").await?;
     let admin = login(db, &app, "admin@example.test").await?;
@@ -804,6 +816,80 @@ async fn main() -> Result<(), Error> {
         let answer = ask(db, &ports, &sales, request).await?;
         check(
             &format!("{field} {value} is an invalid request"),
+            refused(&answer, |e| matches!(e, bilibi_database::Error::Invalid)),
+        )?;
+    }
+    // The batch port answers the same per-line shapes in order, including known,
+    // converted, missing-unit, missing-item and retired-item lines.
+    let batch_lines = vec![
+        json!({"product_id":resale,"unit":"ea","quantity":"2","price_on":february,"currency_code":"USD"}),
+        json!({"product_id":resale,"unit":"Box","quantity":"1","price_on":february,"currency_code":"USD"}),
+        json!({"product_id":resale,"unit":"pallet","quantity":"1","price_on":february,"currency_code":"USD"}),
+        json!({"product_id":unmapped,"unit":"ea","quantity":"1","price_on":february,"currency_code":"USD"}),
+        json!({"product_id":sold,"unit":"ea","quantity":"1","price_on":february,"currency_code":"USD"}),
+    ];
+    let mut expected = Vec::new();
+    for item in &batch_lines {
+        let mut single = item.clone();
+        single["company_id"] = json!(1);
+        expected.push(ask(db, &ports, &sales, single).await??);
+    }
+    let batch = ask_port(
+        db,
+        &ports,
+        &sales,
+        BATCH_PORT,
+        json!({"company_id":1,"lines":batch_lines}),
+    )
+    .await??;
+    check(
+        "the batch port answers each line as the single port does",
+        batch == Value::Array(expected),
+    )?;
+    let denied_batch = ask_port(
+        db,
+        &ports,
+        &manager,
+        BATCH_PORT,
+        json!({"company_id":1,"lines":[{"product_id":resale,"unit":"ea","quantity":"2","price_on":february,"currency_code":"USD"}]}),
+    )
+    .await?;
+    check(
+        "the batch port follows the margin right",
+        refused(&denied_batch, |e| {
+            matches!(e, bilibi_database::Error::Forbidden)
+        }),
+    )?;
+    let foreign_batch = ask_port(
+        db,
+        &ports,
+        &sales,
+        BATCH_PORT,
+        json!({"company_id":100,"lines":[{"product_id":resale,"unit":"ea","quantity":"2","price_on":february,"currency_code":"USD"}]}),
+    )
+    .await?;
+    check(
+        "the batch port refuses another tenant's company",
+        refused(&foreign_batch, |_| true),
+    )?;
+    let too_many = vec![
+        json!({"product_id":resale,"unit":"ea","quantity":"2","price_on":february,"currency_code":"USD"});
+        101
+    ];
+    for (label, request) in [
+        ("an empty batch", json!({"company_id":1,"lines":[]})),
+        (
+            "a batch over 100 lines",
+            json!({"company_id":1,"lines":too_many}),
+        ),
+        (
+            "a batch with an invalid line",
+            json!({"company_id":1,"lines":[{"product_id":resale,"unit":"ea","quantity":"0","price_on":february,"currency_code":"USD"}]}),
+        ),
+    ] {
+        let answer = ask_port(db, &ports, &sales, BATCH_PORT, request).await?;
+        check(
+            &format!("{label} is an invalid request"),
             refused(&answer, |e| matches!(e, bilibi_database::Error::Invalid)),
         )?;
     }
