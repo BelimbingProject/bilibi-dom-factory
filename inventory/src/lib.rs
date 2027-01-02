@@ -291,6 +291,10 @@ inventory::submit! {
                 "factory-inventory-021-returns-follow-draws",
                 include_str!("../migrations/021-returns-follow-draws.sql"),
             ),
+            (
+                "factory-inventory-022-replay-day-maps",
+                include_str!("../migrations/022-replay-day-maps.sql"),
+            ),
         ],
         services: &[Service {
             id: SERVICE,

@@ -720,3 +720,5 @@ Migration [`factory-inventory-016-sales-return-movements`](migrations/016-sales-
 Migration [`factory-inventory-018-order-stock`](migrations/018-order-stock.sql) indexes the company and sales order on delivery deductions for the Stock panel.
 
 Migration [019](migrations/019-purchase-returns.sql) admits purchase returns to the receipt queue and indexes waiting returns. It preserves existing receipt snapshots.
+
+Migration [`factory-inventory-022-replay-day-maps`](migrations/022-replay-day-maps.sql) replaces `factory_inventory_calculate_period_wacd` and changes no booked entry or figure. The replay fills each day's recalculated entry costs in a map of its own and joins it to the period's once, because `jsonb_set` copies the whole map it writes to and one map for the period made a closing preview grow with the square of its stock entries. `replay-proof` (`fixtures/walkthrough`) compares it with migration 021's function.
