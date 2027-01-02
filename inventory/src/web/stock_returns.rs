@@ -172,19 +172,12 @@ impl ReturnExceptions {
         let Some(company_id) = company else {
             return Ok(());
         };
-        if let Ok((_, total)) = ctx
+        if let Ok(total) = ctx
             .inventory()
-            .list_sales_returns_page(db, ctx.scope, company_id, Some("exception"), "", 1, 0)
+            .sales_returns_count(db, ctx.scope, company_id, Some("exception"), "")
             .await
         {
             self.open_count = total as usize;
-        }
-        if let Ok(loc) = ctx
-            .inventory()
-            .return_location(db, ctx.scope, company_id)
-            .await
-        {
-            self.default_location = loc;
         }
         Ok(())
     }
@@ -199,13 +192,29 @@ impl ReturnExceptions {
         search: &str,
         page: u64,
         page_size: u64,
+        counts: bool,
     ) -> Result<()> {
-        self.load_counts(db, ctx, company).await?;
+        self.company_id = company;
         self.rows.clear();
         self.total = 0;
         let Some(company_id) = company else {
+            if counts {
+                self.open_count = 0;
+                self.default_location = None;
+            }
             return Ok(());
         };
+        if counts {
+            self.open_count = 0;
+            self.default_location = None;
+            if let Ok(loc) = ctx
+                .inventory()
+                .return_location(db, ctx.scope, company_id)
+                .await
+            {
+                self.default_location = loc;
+            }
+        }
         let status = match status_filter {
             "all" => None,
             "" => Some("exception"),
@@ -223,6 +232,17 @@ impl ReturnExceptions {
         };
         self.total = total;
         self.rows = rows;
+        if counts {
+            if status == Some("exception") && search.trim().is_empty() {
+                self.open_count = total as usize;
+            } else if let Ok(count) = ctx
+                .inventory()
+                .sales_returns_count(db, ctx.scope, company_id, Some("exception"), "")
+                .await
+            {
+                self.open_count = count as usize;
+            }
+        }
         let _ = self.columns.load(&self.rows, |row| row.id.to_string());
         if let Some(modal) = self.resolve_modal.as_mut() {
             modal.load_choices(db, ctx, company_id, notice).await?;

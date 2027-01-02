@@ -354,6 +354,9 @@ pub(crate) async fn fetch_on(
 
 const RECEIPT_MATCH: &str = "tenant_id=$1 AND company_id=$2 AND ($3::text IS NULL OR status=$3) AND ($4 = '' OR strpos(lower(receipt_number::text), $4) > 0 OR strpos(lower(order_number::text), $4) > 0 OR strpos(lower(description), $4) > 0 OR strpos(lower(COALESCE(event_item_ref,'')), $4) > 0 OR strpos(lower(COALESCE(exception_message,'')), $4) > 0 OR strpos(lower(COALESCE(supplier_reference,'')), $4) > 0)";
 
+// A search result must not reveal a price or private note by matching it.
+const RECEIPT_MATCH_UNPRICED: &str = "tenant_id=$1 AND company_id=$2 AND ($3::text IS NULL OR status=$3) AND ($4 = '' OR strpos(receipt_number::text,$4)>0 OR strpos(order_number::text,$4)>0 OR strpos(lower(description),$4)>0 OR strpos(lower(event_item_ref),$4)>0)";
+
 pub(crate) async fn list_on(
     client: &(impl tokio_postgres::GenericClient + Sync),
     scope: &Scope,
@@ -392,6 +395,49 @@ pub(crate) async fn list_page(
     .await
 }
 
+fn receipt_filter(
+    status: Option<&str>,
+    search: &str,
+    priced: bool,
+) -> Result<(&'static str, Option<&'static str>, String), Error> {
+    let status = match status.map(str::trim).filter(|value| !value.is_empty()) {
+        None => None,
+        Some(value) => Some(
+            PurchaseReceiptStatus::parse(value)
+                .ok_or_else(|| invalid("status", "is invalid"))?
+                .as_str(),
+        ),
+    };
+    Ok((
+        if priced {
+            RECEIPT_MATCH
+        } else {
+            RECEIPT_MATCH_UNPRICED
+        },
+        status,
+        crate::needle(search),
+    ))
+}
+
+async fn receipt_count(
+    client: &(impl tokio_postgres::GenericClient + Sync),
+    scope: &Scope,
+    company_id: i64,
+    status: Option<&str>,
+    search: &str,
+    priced: bool,
+) -> Result<u64, Error> {
+    let (filter, status, search) = receipt_filter(status, search, priced)?;
+    let total: i64 = client
+        .query_one(
+            &format!("SELECT count(*) FROM {TABLE} WHERE {filter}"),
+            &[&scope.tenant(), &company_id, &status, &search],
+        )
+        .await?
+        .get(0);
+    Ok(total.max(0) as u64)
+}
+
 async fn receipt_rows(
     client: &(impl tokio_postgres::GenericClient + Sync),
     scope: &Scope,
@@ -403,22 +449,8 @@ async fn receipt_rows(
 ) -> Result<(Vec<PurchaseReceipt>, u64), Error> {
     let limit = limit.clamp(1, crate::MAXIMUM_LIMIT);
     let offset = offset.max(0);
-    let status = match status.map(str::trim).filter(|value| !value.is_empty()) {
-        None => None,
-        Some(value) => Some(
-            PurchaseReceiptStatus::parse(value)
-                .ok_or_else(|| invalid("status", "is invalid"))?
-                .as_str(),
-        ),
-    };
-    let search = crate::needle(search);
+    let (filter, status, search) = receipt_filter(status, search, priced)?;
     let tenant = scope.tenant();
-    // A search result must not reveal a price or private note by matching it.
-    let filter = if priced {
-        RECEIPT_MATCH
-    } else {
-        "tenant_id=$1 AND company_id=$2 AND ($3::text IS NULL OR status=$3) AND ($4 = '' OR strpos(receipt_number::text,$4)>0 OR strpos(order_number::text,$4)>0 OR strpos(lower(description),$4)>0 OR strpos(lower(event_item_ref),$4)>0)"
-    };
     let total: i64 = client
         .query_one(
             &format!("SELECT count(*) FROM {TABLE} WHERE {filter}"),
@@ -641,6 +673,25 @@ impl Inventory {
             access::readable_for(&**client, scope, company, contributions::STOCK_POST).await?;
         }
         receipt_rows(&**client, scope, company, status, search, page, priced).await
+    }
+
+    /// The number of purchase receipt lines matching a status and search,
+    /// without reading any rows, for the Stock tab counts.
+    pub(crate) async fn stock_receipts_count(
+        &self,
+        db: &Db,
+        scope: &Scope,
+        company: i64,
+        status: Option<&str>,
+        search: &str,
+    ) -> Result<u64, Error> {
+        let client = db.get().await.map_err(bilibi_database::Error::from)?;
+        access::readable(&**client, scope, company).await?;
+        let priced = access::show_costs(&**client, scope).await?;
+        if !priced {
+            access::readable_for(&**client, scope, company, contributions::STOCK_POST).await?;
+        }
+        receipt_count(&**client, scope, company, status, search, priced).await
     }
 
     /// One page of purchase receipt lines. `search` matches number, order,

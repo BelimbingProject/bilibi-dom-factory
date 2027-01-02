@@ -300,6 +300,27 @@ const LANDED_COST_MATCH: &str = "tenant_id=$1 AND company_id=$2 \
       OR strpos(lower(COALESCE(reference,'')), $4) > 0 \
       OR strpos(lower(COALESCE(exception_message,'')), $4) > 0)";
 
+/// The number of landed cost events matching a status and search.
+pub(crate) async fn count_on(
+    client: &(impl tokio_postgres::GenericClient + Sync),
+    scope: &Scope,
+    company_id: i64,
+    status: Option<LandedCostEventStatus>,
+    search: Option<&str>,
+) -> Result<u64, Error> {
+    access::valuation(client, scope, company_id).await?;
+    let status_text = status.map(LandedCostEventStatus::as_str);
+    let search = crate::needle(search.unwrap_or(""));
+    let total: i64 = client
+        .query_one(
+            &format!("SELECT count(*) FROM {TABLE} WHERE {LANDED_COST_MATCH}"),
+            &[&scope.tenant(), &company_id, &status_text, &search],
+        )
+        .await?
+        .get(0);
+    Ok(total.max(0) as u64)
+}
+
 pub(crate) async fn list_on(
     client: &(impl tokio_postgres::GenericClient + Sync),
     scope: &Scope,
@@ -386,6 +407,20 @@ impl Inventory {
     ) -> Result<(Vec<LandedCostEvent>, u64), Error> {
         let client = db.get().await.map_err(bilibi_database::Error::from)?;
         list_on(&**client, scope, company_id, status, search, limit, offset).await
+    }
+
+    /// The number of landed cost events matching a status and search,
+    /// without reading any rows, for the Stock tab counts.
+    pub(crate) async fn landed_costs_count(
+        &self,
+        db: &Db,
+        scope: &Scope,
+        company_id: i64,
+        status: Option<LandedCostEventStatus>,
+        search: Option<&str>,
+    ) -> Result<u64, Error> {
+        let client = db.get().await.map_err(bilibi_database::Error::from)?;
+        count_on(&**client, scope, company_id, status, search).await
     }
 
     pub async fn list_landed_costs(
